@@ -1,6 +1,6 @@
 # temper-blood
 
-A Blood-native implementation of Temper: a governed state machine for each kind of record, checked before it is deployed and kept in SQL. It is all Blood `v0.0.20`: the checker is `vendor/verify`, and the drivers are `vendor/bsqlite` for SQLite and `vendor/pg` for Postgres.
+A Blood-native implementation of Temper: a governed state machine for each kind of record, checked before it is deployed and kept in SQL. It is all Blood `v0.0.23`: the checker is `vendor/verify`, and the drivers are `vendor/bsqlite` for SQLite and `vendor/pg` for Postgres.
 
 What Temper deploys is an **automaton**: record types, their moves, the policy that says who may make them, and the secrets, egresses, ingresses, timers and modules they use, in one file of Blood (`.blood`). An automaton has a schema of its own in Postgres, or a file of its own in SQLite, with a typed table for each record type.
 
@@ -21,7 +21,7 @@ What Temper deploys is an **automaton**: record types, their moves, the policy t
 
 ## Quickstart
 
-Needs Blood `v0.0.20` on the `PATH`. The demo also needs `curl`, `python3` and ports 18001, 18002 and 18080.
+Needs Blood `v0.0.23` on the `PATH`. The demo also needs `curl`, `python3` and ports 18001, 18002 and 18080.
 
 ```sh
 blood build pkg/serve --release -o /tmp/temper-blood

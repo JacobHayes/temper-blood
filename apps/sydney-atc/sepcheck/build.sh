@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds ../wasm/sepcheck.wasm and ../wasm/sepcheck.wasm.json, which says its hash, its sizes and how long it took.
 #
-#   BLOOD          the compiler, 0.0.20
+#   BLOOD          the compiler, 0.0.23
 #   BLOOD_DB       its store
 #   BLOOD_CC       a clang that can emit wasm32. Apple's cannot, and the linker then says "input module has no datalayout"
 #   BLOOD_WASM_LD  a wasm-ld
 set -euo pipefail
 cd "$(dirname "$0")"
-BLOOD="${BLOOD:-/tmp/blood-eval/blood-0.0.20/blood}"
+BLOOD="${BLOOD:-/tmp/blood-eval/blood-0.0.23/blood}"
 RUNNER="${WASM_RUNNER:-$(cd "$(dirname "$0")/../../.." && pwd)/tools/wasm_runner.mjs}"
 export BLOOD_DB="${BLOOD_DB:-/tmp/blood-eval/stores/tb-w8c-atc}"
 export BLOOD_CC="${BLOOD_CC:-/opt/homebrew/opt/llvm@20/bin/clang}"

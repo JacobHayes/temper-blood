@@ -7,7 +7,7 @@ Writes pure Blood functions as Lean 4, so that Lean's kernel can check proofs ab
 ./check.sh --write   # after a change to the Blood source: write proofs/Policy.lean and proofs/Sepcheck.lean again
 ```
 
-It needs Blood 0.0.20 (`BLOOD`) and `elan` (`LEAN`), which takes Lean 4.34.0 from `proofs/lean-toolchain`. There is no Mathlib.
+It needs Blood 0.0.23 (`BLOOD`) and `elan` (`LEAN`), which takes Lean 4.34.0 from `proofs/lean-toolchain`. There is no Mathlib.
 
 ## What is proved
 

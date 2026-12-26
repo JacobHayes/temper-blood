@@ -5,13 +5,13 @@
 #   ./check.sh           everything, in about a minute
 #   ./check.sh --write   write proofs/Policy.lean and proofs/Sepcheck.lean from the source as it is, and stop
 #
-#   BLOOD   the compiler, 0.0.20
+#   BLOOD   the compiler, 0.0.23
 #   LEAN    lean 4.34.0, or elan's `lean`, which takes the version from proofs/lean-toolchain
 #   TURNS   how many made-up questions of each kind to put to Blood and to the Lean, 1000 if it is not given
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-BLOOD="${BLOOD:-/tmp/blood-eval/blood-0.0.20/blood}"
+BLOOD="${BLOOD:-/tmp/blood-eval/blood-0.0.23/blood}"
 LEAN="${LEAN:-$HOME/.elan/bin/lean}"
 TURNS="${TURNS:-1000}"
 work="$(mktemp -d)"

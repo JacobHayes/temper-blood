@@ -2,7 +2,7 @@
 What Blood's own operations mean, for the functions that `blood-to-lean` writes.
 
 A proof about those functions is only as good as this file and the tool: Lean checks everything else. So each
-definition here says one thing about Blood 0.0.20, and `check.sh` runs the same inputs through both.
+definition here says one thing about Blood 0.0.23, and `check.sh` runs the same inputs through both.
 
 * An `i64` is an `Int` and a `u64` is a `Nat`. Each operation checks its result against the 64 bits, as Blood does
   in every build. A theorem about all of `Int` holds for every `i64` there is.
