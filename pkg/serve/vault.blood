@@ -1,4 +1,4 @@
-/// Keys that an automaton is given while it runs, for its doors, its hooks and the notices of its moves.
+/// Secrets that an automaton is given while it runs, for its egresses, its ingresses and the notices of its moves.
 ///
 /// They are in its database sealed with AES-256-GCM, under a key that only the nodes have. A sealed key is opened
 /// each time it is needed, so one that was just written counts at once, on every node. No answer, error or log says

@@ -31,7 +31,7 @@ priv fn key_point(x: str, y: str) -> Option<Vec<u8>> { if x.len() == 64 && y.len
 
 // ---- Tokens
 
-/// Whether a request needs no token. What it may do is then decided by what it brings: a door's sender signs the body.
+/// Whether a request needs no token. What it may do is then decided by what it brings: an ingress's sender signs the body.
 priv fn needs_no_token(r: Request) -> bool {
     r.path is "/" | "/healthz" | "/readyz" || named_in(r.path).is_hook
 }

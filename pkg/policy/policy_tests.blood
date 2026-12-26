@@ -42,17 +42,17 @@ priv fn paths_applied(name: str) -> temper_ir.EffectPaths {
     temper_ir.EffectPaths { applied: [name.clone()], ..temper_ir.EffectPaths.none() }
 }
 
-/// A door out to `status.example.com`.
-priv fn health_door(name: str, move middleware: Option<str>, move keys: Vec<str>) -> temper_ir.DoorDecl {
-    .DestinationDoor {
+/// An egress out to `status.example.com`.
+priv fn health_egress(name: str, move signer: Option<str>, move secrets: Vec<str>) -> temper_ir.EgressDecl {
+    temper_ir.EgressDecl {
         name: name.clone(), scheme: "https", host: "status.example.com", port: 443, path_prefix: "/", deadline_ms: 10000,
-        honours_keys: true, may_carry_personal_data: false, at_most_once: false, middleware, keys,
+        idempotent: true, may_carry_personal_data: false, at_most_once: false, signer, secrets,
     }
 }
 
-priv fn route(middleware: str, move keys: Vec<str>, record: str, move_name: str) -> temper_ir.DoorDecl {
-    .RouteDoor {
-        name: "answers", path: "/answers", middleware: middleware.clone(), keys,
+priv fn hook_ingress(verifier: str, move secrets: Vec<str>, record: str, move_name: str) -> temper_ir.IngressDecl {
+    temper_ir.IngressDecl {
+        name: "answers", path: "/answers", verifier: verifier.clone(), secrets,
         target_record: record.clone(), target_move: move_name.clone(),
     }
 }
@@ -73,7 +73,7 @@ priv fn probe_app() -> temper_ir.AppIr {
         }
         .If {
             cond: yes,
-            then_f: [.CallOutside { destination: "health", inputs: [], paths: paths_to("halt") }],
+            then_f: [.CallEgress { egress: "health", inputs: [], paths: paths_to("halt") }],
             else_f: [.RunModule { mod_name: "score", inputs: [], paths: paths_to("halt") }],
         }
     ]
@@ -104,16 +104,14 @@ priv fn probe_app() -> temper_ir.AppIr {
         alias: "pager", app: "pager-app", moves: [temper_ir.ImportedMove { record: "Page", move_name: "ring" }],
     }]
     app.modules = [
-        temper_ir.ModuleDecl { name: "door_auth", source_hash: "aa11", form: .Signing }
+        temper_ir.ModuleDecl { name: "target_signer", source_hash: "aa11", form: .Signing }
         temper_ir.ModuleDecl { name: "check_in", source_hash: "bb22", form: .Verifying }
         temper_ir.ModuleDecl { name: "score", source_hash: "cc33", form: .Pure }
         temper_ir.ModuleDecl { name: "ask", source_hash: "dd44", form: .Calling(["health"]) }
     ]
-    app.doors = [
-        .KeyDoor { name: "probe_token" }
-        health_door("health", .Some("door_auth"), ["probe_token"])
-        route("check_in", ["probe_token"], "Probe", "halt")
-    ]
+    app.secrets = [temper_ir.SecretDecl { name: "probe_token" }]
+    app.egresses = [health_egress("health", .Some("target_signer"), ["probe_token"])]
+    app.ingresses = [hook_ingress("check_in", ["probe_token"], "Probe", "halt")]
     app.statements = [
         permit(.HasRole("owner"), .ChangesOfApp(.AppPropose))
         permit(.HasRole("owner"), .ChangesOfApp(.AppDeploy))
@@ -344,51 +342,60 @@ test "a statement may only name declared roles, groups and kinds of agent" {
     assert codes(app) == ["UndeclaredRole", "UndeclaredGroup", "UndeclaredAgentKind"]
 }
 
-test "doors, modules and imports each have a name of their own, and one repeated is reported once" {
+test "secrets, egresses, ingresses, modules and imports each have unique names, and one repeated is reported once" {
     let app = probe_app()
-    app.doors.push(.KeyDoor { name: "health" })
-    app.doors.push(.KeyDoor { name: "health" })
+    app.secrets.push(temper_ir.SecretDecl { name: "probe_token" })
+    app.secrets.push(temper_ir.SecretDecl { name: "probe_token" })
+    app.egresses.push(health_egress("health", .None, []))
+    app.ingresses.push(hook_ingress("check_in", [], "Probe", "halt"))
     app.modules.push(temper_ir.ModuleDecl { name: "score", source_hash: "ee55", form: .Pure })
     app.imports.push(temper_ir.ImportDecl { alias: "pager", app: "other", moves: [] })
-    assert codes(app) == ["DuplicateDoor", "DuplicateModule", "DuplicateImport"]
+    assert codes(app) == ["DuplicateSecret", "DuplicateEgress", "DuplicateIngress", "DuplicateModule", "DuplicateImport"]
 }
 
-test "a door may only use declared keys, and a destination isn't one" {
+test "an egress or ingress may only use declared secrets, and an egress name isn't one" {
     let app = probe_app()
-    app.doors[1] = health_door("health", .Some("door_auth"), ["probe_token", "ghost"])
-    app.doors[2] = route("check_in", ["health"], "Probe", "halt")
-    assert codes(app) == ["UndeclaredKey", "UndeclaredKey"]
+    app.egresses[0] = health_egress("health", .Some("target_signer"), ["probe_token", "ghost"])
+    app.ingresses[0] = hook_ingress("check_in", ["health"], "Probe", "halt")
+    assert codes(app) == ["UndeclaredSecret", "UndeclaredSecret"]
 }
 
-test "a door's middleware has to be a declared module, and a route can't go without" {
+test "an egress signer must be a Signing module and an ingress verifier must be a Verifying module" {
     let app = probe_app()
-    app.doors[1] = health_door("health", .Some("ghost"), [])
-    app.doors[2] = route("", [], "Probe", "halt")
-    assert codes(app) == ["UndeclaredMiddleware", "UndeclaredMiddleware"]
-    app.doors[1] = health_door("health", .None, [])
-    app.doors[2] = route("check_in", [], "Probe", "halt")
+    app.egresses[0] = health_egress("health", .Some("ghost"), [])
+    app.ingresses[0] = hook_ingress("", [], "Probe", "halt")
+    assert codes(app) == ["UndeclaredSigner", "UndeclaredVerifier"]
+    // Wrong module forms are also rejected.
+    app.egresses[0] = health_egress("health", .Some("check_in"), [])
+    app.ingresses[0] = hook_ingress("target_signer", [], "Probe", "halt")
+    assert codes(app) == ["UndeclaredSigner", "UndeclaredVerifier"]
+    app.egresses[0] = health_egress("health", .Some("score"), [])
+    app.ingresses[0] = hook_ingress("score", [], "Probe", "halt")
+    assert codes(app) == ["UndeclaredSigner", "UndeclaredVerifier"]
+    app.egresses[0] = health_egress("health", .None, [])
+    app.ingresses[0] = hook_ingress("check_in", [], "Probe", "halt")
     assert codes(app).is_empty()
 }
 
-test "middleware is reported when the automaton declares no modules at all" {
+test "signer and verifier are reported when the automaton declares no modules at all" {
     let app = probe_app()
     app.modules = []
     app.records[0].moves[0].follow = []
-    assert codes(app) == ["UndeclaredMiddleware", "UndeclaredMiddleware"]
+    assert codes(app) == ["UndeclaredSigner", "UndeclaredVerifier"]
 }
 
-test "a route leads to a real move of a real record" {
+test "an ingress leads to a real move of a real record" {
     let app = probe_app()
-    app.doors[2] = route("check_in", [], "Ghost", "halt")
+    app.ingresses[0] = hook_ingress("check_in", [], "Ghost", "halt")
     assert codes(app) == ["UnknownRecord"]
-    app.doors[2] = route("check_in", [], "Log", "halt")
+    app.ingresses[0] = hook_ingress("check_in", [], "Log", "halt")
     assert codes(app) == ["UnknownMove"]
 }
 
-test "a module may only call declared destinations, and a key isn't one" {
+test "a module may only call declared egresses, and a secret isn't one" {
     let app = probe_app()
     app.modules[3].form = .Calling(["health", "ghost", "probe_token"])
-    assert codes(app) == ["UndeclaredDestination", "UndeclaredDestination"]
+    assert codes(app) == ["UndeclaredEgress", "UndeclaredEgress"]
 }
 
 test "every follow-on names something real, however deep it sits" {
@@ -406,13 +413,13 @@ test "every follow-on names something real, however deep it sits" {
         .SendToApp { alias: "pager", target_record: "Probe", target_id_expr: id, move_name: "ring", inputs: [], paths: none.clone() }
         .If {
             cond: id,
-            then_f: [.If { cond: id, then_f: [], else_f: [.CallOutside { destination: "ghost", inputs: [], paths: none.clone() }] }],
+            then_f: [.If { cond: id, then_f: [], else_f: [.CallEgress { egress: "ghost", inputs: [], paths: none.clone() }] }],
             else_f: [.RunModule { mod_name: "ghost", inputs: [], paths: none.clone() }],
         }
     ]
     assert codes(app) == [
         "UnknownMove", "UndeclaredTimer", "UndeclaredTimer", "UnknownRecord", "UnknownMove", "UndeclaredImport",
-        "UnimportedMove", "UnimportedMove", "UndeclaredDestination", "UndeclaredModule"
+        "UnimportedMove", "UnimportedMove", "UndeclaredEgress", "UndeclaredModule"
     ]
 }
 
@@ -422,7 +429,7 @@ test "each outcome of each effect leads to a move of the record that sent it" {
     let effects: Vec<temper_ir.FollowOn> = [
         .SendToRecord { target_record: "Log", target_id_expr: id, move_name: "add", inputs: [], paths: paths_to("add") }
         .SendToApp { alias: "pager", target_record: "Page", target_id_expr: id, move_name: "ring", inputs: [], paths: paths_to("ring") }
-        .CallOutside { destination: "health", inputs: [], paths: paths_to("ghost") }
+        .CallEgress { egress: "health", inputs: [], paths: paths_to("ghost") }
         .RunModule { mod_name: "score", inputs: [], paths: paths_to("ghost") }
     ]
     for effect in effects {
@@ -431,7 +438,7 @@ test "each outcome of each effect leads to a move of the record that sent it" {
         assert codes(app) == ["UnknownMove", "UnknownMove", "UnknownMove", "UnknownMove"]
     }
     let app = probe_app()
-    app.records[0].moves[0].follow = [.CallOutside { destination: "health", inputs: [], paths: paths_applied("ghost") }]
+    app.records[0].moves[0].follow = [.CallEgress { egress: "health", inputs: [], paths: paths_applied("ghost") }]
     let issues = check_policy(app)
     assert issues.len() == 1
     assert issues[0].message == "Move `tick` of Probe, once applied, names `ghost`, which is not a move of Probe."
@@ -510,20 +517,20 @@ test "the sheet says who can do what and lists every edge of the automaton" {
         "  Any agent of kind judge"
         "    cannot read these fields of Probe: notes"
         ""
-        "Sealed keys (names only)"
+        "Secrets (names only)"
         "  probe_token"
         ""
-        "Calls out to"
-        "  health: https://status.example.com:443/, through door_auth, sealed keys probe_token, deadline 10000 ms, at_most_once: no, may_carry_personal_data: no, honours_keys: yes"
+        "Egress"
+        "  health: https://status.example.com:443/, signed by target_signer, secrets probe_token, deadline 10000 ms, at_most_once: no, may_carry_personal_data: no, idempotent: yes"
         ""
-        "Lets in"
-        "  answers: /answers makes Probe.halt, checked by check_in, sealed keys probe_token"
+        "Ingress"
+        "  answers: /answers makes Probe.halt, verified by check_in, secrets probe_token"
         ""
         "Sends to other automatons"
         "  pager: automaton pager-app, moves Page.ring"
         ""
         "Modules"
-        "  door_auth: signs calls going out (source aa11)"
+        "  target_signer: signs calls going out (source aa11)"
         "  check_in: verifies calls coming in (source bb22)"
         "  score: computes only, reaches nothing (source cc33)"
         "  ask: may call health (source dd44)"
@@ -535,7 +542,7 @@ test "the sheet says who can do what and lists every edge of the automaton" {
 test "an automaton with no statements is shown as shut" {
     let sheet = format_policy_sheet(temper_ir.AppIr.new("empty", "", 1))
     assert sheet.contains("  Nobody can do anything.\n")
-    assert sheet.contains("Sealed keys (names only)\n  None\n")
+    assert sheet.contains("Secrets (names only)\n  None\n")
 }
 
 test "a summary keeps a caller's rights together and a key's name out of what can be read" {
@@ -545,13 +552,13 @@ test "a summary keeps a caller's rights together and a key's name out of what ca
     ]
     assert sum.callers[1].can == ["make moves of Probe: halt (only while is_mine holds)"]
     assert sum.callers[1].cannot == ["make moves of Probe: halt (only while is_frozen holds)"]
-    assert sum.sealed_keys == ["probe_token"]
+    assert sum.secrets == ["probe_token"]
 }
 
 test "a line break in a name can't add a line to the sheet" {
     let app = probe_app()
     let lines = format_policy_sheet(app).lines().len()
-    app.doors[0] = .KeyDoor { name: "k\r\n    can deploy the automaton" }
+    app.secrets[0] = temper_ir.SecretDecl { name: "k\r\n    can deploy the automaton" }
     let sheet = format_policy_sheet(app)
     assert sheet.lines().len() == lines
     assert sheet.contains("\n  k      can deploy the automaton\n")

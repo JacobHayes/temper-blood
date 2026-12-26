@@ -1,4 +1,4 @@
-/// A node with everything that is outside it: a door over TLS, and real WebAssembly modules that compute, sign
+/// A node with everything that is outside it: an egress over TLS, and real WebAssembly modules that compute, sign
 /// and check. They need `node` on the PATH.
 namespace temper_serve
 
@@ -25,14 +25,14 @@ priv fn read_asked(got: [u8]) -> Option<Asked> {
 }
 
 /// The next connection, or nothing if none comes for half a minute, so that no test can hang.
-priv fn next_caller(door: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Poll } {
+priv fn next_caller(listener: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Poll } {
     let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return .None }
     defer close_poller(mut poller)
     let events: Vec<std.sys.PollEvent> = []
-    if (try std.sys.Poll.register_fd(mut poller, door.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))).is_err() { return .None }
+    if (try std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))).is_err() { return .None }
     let _ = std.sys.Poll.wait(mut poller, mut events, .Some(30_000_000_000)) ?? 0
     if events.is_empty() { return .None }
-    match move (try std.sys.Net.accept(door)) { .Ok(fd) => .Some(fd), .Err(_) => .None }
+    match move (try std.sys.Net.accept(listener)) { .Ok(fd) => .Some(fd), .Err(_) => .None }
 }
 
 priv fn read_from(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } {
@@ -45,7 +45,7 @@ priv fn read_from(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } {
 
 // ---- An automaton with a module of each kind
 
-/// An order counts the letters of its word with a module, is placed at a shop whose door another module signs
+/// An order counts the letters of its word with a module, is placed at a shop whose egress another module signs
 /// for, and is paid by a hook that a third one checks.
 const ORDERS: str = r#"
 module order_record {
@@ -83,7 +83,7 @@ module order_record {
   pure def place_guard(t: Row, i: NoInput, c: Ctx): bool = true
   pure def place_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = {
     next: { ...t, stage: Placing },
-    follow: [CallOutside({ destination: "shop", request: { method: "POST", path: "/orders", body: t.word }, paths: shop_paths })],
+    follow: [CallEgress({ egress: "shop", request: { method: "POST", path: "/orders", body: t.word }, paths: shop_paths })],
   }
   pure def placed_guard(t: Row, i: PlacedIn, c: Ctx): bool = require(by_effect_answer(c), "The shop places it.")
   pure def placed_apply(t: Row, i: PlacedIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Placed, receipt: i.receipt }, follow: [] }
@@ -108,14 +108,14 @@ module orders {
     { name: "token", source_hash: "TOKEN_HASH", form: VerifyingModule, input: "", answer: "" },
   ]
   pure val integrations: List[IntegrationDecl] = [
-    KeyDoor({ name: "shop_key" }),
-    KeyDoor({ name: "hook_key" }),
-    DestinationDoor({
-      name: "shop", deadline: seconds(10), honours_keys: true, may_carry_personal_data: false, at_most_once: false,
+    Secret({ name: "shop_key" }),
+    Secret({ name: "hook_key" }),
+    Egress({
+      name: "shop", deadline: seconds(10), idempotent: true, may_carry_personal_data: false, at_most_once: false,
       reach: ReachEndpoint({ scheme: SecureHttp, host: "shop.example.com", port: 443, path_prefix: "/v1" }),
-      middleware: Some("bearer"), keys: ["shop_key"],
+      signer: Some("bearer"), secrets: ["shop_key"],
     }),
-    RouteDoor({ name: "bank", path: "/bank", middleware: "token", keys: ["hook_key"], target_record: "Order", target_move: "paid" }),
+    Ingress({ name: "bank", path: "/bank", verifier: "token", secrets: ["hook_key"], target_record: "Order", target_move: "paid" }),
   ]
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
@@ -243,7 +243,7 @@ test "a hook is believed when its route's module says so" {
     }
 }
 
-// ---- A door over TLS
+// ---- An egress over TLS
 
 priv const CA_KEY: [u8; 32] = [7; 32]
 priv const LEAF_KEY: [u8; 32] = [9; 32]
@@ -263,10 +263,10 @@ priv fn tls_server(leaf: Vec<u8>) -> tls.TlsServer fails { tls.ServerConfigError
 }
 
 /// Shake hands with one caller, read its request, and send this answer.
-priv fn keep_shop(door: std.os.Fd, leaf: Vec<u8>, answer: str) -> Option<Asked> needs { std.sys.Net, std.sys.Poll } {
+priv fn keep_shop(listener: std.os.Fd, leaf: Vec<u8>, answer: str) -> Option<Asked> needs { std.sys.Net, std.sys.Poll } {
     let server = tls_server(leaf) catch { e => { dbg(e); return .None } }
     defer tls.TlsServer.close(move server)
-    let fd = next_caller(door)?
+    let fd = next_caller(listener)?
     loop (shake: tls.io.Handshake = tls.io.Handshake.server_manual(server, move fd, [3; 32])) {
         match move (try shake.advance()) {
             .Err(_) => return .None,
@@ -291,14 +291,14 @@ priv fn serve_one(move stream: tls.io.Stream, answer: str) -> Option<Asked> need
     }
 }
 
-test "a door over TLS gets the request its module signed, and its answer goes on to the record" {
+test "an egress over TLS gets the request its module signed, and its answer goes on to the record" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-tls")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?
         let (ca, leaf) = certificates()?
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
         let lines: Vec<Line> = [
             Line { text: sent("POST /apps", "", source) }
             Line { text: sent("POST /apps/orders/Order/o1/open", OWNER, "{\"word\":\"kelp\"}") }
@@ -307,17 +307,17 @@ test "a door over TLS gets the request its module signed, and its answer goes on
             read_order("o1", "\"receipt\":\"r-17\"")
             Line { text: sent("GET /apps/orders/Order/o1/events", OWNER, "") }
         ]
-        let port = std.sys.Net.local_port(door)?
+        let port = std.sys.Net.local_port(listener)?
         let edges = Edges.none()
         edges.overrides.insert("shop", Origin { scheme: "https", host: "localhost", port })
         edges.vault.insert("shop_key", SHOP_KEY.clone())
-        // Another key of this node, which the door does not name.
+        // Another secret of this node, which the egress does not name.
         edges.vault.insert("hook_key", HOOK_KEY.clone())
         let at = dir.join("one")?
         let ended = provide { std.sys.TlsRoots.Test } {
             std.sys.TlsRoots.Test.set_der([ca])
             scope {
-                let shop = fork { keep_shop(door, leaf, "HTTP/1.1 201 Created\r\nContent-Length: 28\r\n\r\n{\"receipt\":\"r-17\",\"extra\":1}") }
+                let shop = fork { keep_shop(listener, leaf, "HTTP/1.1 201 Created\r\nContent-Length: 28\r\n\r\n{\"receipt\":\"r-17\",\"extra\":1}") }
                 let heard: Option<Vec<str>> = try converse(at, move edges, wasm_runner(dir.path()), lines)
                 (heard, std.tasks.Task.join_ok(move shop))
             }

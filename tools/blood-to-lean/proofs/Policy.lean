@@ -60,8 +60,10 @@ opaque temper_ir.ImportDecl : Type
 -- pkg/ir/ir.blood:281
 opaque temper_ir.ModuleDecl : Type
 
--- pkg/ir/ir.blood:222
-opaque temper_ir.DoorDecl : Type
+-- pkg/ir/ir.blood
+opaque temper_ir.SecretDecl : Type
+opaque temper_ir.EgressDecl : Type
+opaque temper_ir.IngressDecl : Type
 
 -- pkg/ir/ir.blood:306
 inductive temper_ir.Decide where
@@ -157,7 +159,9 @@ structure temper_ir.AppIr where
   agent_kinds : (List String)
   imports : (List temper_ir.ImportDecl)
   modules : (List temper_ir.ModuleDecl)
-  doors : (List temper_ir.DoorDecl)
+  secrets : (List temper_ir.SecretDecl)
+  egresses : (List temper_ir.EgressDecl)
+  ingresses : (List temper_ir.IngressDecl)
   statements : (List temper_ir.PolicyStmt)
   rules : (List temper_ir.RuleIr)
   exprs : temper_ir.ExprPool

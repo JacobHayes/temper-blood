@@ -225,8 +225,8 @@ priv fn watchloop_app() -> temper_ir.AppIr {
         guard(by_timer, "Only the durable poll timer starts a check.")
         guard(not_halted, "Halted watchdogs never run checks.")
     ]
-    tick.follow = [.CallOutside {
-        destination: "target_health",
+    tick.follow = [.CallEgress {
+        egress: "target_health",
         inputs: [
             assign("method", lit_str(mut p, "GET"))
             assign("path", lit_str(mut p, "/health"))

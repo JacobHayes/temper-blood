@@ -211,8 +211,8 @@ const INBOX = `app inbox {
     summary: "What another service tells this app."
     roles: ["owner"]
     module check { source_hash: "@check.blood", form: Verifying }
-    door key signing_key
-    door route orders { path: "/orders", middleware: "check", keys: ["signing_key"], record: Note, move: hear }
+    secret signing_key
+    ingress orders { path: "/orders", verifier: "check", secrets: ["signing_key"], record: Note, move: hear }
 
     record Note {
         status NoteStatus { Heard }

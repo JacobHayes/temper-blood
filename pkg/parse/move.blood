@@ -480,12 +480,12 @@ priv fn lower_follow_on(site: Site, extra: Extra, mut b: Build, id: NodeId) -> t
             }
         },
         "SendToApp" => lower_send_to_app(here, extra, mut b, at)?,
-        "CallOutside" => {
-            let s = settings_at(here, mut b, at, "`CallOutside`", ["destination", "request", "paths"])?
-            let door = s.need("destination")?
-            let destination = text_at(file, door)?
-            if !has_destination(here.app, destination) {
-                fail wrong(pos_of(file, door), "no `DestinationDoor` is named `$destination`")
+        "CallEgress" | "CallOutside" => {
+            let s = settings_at(here, mut b, at, "`${built.name}`", ["egress", "destination", "request", "paths"])?
+            let target = need_alias(s.site.file, s.node, s.entries.view_of(), "egress", "destination")?
+            let egress = text_at(file, target)?
+            if !has_egress(here.app, egress) {
+                fail wrong(pos_of(file, target), "no egress is named `$egress`")
             }
             let request = s.need("request")?
             let asked = resolve(s.site, mut b, request)?
@@ -493,7 +493,7 @@ priv fn lower_follow_on(site: Site, extra: Extra, mut b: Build, id: NodeId) -> t
                 fail wrong(pos_of(file, request), "a request is written as a record, `{ .. }`")
             }
             let inputs = lower_inputs(s.site, mut b, request)?
-            .CallOutside { destination, inputs, paths: lower_paths(s.site, extra, mut b, s.need("paths")?)? }
+            .CallEgress { egress, inputs, paths: lower_paths(s.site, extra, mut b, s.need("paths")?)? }
         },
         "RunModule" => {
             let s = settings_at(here, mut b, at, "`RunModule`", ["mod", "input", "paths"])?
@@ -723,7 +723,7 @@ priv fn id_record(site: Site, b: Build, e: temper_ir.ExprId) -> Option<str> {
     if type_of_field(site, b, e) is .Some(.TId(record)) && !record.is_empty() { .Some(record) } else { .None }
 }
 
-priv fn has_destination(app: temper_ir.AppIr, name: str) -> bool {
-    for d in app.doors { if d is .DestinationDoor { name: door, .. } && door == name { return true } }
+priv fn has_egress(app: temper_ir.AppIr, name: str) -> bool {
+    for e in app.egresses { if e.name == name { return true } }
     false
 }

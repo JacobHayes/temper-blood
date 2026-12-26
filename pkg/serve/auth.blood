@@ -113,7 +113,7 @@ priv fn Gate.takes_tokens(g: Gate) -> bool { g.jwt_secret.is_some() || g.es256_k
 
 priv fn Gate.check_caller(g: Gate, r: Request, now_ms: u64, known: Vec<temper_sqldb.Binding>) -> Result<Admitted, Answer> {
     if g.platform.is_some() { return g.check_bound(r, now_ms, known) }
-    // A door's sender signs the body instead.
+    // An ingress's sender signs the body instead.
     if named_in(r.path).is_hook { return .Ok(Admitted { caller: Caller {} }) }
     let bearer = bearer_of(r)
     let has_token = g.token is .Some(token) && bearer is .Some(given) && std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token))
@@ -336,9 +336,9 @@ priv fn caller_of(r: Request) -> Caller {
 
 priv fn names_in(text: str) -> Vec<str> { [name.trim().clone() for name in text.split(",") if !name.trim().is_empty()] }
 
-// ---- Requests through a RouteDoor
+// ---- Requests through an IngressDecl
 
-/// A request that a door turns away. `trouble` is for whoever runs this node.
+/// A request that an ingress turns away. `trouble` is for whoever runs this node.
 @derive(Eq, Show)
 pub struct Unheard { pub answer: Answer, pub trouble: Option<str> = .None }
 
@@ -373,30 +373,29 @@ priv const HOOK_PREFIX: str = "hook/"
 
 /// What it takes to check a request to one of the automaton's routes. Nothing in the body is read before.
 pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Result<Check, Unheard> {
-    for d in app.doors {
-        let .RouteDoor { name, path, middleware, keys, target_record, target_move, params, event_id, moves } = d else { continue }
-        if name != k.route && path != "/${k.route}" && path != "/hooks/${k.route}" { continue }
-        if keys.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the route `$name` names no key") }) }
-        let its = keys_for(vault, keys) catch { NoSuchKey { key } =>
-            return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the route `$name` needs the key `$key`, which this node does not have") })
+    for i in app.ingresses {
+        if i.name != k.route && i.path != "/${k.route}" && i.path != "/hooks/${k.route}" { continue }
+        if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` names no secret") }) }
+        let its = keys_for(vault, i.secrets) catch { NoSuchKey { key } =>
+            return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
         }
-        let .Some(decl) = find_module(app, middleware) else {
-            return .Err(Unheard { answer: unchecked(502), trouble: .Some("${app.name}: the route `$name` has no module `$middleware`") })
+        let .Some(decl) = find_module(app, i.verifier) else {
+            return .Err(Unheard { answer: unchecked(502), trouble: .Some("${app.name}: the ingress `${i.name}` has no module `${i.verifier}`") })
         }
         let body = std.Vec.to_str(k.body) catch { std.Malformed { .. } => return .Err(Unheard { answer: Answer.refuse(400, "the body is not UTF-8") }) }
         let headers = [temper_modules.Header { name: h.0.clone(), value: h.1.clone() } for h in k.headers]
         return .Ok(Check {
             app: app.name.clone(),
-            route: name.clone(),
-            record: target_record.clone(),
-            move_name: target_move.clone(),
+            route: i.name.clone(),
+            record: i.target_record.clone(),
+            move_name: i.target_move.clone(),
             event: k.event(),
             decl,
             request: temper_modules.WireRequest { method: "POST", path: k.path.clone(), headers, body },
             keys: its,
-            params: params_map(params),
-            event_part: event_id.clone(),
-            moves: moves.clone(),
+            params: params_map(i.params),
+            event_part: i.event_id.clone(),
+            moves: i.moves.clone(),
         })
     }
     .Err(Unheard { answer: coded(404, "undeclared_route", "${app.name} has no route `${k.route}`", k.route) })

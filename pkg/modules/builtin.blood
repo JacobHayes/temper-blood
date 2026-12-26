@@ -6,7 +6,7 @@
 /// - **In.** That same signature is believed, and so is `X-Signature-256: sha256=<hex>`, which covers the
 ///   body alone. Any of the route's keys may have made it, so that a key can be changed without a gap.
 ///
-/// A door's `params` say it another way, and then only what they say is done. A parameter that is not here
+/// An egress or ingress `params` say it another way, and then only what they say is done. A parameter that is not here
 /// is one that only the automaton's own module knows, so the request is neither signed nor checked.
 ///
 /// | Out, for each key `k` | |
@@ -57,7 +57,7 @@ pub fn verify_builtin(req: WireRequest, keys: Map<str, str>) -> VerifyOutcome {
     VerifyOutcome { ok: true, reason: "", inputs_json }
 }
 
-/// Sign a request as the door's `params` say, or as any other where there are none.
+/// Sign a request as the egress's `params` say, or as any other where there are none.
 pub fn sign_by_params(module: str, req: WireRequest, keys: Map<str, str>, params: Map<str, str>) -> SignedRequest fails { ModuleError } {
     if params.is_empty() { return sign_builtin(module, req, keys)? }
     let headers = [h.clone() for h in req.headers]
@@ -76,7 +76,7 @@ pub fn sign_by_params(module: str, req: WireRequest, keys: Map<str, str>, params
     signed
 }
 
-/// Check an incoming request as the door's `params` say, or as any other where there are none.
+/// Check an incoming request as the ingress's `params` say, or as any other where there are none.
 pub fn verify_by_params(module: str, req: WireRequest, keys: Map<str, str>, params: Map<str, str>) -> VerifyOutcome fails { ModuleError } {
     if params.is_empty() { return verify_builtin(req, keys) }
     let digest = params.lookup("digest")

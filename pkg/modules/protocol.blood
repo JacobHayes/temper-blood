@@ -127,7 +127,7 @@ pub struct RunnerEnvelope {
     @std.Json(raw) pub input: str,
     pub request: Option<WireRequest>,
     pub keys: Map<str, str>,
-    /// What the door tells the module in the clear.
+    /// Static cleartext parameters passed to the module.
     pub params: Map<str, str> = Map.new(),
     /// The time, in milliseconds since 1970, for a module that has no clock.
     @std.Json(omit_empty) pub now_ms: Option<i64> = .None,

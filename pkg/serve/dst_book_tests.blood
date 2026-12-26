@@ -116,7 +116,7 @@ fn Book.claimed(mut b: Book, app: str, params: Vec<Option<str>>, node: u64) {
     b.claimed += 1
     if before > 0 {
         b.reclaims += 1
-        // Every door here has two seconds, and a claim on it two more. No other claim is shorter.
+        // Every egress here has two seconds, and a claim on it two more. No other claim is shorter.
         b.must(now - before >= 4_000, "the effect $key was claimed again after ${now - before} ms")
     }
     b.holders.insert(key.clone(), node)

@@ -14,7 +14,7 @@ pub enum EffectKind {
     /// The same, for a record that is to be made if there is none.
     MakeIfMissing,
     SendToApp,
-    CallOutside,
+    CallEgress,
     RunModule,
 }
 
@@ -24,13 +24,15 @@ fn EffectKind.word(k: EffectKind) -> str {
         .SendToRecord => "send_to_record",
         .MakeIfMissing => "make_if_missing",
         .SendToApp => "send_to_app",
-        .CallOutside => "call_outside",
+        // DB wire string kept as "call_outside" for rolling-upgrade compatibility with existing __outbox rows.
+        .CallEgress => "call_outside",
         .RunModule => "run_module",
     }
 }
 
 priv fn kind_of(word: str) -> EffectKind fails { StoreError } {
-    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.CallOutside, EffectKind.RunModule] { if k.word() == word { return k } }
+    if word is "call_egress" | "call_outside" { return .CallEgress }
+    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.RunModule] { if k.word() == word { return k } }
     fail .Corrupt { what: "an effect's kind" }
 }
 
@@ -42,7 +44,7 @@ pub struct Effect {
     pub seq: u64,
     pub n: u64,
     pub kind: EffectKind,
-    /// The door, the module or the automaton it goes to.
+    /// The egress, the module or the automaton it goes to.
     pub target: str,
     pub target_record: str,
     pub target_id: str,

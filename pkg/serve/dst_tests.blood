@@ -68,8 +68,8 @@ struct SimFaults {
     words_twice: u64 = 0,
     clock_leaps: u64 = 0,
     skewed_clocks: u64 = 0,
-    doors_silent: u64 = 0,
-    doors_failed: u64 = 0,
+    egresses_silent: u64 = 0,
+    egresses_failed: u64 = 0,
 }
 
 /// The simulator's end of a node.
@@ -111,7 +111,7 @@ enum SimLater {
     Say { node: u64, fd: i32, bytes: Vec<u8> },
     /// The server finds that a client is gone.
     Bury { pid: u64 },
-    /// A door's answer reaches the node that called.
+    /// An egress's answer reaches the node that called.
     Answer { node: u64, run: u64, app: str, effect: temper_sqldb.Effect, outcome: Outcome },
     Hear { node: u64, words: Vec<temper_sqldb.Word> },
 }
@@ -133,8 +133,8 @@ struct SimSeen {
     events: u64 = 0,
     timers_fired: u64 = 0,
     messages_heard: u64 = 0,
-    door_calls: u64 = 0,
-    door_calls_again: u64 = 0,
+    egress_calls: u64 = 0,
+    egress_calls_again: u64 = 0,
     evolved: u64 = 0,
     evolutions_refused: u64 = 0,
     /// Two nodes at once were asked for the same version, and for the same new name.
@@ -160,9 +160,9 @@ linear struct Sim {
     faulty: bool = false,
     /// A node in the middle of a read, which sees the database as it was at its start. Nobody else goes on meanwhile.
     reads_now: Option<u64> = .None,
-    /// The calls each door got, by the effect that made them, and by the key that came with them.
-    door_calls: Map<str, u64>,
-    door_keys: Map<str, str>,
+    /// The calls each egress got, by the effect that made them, and by the key that came with them.
+    egress_calls: Map<str, u64>,
+    egress_keys: Map<str, str>,
     next_tag: u64 = 1,
     evolve_ns: u64 = 0,
     /// When the last job of each automaton is opened. Until then what the others tell it is turned away.
@@ -292,7 +292,7 @@ fn Sim.came_to(mut m: Sim, n: u64, done: SimDone) {
     for t in done.troubles {
         m.note("n$n says: $t")
         // No run may leave a store that can't be read.
-        if t.contains("Corrupt") || t.contains("can't be loaded") || t.contains("does not fit") || t.contains("has no door") { m.book.wrong.push("n$n says: $t") }
+        if t.contains("Corrupt") || t.contains("can't be loaded") || t.contains("does not fit") || t.contains("has no egress") { m.book.wrong.push("n$n says: $t") }
     }
     for c in done.calls { m.call(n, c) }
     let busy = std.mem.replace(mut m.nodes[n].busy, .Nothing)
@@ -331,24 +331,24 @@ fn Sim.came_to(mut m: Sim, n: u64, done: SimDone) {
 
 priv fn desk_job(app: u64, job: u64) -> Place { Place { app: DESKS[app].clone(), record: "Job", id: JOBS[job].clone() } }
 
-/// Node `n` calls through a door. It hears something within the door's deadline, or gives up then.
+/// Node `n` calls through an egress. It hears something within the egress's deadline, or gives up then.
 fn Sim.call(mut m: Sim, n: u64, c: Outbound) {
     let name = effect_name(c.app, c.effect)
-    let before = m.door_calls.get(name) ?? 0
-    m.door_calls.insert(name.clone(), before + 1)
-    m.seen.door_calls += 1
-    if before > 0 { m.seen.door_calls_again += 1 }
+    let before = m.egress_calls.get(name) ?? 0
+    m.egress_calls.insert(name.clone(), before + 1)
+    m.seen.egress_calls += 1
+    if before > 0 { m.seen.egress_calls_again += 1 }
     let key: str = ""
     for h in c.request.headers { if h.name == "Idempotency-Key" { key = h.value.clone() } }
-    if c.effect.target == "mail" { m.book.must(before == 0, "$name goes to a door that may be called once, for the ${before + 1}th time") } else {
-        // A door drops what comes with a key that it has had.
-        m.book.must(!key.is_empty() && (m.door_keys.get(key) ?? name) == name, "$name goes out with the key `$key` of ${m.door_keys.get(key) ?? "nothing"}")
-        for (theirs, whose) in m.door_keys.entries() { m.book.must(whose != name || theirs == key, "$name goes out with two keys") }
-        m.door_keys.insert(key, name.clone())
+    if c.effect.target == "mail" { m.book.must(before == 0, "$name goes to an egress that may be called once, for the ${before + 1}th time") } else {
+        // An egress drops what comes with a key that it has had.
+        m.book.must(!key.is_empty() && (m.egress_keys.get(key) ?? name) == name, "$name goes out with the key `$key` of ${m.egress_keys.get(key) ?? "nothing"}")
+        for (theirs, whose) in m.egress_keys.entries() { m.book.must(whose != name || theirs == key, "$name goes out with two keys") }
+        m.egress_keys.insert(key, name.clone())
     }
     let luck = if m.faulty { m.below(10) } else { 9 }
     let outcome: Outcome = if luck == 0 { .Unknown } else if luck == 1 { .Failed } else { .Applied }
-    if luck == 0 { m.faults.doors_silent += 1 } else if luck == 1 { m.faults.doors_failed += 1 }
+    if luck == 0 { m.faults.egresses_silent += 1 } else if luck == 1 { m.faults.egresses_failed += 1 }
     let after = if luck == 0 { 2_000 } else { 1 + m.below(1_900) }
     m.note("n$n calls ${c.effect.target} for $name: ${std.text.show(outcome)} after $after ms")
     m.later.push(SimDue { at_ns: m.now_ns + after * MS, what: .Answer { node: n, run: m.nodes[n].run, app: c.app.clone(), effect: c.effect.clone(), outcome } })
@@ -783,7 +783,7 @@ fn Sim.prepare(mut m: Sim, links: Vec<SimLink>, move order: SimOrder) needs { st
 priv fn simulate(seed: u64) -> SimResult needs { std.tasks.Tasks, std.sys.Fs } fails { bsqlite.Error } {
     let random = seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(0x1234_5678)
     let plan = plan_of(mut random)
-    let m = Sim { server: sim_server()?, book: new_book(), random, now_ns: 1_000 * MS, plan, door_calls: Map.new(), door_keys: Map.new() }
+    let m = Sim { server: sim_server()?, book: new_book(), random, now_ns: 1_000 * MS, plan, egress_calls: Map.new(), egress_keys: Map.new() }
     let links = Vec.new_linear<SimLink>()
     let sides = Vec.new_linear<std.sync.Shared<std.sync.Mutex<SimSide>>>()
     let batons = Vec.new_linear<std.sync.Shared<std.sync.Mutex<SimBaton>>>()

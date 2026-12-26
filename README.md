@@ -2,16 +2,16 @@
 
 A Blood-native implementation of Temper: a governed state machine for each kind of record, checked before it is deployed and kept in SQL. It is all Blood `v0.0.20`: the checker is `vendor/verify`, and the drivers are `vendor/bsqlite` for SQLite and `vendor/pg` for Postgres.
 
-What Temper deploys is an **automaton**: record types, their moves, the policy that says who may make them, and the doors, timers and modules they use, in one file of Blood or Quint. An automaton has a schema of its own in Postgres, or a file of its own in SQLite, with a typed table for each record type.
+What Temper deploys is an **automaton**: record types, their moves, the policy that says who may make them, and the secrets, egresses, ingresses, timers and modules they use, in one file of Blood or Quint. An automaton has a schema of its own in Postgres, or a file of its own in SQLite, with a typed table for each record type.
 
 ## Packages
 
 - `pkg/ir` — Immutable Temper IR, value model, bundle digest, and optimistic evolution compatibility checks.
 - `pkg/parse` — Direct parsers of Blood (`.blood`) and Quint (`.qnt`) automatons and their lowering to IR (no `// temper:generated` text-pasting), and the static type checker.
-- `pkg/policy` — Default-deny Cedar-style policy evaluator (`Permit` / `Forbid`), with Dogwood-style clauses on what was done before, the same policy for one caller as a SQL `WHERE`, and sealed door non-disclosure boundary.
+- `pkg/policy` — Default-deny Cedar-style policy evaluator (`Permit` / `Forbid`), with Dogwood-style clauses on what was done before, the same policy for one caller as a SQL `WHERE`, and sealed secret/integration non-disclosure boundary.
 - `pkg/step` — Deterministic guard/apply evaluator, follow-ons, and hash-chained per-record event log.
 - `pkg/admit` — Millisecond admission using Blood's `pkg/verify` BFS directly over `temper_step` + Policy & Proof Sheet output.
-- `pkg/remote` — An HTTP client over TLS 1.3, for doors.
+- `pkg/remote` — An HTTP client over TLS 1.3, for outbound egress calls.
 - `pkg/modules` — Runs an automaton's WebAssembly modules outside the node, and signs and checks requests without one.
 - `pkg/sqldb` — Keeps automatons and their records in Postgres or SQLite: the tables of a version and the `ALTER TABLE`s to the next, moves as transactions, lists as SQL, the registry of automatons, and the timers and effects that nodes share out.
 - `pkg/serve` — The `temper-blood` command: checks an automaton, and serves automatons over HTTP from any number of nodes that share one database.
@@ -55,7 +55,7 @@ By hand:
 ```sh
 mkdir -p /tmp/tb && (umask 077; echo 'probe_token=some-key' > /tmp/tb/vault)
 /tmp/temper-blood serve --node n1 --port 18001 --sql-dir /tmp/tb/sql \
-  --door-override target_health=http://127.0.0.1:18080 --vault-file /tmp/tb/vault &
+  --egress-override target_health=http://127.0.0.1:18080 --vault-file /tmp/tb/vault &
 
 curl -X POST --data-binary @fixtures/watchloop.qnt http://127.0.0.1:18001/automatons
 curl -X POST -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
@@ -64,7 +64,7 @@ curl -X POST -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
 curl -H 'X-Caller-Person: ada' http://127.0.0.1:18001/automatons/watchloop/Probe/p1/events
 ```
 
-Start a second node with another `--node` and `--port`, and the same database, doors and keys. Either one answers any request.
+Start a second node with another `--node` and `--port`, and the same database, egress overrides and secrets. Either one answers any request.
 
 `admit --smt` uses the first `cvc5` and the first `carcara` on the `PATH`. It exits 1 if the solver finds values that break a rule or if Carcara rejects a proof, and 2 if there is no solver. A rule the solver can't decide is printed as not proved and is no failure.
 
@@ -99,18 +99,18 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 /tmp/temper-blood serve --node n1 --port 18001 --vault-file /tmp/tb/vault
 ```
 
-### Doors and modules
+### Egress, ingress, secrets and modules
 
-- A door goes to the address it declares, over `http` or `https`. `--egress-override <door>=http[s]://<host>[:<port>]` sends it elsewhere. `--door-override` is the same flag. An automaton may call its doors `doors` or `integrations`.
+- An egress goes to the address it declares, over `http` or `https`. `--egress-override <egress>=http[s]://<host>[:<port>]` sends it elsewhere (`--door-override` is accepted as a deprecated alias). In Quint specs, integrations may be declared under `secrets`/`egresses`/`ingresses`, `integrations`, or the legacy `doors` alias.
 - `--wasm-dir <dir>` runs `<dir>/<module>.wasm` with `node tools/wasm_runner.mjs`, a process for each run. That path is relative to where the node starts. `--module-runner-cmd <path>` names another program.
 - `--module-runner-url http://127.0.0.1:<port>/run` uses a runner that stays up: `node tools/wasm_runner.mjs --serve 127.0.0.1:<port> <dir>`.
 - A `RunModule` hands the module its input, and the module's output is what the `applied` move takes its inputs from. A module that fails goes to `failed`.
-- A door's `middleware` signs its requests, with the keys that door names and no others. The path it gives back has to stay under the door's `path_prefix`.
+- An egress's `signer` signs its requests, with the secrets that egress names and no others. The path it gives back has to stay under the egress's `path_prefix`.
 - Without a runner a `RunModule` fails. Signing and checking are then done by the node itself, whatever the module would have done: each key in `X-Key-<name>`, and an HMAC-SHA256 of the method, the path and the body in `X-Temper-Signature`.
 - 16 calls, 4 modules, 16 modules that make calls themselves, 4 webhook notices and 1 build are under way at once, and the rest wait their turn. They never hold up another request.
-- A door may have `params`, a list of `{ name, value }` that its middleware is told in the clear. A node that checks by itself knows `header`, `prefix` and `digest`.
-- A module declared as `CallingModule(["<door>", ..])` may call those doors while it runs, one after another, and no other. The node makes each call as it makes an effect's: it takes that door's keys, has its `middleware` sign, and sends it. The module hears the status, the headers and the body, with a key's name wherever the answer repeats the key, or a word of 8 characters or more that the signer took out of it. The runner asks for the calls at an address on this machine that is there for one run, with a nonce of that run.
-- If a node dies while such a module runs and one of its doors is `at_most_once`, the module is not run again: the outcome is `unknown`.
+- An egress or ingress may have `params`, a list of `{ name, value }` that its signer or verifier is told in the clear. A node that checks by itself knows `header`, `prefix` and `digest`.
+- A module declared as `CallingModule(["<egress>", ..])` may call those egresses while it runs, one after another, and no other. The node makes each call as it makes an effect's: it takes that egress's secrets, has its `signer` sign, and sends it. The module hears the status, the headers and the body, with a secret's name wherever the answer repeats the secret, or a word of 8 characters or more that the signer took out of it. The runner asks for the calls at an address on this machine that is there for one run, with a nonce of that run.
+- If a node dies while such a module runs and one of its egresses is `at_most_once`, the module is not run again: the outcome is `unknown`.
 - A module may come as Blood source. Its declaration then says `source_hash: "@<name>.blood"`, and the source comes with the automaton: as `modules` in the body of `POST /automatons`, or in `<name>.blood` beside the automaton for `temper-blood admit`. The automaton is bound to the hash of that source. The source is one file:
 
   ```
@@ -123,8 +123,8 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 
   | In `temper` | What it is |
   | --- | --- |
-  | `Input`, `Answer` | The declared types. A type inside them is named by its place: the items of the answer's list `kept` are `Answer_kept_item`. An `int` is an `i64`, a set is a `Vec`, a map a `Vec` of pairs. A `SigningModule` and a `VerifyingModule` have the same types in every automaton, with the request, `params` and the door's keys as `secrets` |
-  | `Egress.call(EgressRequest)` | One call, for a `CallingModule` that says `needs { temper.Egress }`. `destination` is a case of `EgressDestination`, which has the declared doors. The reply is `.Answered`, `.Refused` (not sent), `.Failed` (nobody heard it), `.Unknown` or `.TooLarge` |
+  | `Input`, `Answer` | The declared types. A type inside them is named by its place: the items of the answer's list `kept` are `Answer_kept_item`. An `int` is an `i64`, a set is a `Vec`, a map a `Vec` of pairs. A `SigningModule` and a `VerifyingModule` have the same types in every automaton, with the request, `params` and the integration's keys as `secrets` |
+  | `Egress.call(EgressRequest)` | One call, for a `CallingModule` that says `needs { temper.Egress }`. `destination` is a case of `EgressDestination`, which has the declared egresses. The reply is `.Answered`, `.Refused` (not sent), `.Failed` (nobody heard it), `.Unknown` or `.TooLarge` |
   | `Debug.message([u8])` | A message for the runner's stderr. A module that is given keys has nobody to hear it |
 
   `.None` is no answer, and the run has failed. A source that never names `temper` is `pub fn call(envelope: str) -> str` instead, both the JSON that `pkg/modules/protocol.blood` describes. Such a module makes no calls.
@@ -174,7 +174,7 @@ app counter {
 }
 ```
 
-`order.blood` also has a predicate, a timer, indexed fields and moves for the owner of a record alone. `caller.blood` has the doors, a route and the modules.
+`order.blood` also has a predicate, a timer, indexed fields and moves for the owner of a record alone. `caller.blood` has the secrets, egresses, an ingress and the modules.
 
 ## Policies that look back
 
@@ -223,7 +223,7 @@ curl -X DELETE -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
 - **Schedules** are timers too: `CronAt({ schedule: "30 2 * * *", zone: "UTC" })`. The five fields are the minute, hour, day of the month, month and day of the week. Each is `*`, a number, a range `1-5`, a step `*/15`, or several with commas. If both days are given, either will do. The zone is `UTC`, because the kernel knows no other. It fires each time until the record leaves its status or cancels it. Times that passed while no node was up fire once.
 - **Records inside records.** A field may be a record type of its own. `{ ...t.spot, name: "x" }` changes a part of it, and in JSON it is an object with exactly its members.
 - **Making records.** `Make({ record, id, msg, paths })` sends a move that makes a record. `MakeIfMissing` leaves one that is there as it is. `minted_id(c)` is a new id, which starts with `~`, and no caller may make a record with an id like that. `own_id(c)` is the record's own.
-- **Routes.** A `RouteDoor` may have `moves`, each with what the request has to say (a header, or a place in the JSON body like `/payload/id`), the record's id and the inputs. The first that fits is made, and a request that fits none is a 200 that changes nothing. `event_id` says where the event's name is, so that one event counts once.
+- **Ingresses.** An `Ingress` may have `moves`, each with what the request has to say (a header, or a place in the JSON body like `/payload/id`), the record's id and the inputs. The first that fits is made, and a request that fits none is a 200 that changes nothing. `event_id` says where the event's name is, so that one event counts once.
 - **Files.** A field of the type `Blob` or `Option[Blob]` is a file, which goes in and out by `$value` below.
 - **Sums in JSON.** A case that carries nothing is `"Bot"`, and one that carries something is `{"Human":"u1"}`.
 - **What an automaton does by itself** (a timer, a message, the answer to an effect) is done as whoever set it off. The policy has to permit that caller or the automaton itself, and a `Forbid` for either one stops it. If an effect's answer may go on to several moves, the first whose guard holds is made.
@@ -245,7 +245,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `POST /automatons` | The automaton as text, in Blood or Quint, or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
 | `POST /automatons/<name>/evolve` | `{"base_version","source","modules"}`. A module's source that is not sent again stays. 200, 409 for a stale base, 422, or 403 unless the caller may both propose and deploy |
 | `GET /automatons/<name>/sheet` or `/$sheet` | The policy and proof sheet as text, with a state diagram for each record type. `/$sheet` with `Accept: application/json` gives `{"lines":[..]}` |
-| `GET /automatons/<name>/openapi.json` | The automaton as OpenAPI 3.1: its records, its moves with their inputs, and which doors read which keys |
+| `GET /automatons/<name>/openapi.json` | The automaton as OpenAPI 3.1: its records, its moves with their inputs, and which egresses and ingresses read which secrets |
 | `GET /automatons/<name>/stream` | The automaton's moves as server-sent events, for as long as the connection stands |
 | `GET /automatons/<name>/ws` | The same moves over a WebSocket, with what the caller may read of each record, and each new version and page |
 | `POST /automatons/<name>/surface` | The automaton's page, as it is. 200 with its `surface_version`, or 403 unless the caller may deploy the automaton |
@@ -275,7 +275,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /automatons/<name>/tdata/$events?set=<Record>&after=<n>` | `{"rows":[{"id","position","fields"}],"after","several_actors"}`, the records that changed after position `n` |
 | `POST /automatons/<name>/webhooks` | `{"url","secret_key","records"}`. Have an address hear of the automaton's moves |
 | `GET /automatons/<name>/webhooks`, `DELETE /automatons/<name>/webhooks/<id>` | The addresses, and an end to one |
-| `POST /hooks/<name>/<route>` | Make the move of a `RouteDoor`, for a request whose signature holds. `/tenants/<tenant>/apps/<name>/hooks/<route>` is the same |
+| `POST /hooks/<name>/<route>` | Make the move of an `Ingress`, for a request whose signature holds. `/tenants/<tenant>/apps/<name>/hooks/<route>` is the same |
 
 `/apps` is the same as `/automatons` in every path. Clients that know the older word go on working, and answers still call the automaton's name `app`.
 
@@ -314,7 +314,7 @@ A record's `position` is 0 with its first move and one more with each after it. 
 
 ### Asking first
 
-`POST /api/authorize` takes up to 64 moves. Each answer has `allowed`, the record's `position` and, for a move that would not be made, the `refusal` it would get. It looks at the policy, the record's place, the guard and the rules as they are at that moment. Nothing is written, no timer is set and no door is called, and a move that is made later may still be refused.
+`POST /api/authorize` takes up to 64 moves. Each answer has `allowed`, the record's `position` and, for a move that would not be made, the `refusal` it would get. It looks at the policy, the record's place, the guard and the rules as they are at that moment. Nothing is written, no timer is set and no egress is called, and a move that is made later may still be refused.
 
 ### Callers
 
@@ -364,7 +364,7 @@ These keys are in the database sealed with AES-256-GCM, under `TEMPER_VAULT_MAST
 
 ### Hooks
 
-`<route>` is the door's name, or its path without the first slash. Its `middleware` checks the request with the route's keys, before anything reads the body, and its `inputs_json` is what the move takes its inputs from. A request it does not believe is a 401, and so is one to a route whose key this node lacks. A module that fails is a 502. One that is too slow, or has no runner to run it, is a 503.
+`<route>` is the ingress's name, or its path without the first slash. Its `verifier` checks the request with the ingress's secrets, before anything reads the body, and its `inputs_json` is what the move takes its inputs from. A request it does not believe is a 401, and so is one to a route whose key this node lacks. A module that fails is a 502. One that is too slow, or has no runner to run it, is a 503.
 
 Without a runner the node checks by itself. It takes `X-Temper-Signature: sha256=<hex>`, or `X-Signature-256: sha256=<hex>` with the HMAC-SHA256 of the body alone, as GitHub signs it. Any of the route's keys will do.
 
@@ -404,7 +404,7 @@ A socket is pinged every 15 seconds and is cut off once it has said nothing for 
 ## How it holds together
 
 - A move is one transaction. It locks the record's row, checks the move, and writes the row, the event, the timers, the effects and the `req_id`. The answer leaves after the commit. Two nodes that move one record wait for each other in the database, so no node owns a record and any node can answer.
-- Calls through doors, messages to other records and intents are saved with the move that asks for them. They leave after the commit, and what the answer does is a move too. A node takes a due timer or an effect for itself in the database (`FOR UPDATE SKIP LOCKED` in Postgres), so no two nodes do the same one. If the node dies its claim runs out, and another node takes it over. From then on only what that one makes of it counts.
+- Outbound egress calls, messages to other records and intents are saved with the move that asks for them. They leave after the commit, and what the answer does is a move too. A node takes a due timer or an effect for itself in the database (`FOR UPDATE SKIP LOCKED` in Postgres), so no two nodes do the same one. If the node dies its claim runs out, and another node takes it over. From then on only what that one makes of it counts.
 - The registry holds each automaton's version, its Quint text and whether it is retired. Each request asks it, so a version deployed on one node is the one every node answers with. A node that still had the version before finds out inside its transaction and starts again.
 - What was proved of an automaton is kept beside its source in the registry (`admitted_json`). Another node checks that the source is the one that was proved, and its policy and types, and does not take the walk again. A row from before that has it proved once more, by the first node that needs it.
 - Admission and building modules run on workers, two at a time, and the node answers other requests meanwhile. A client that hangs up before its automaton is judged gets nothing deployed.
@@ -428,7 +428,7 @@ blood test pkg/serve -k "every promise holds under faults" --release --seed 12
 node pkg/serve/dst_mutations.mjs --seeds 300
 ```
 
-The server is a model of Postgres at READ COMMITTED, kept in SQLite, and not Postgres. The HTTP calls through doors, the connection that listens for notifications, TLS, webhooks and modules are not simulated. A seed means another run once the code has changed.
+The server is a model of Postgres at READ COMMITTED, kept in SQLite, and not Postgres. The outbound HTTP egress calls, the connection that listens for notifications, TLS, webhooks and modules are not simulated. A seed means another run once the code has changed.
 
 ## Measured
 
@@ -481,18 +481,18 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - Nodes' clocks should agree. One that is more than 5 seconds behind can make moves that the streams of other nodes miss, and it does timers late.
 - A node that can't reach its database when it starts exits. Something has to start it again.
 - TLS is 1.3 only, and the server's certificate has to lead to one of the system's roots. A target that speaks only 1.2 can't be called.
-- A door goes wherever its automaton says, private addresses included. Whoever may deploy can reach what the node can reach.
+- An egress goes wherever its automaton says, private addresses included. Whoever may deploy can reach what the node can reach.
 - Looking up a name can't be cut short. It holds one of the 16 workers for as long as the system takes, and nothing else.
-- Modules run outside the node. `tools/wasm_runner.mjs` gives them no clock, files or network, and needs `node`. A module gets 10 seconds, with the time it waits for its turn, and one that makes calls gets as much more as its slowest door's `deadline`.
+- Modules run outside the node. `tools/wasm_runner.mjs` gives them no clock, files or network, and needs `node`. A module gets 10 seconds, with the time it waits for its turn, and one that makes calls gets as much more as its slowest egress's `deadline`.
 - If a module's `source_hash` is not the start of its file's BLAKE3, it does not run.
-- A key given with `--vault-key` can be read in the process list, and one in a vault file can't. Neither is in a log, a record or an answer. If a door's answer or a hook's inputs repeat a key they were given, nothing of them is kept. That finds the key as it is, and not one that a door or a module has changed first.
+- A key given with `--vault-key` can be read in the process list, and one in a vault file can't. Neither is in a log, a record or an answer. If an egress's answer or an ingress's inputs repeat a secret they were given, nothing of them is kept. That finds the secret as it is, and not one that an egress or a module has changed first.
 - Proofs cover the sampled callers, times and inputs. A rule that still breaks at run time refuses the move.
 - The event hash covers the move, statuses, cause and time. It does not cover the caller or the row, so a change to those alone is not found.
 - The SMT proof is made by `admit --smt`, and by a node with `--smt-on-admit`. The node answers other requests while the solver works. The solver is not told of lists, sets or maps. It answers `Unknown` for a rule that reads one, and for a rule that needs a guard on one. It still proves the rules on numbers and times of the same record.
 - Carcara can't check what cvc5 1.5.0 says of some things, and a rule that needs them is not proved: that a text's length is never below zero, the order of texts, `%`, and a division by a field or an input. A node gives a certificate's digest and keeps no proofs.
 - Numbers are tried as the automaton's conditions name them and next to them, and texts as long as they ask, up to 4,096 characters. A guard that works out a number first, as in `cents / 100 >= 5`, may let none of them through.
 - The walk tries small collections as inputs: none, one item and two. A record type with many inputs or states is walked in part, and the sheet then says `Bounded`: its rules held on what was reached, which is no proof for the rest.
-- A door may be called more than once for one effect, with the same `Idempotency-Key` each time if it `honours_keys`. A door with `at_most_once` is not called again: the outcome is unknown.
+- An egress may be called more than once for one effect, with the same `Idempotency-Key` each time if it is `idempotent`. An egress with `at_most_once` is not called again: the outcome is unknown.
 - An answer that comes late can be taken by a later check that waits for the same move. The automaton has to tell them apart if that matters.
 - Events and `req_id`s are kept for ever, and reading a log reads all of it.
 - Files go through the serving thread too, which is why they are small.
@@ -500,7 +500,7 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - Moves of one record type in Postgres wait for each other from the count of changes to the commit, also on different records.
 - Changing `TEMPER_VAULT_MASTER_KEY` leaves the keys that were sealed before unusable. They have to be written again.
 - An automaton's own keys are sealed for its name and their version. Someone who can write to the database can put an older row back whole, version and all.
-- A webhook goes on with the roles its owner's token had when they named it, and with their grants as they are. Delete it when they lose them. It may name a private address, as a door may.
+- A webhook goes on with the roles its owner's token had when they named it, and with their grants as they are. Delete it when they lose them. It may name a private address, as an egress may.
 - What a module gives is checked when it runs. One that is written for the envelope is not checked against its contract when it is deployed. Tests in a module's source are not run.
 - `--module-runner-url` does not build modules: its runner has a directory of its own.
 - Anyone may `GET` a surface. A page that is not for everyone should not hold what is private, and read it from the records instead.

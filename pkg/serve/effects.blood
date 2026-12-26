@@ -1,10 +1,10 @@
-/// What an effect of a move comes to outside its database: a request through a door, a module's run, or a
+/// What an effect of a move comes to outside its database: a request through an egress, a module's run, or a
 /// message to another automaton.
 ///
 /// An effect waits in the outbox of its automaton from the commit of its move until its answer commits. A node
 /// claims it for as long as the work may take. If that node dies, another one claims it after that and does
-/// it again: the other automaton drops a message it has had before, and a door gets the same idempotency key.
-/// A door that may be called at most once is never called again: its outcome is unknown.
+/// it again: the other automaton drops a message it has had before, and an idempotent egress gets the same
+/// idempotency key. An egress that may be called at most once is never called again: its outcome is unknown.
 namespace temper_serve
 
 /// The one name of an effect, the same however often it is sent.
@@ -38,29 +38,29 @@ pub const MODULE_MS: u64 = 10_000
 /// How much longer than the work itself a claim lasts, for its answer to be stored.
 priv const CLAIM_MARGIN_MS: u64 = 2_000
 
-/// How long a claim on the automaton's calls lasts: as long as its slowest door may take.
+/// How long a claim on the automaton's calls lasts: as long as its slowest egress may take.
 priv fn call_hold_ms(app: temper_ir.AppIr) -> u64 {
     let slowest: u64 = 0
-    for d in app.doors { if d is .DestinationDoor { deadline_ms, .. } { slowest = std.num.max(slowest, deadline_ms) } }
+    for e in app.egresses { slowest = std.num.max(slowest, e.deadline_ms) }
     slowest + CLAIM_MARGIN_MS
 }
 
-/// How long a claim on the automaton's modules lasts: as long as the one that waits for the slowest doors may take.
+/// How long a claim on the automaton's modules lasts: as long as the one that waits for the slowest egresses may take.
 priv fn run_hold_ms(app: temper_ir.AppIr) -> u64 {
     let slowest: u64 = 0
     for m in app.modules {
-        let .Calling(destinations) = m.form else { continue }
-        for name in destinations { if find_door(app, name) is .Some(d) { slowest = std.num.max(slowest, d.deadline_ms) } }
+        let .Calling(egresses) = m.form else { continue }
+        for name in egresses { if find_egress(app, name) is .Some(e) { slowest = std.num.max(slowest, e.deadline_ms) } }
     }
     MODULE_MS + slowest + CLAIM_MARGIN_MS
 }
 
-// ---- Doors
+// ---- Egresses
 
-/// Where this node's doors lead, and the keys it holds for them. A key's value goes into a request
+/// Where this node's egresses lead, and the secrets it holds for them. A secret's value goes into a request
 /// and nowhere else: not into a log, an error or a record. So this has no `Show`.
 pub struct Edges {
-    /// An address to use in place of the one a door declares, by the door's name.
+    /// An address to use in place of the one an egress declares, by the egress's name.
     pub overrides: Map<str, Origin>,
     /// The keys this node was started with.
     pub vault: Map<str, str>,
@@ -94,32 +94,31 @@ pub fn Origin.parse(text: str) -> Option<Origin> {
     .Some(Origin { scheme: halves[0].clone(), host: parts[0].clone(), port: port.to_u16() })
 }
 
-/// A `DestinationDoor`, as far as a call needs it.
-priv struct Door {
+/// An `EgressDecl`, as far as a call needs it.
+priv struct EgressTarget {
     origin: Origin,
     path_prefix: str,
     deadline_ms: u64,
-    honours_keys: bool,
+    idempotent: bool,
     at_most_once: bool,
     /// The module that signs its requests.
-    middleware: Option<str>,
-    keys: Vec<str>,
-    params: Vec<temper_ir.DoorParam>,
+    signer: Option<str>,
+    secrets: Vec<str>,
+    params: Vec<temper_ir.ConfigParam>,
 }
 
-priv fn find_door(app: temper_ir.AppIr, name: str) -> Option<Door> {
-    for d in app.doors {
-        let .DestinationDoor { name: door, scheme, host, port, path_prefix, deadline_ms, honours_keys, at_most_once, middleware, keys, params, .. } = d else { continue }
-        if door != name { continue }
-        return .Some(Door {
-            origin: Origin { scheme: scheme.clone(), host: host.clone(), port },
-            path_prefix: path_prefix.clone(),
-            deadline_ms,
-            honours_keys,
-            at_most_once,
-            middleware: middleware.clone(),
-            keys: keys.clone(),
-            params: params.clone(),
+priv fn find_egress(app: temper_ir.AppIr, name: str) -> Option<EgressTarget> {
+    for e in app.egresses {
+        if e.name != name { continue }
+        return .Some(EgressTarget {
+            origin: Origin { scheme: e.scheme.clone(), host: e.host.clone(), port: e.port },
+            path_prefix: e.path_prefix.clone(),
+            deadline_ms: e.deadline_ms,
+            idempotent: e.idempotent,
+            at_most_once: e.at_most_once,
+            signer: e.signer.clone(),
+            secrets: e.secrets.clone(),
+            params: e.params.clone(),
         })
     }
     .None
@@ -134,7 +133,7 @@ pub struct Outbound {
     /// What its path has to start with. It has no slash at its end.
     pub prefix: str,
     pub request: temper_modules.WireRequest,
-    /// The keys its door may have.
+    /// The secrets its egress may have.
     pub keys: Map<str, str>,
     /// The module that signs it first, with those keys.
     pub signer: Option<Signer>,
@@ -148,7 +147,7 @@ pub struct ModuleRun {
     pub app: str,
     pub effect: temper_sqldb.Effect,
     pub decl: temper_ir.ModuleDecl,
-    /// The doors it may ask for, which are those its declaration names, each as this node can call it. The keys in them
+    /// The egresses it may ask for, which are those its declaration names, each as this node can call it. The keys in them
     /// stay on this side of its calls.
     pub reach: Vec<WayTo> = [],
 }
@@ -156,7 +155,7 @@ pub struct ModuleRun {
 /// A destination by its name, and the way there, or why there is none.
 pub struct WayTo { pub name: str, pub way: Result<Way, CannotCall> }
 
-/// How much longer than a module that calls nobody this run may take: as long as its slowest door.
+/// How much longer than a module that calls nobody this run may take: as long as its slowest egress.
 fn ModuleRun.calls_ms(r: ModuleRun) -> u64 {
     let slowest: u64 = 0
     for one in r.reach { if one.way is .Ok(way) { slowest = std.num.max(slowest, way.deadline_ms) } }
@@ -167,50 +166,50 @@ fn ModuleRun.calls_ms(r: ModuleRun) -> u64 {
 @derive(Eq, Show)
 pub struct CannotCall { pub why: str }
 
-/// A door of an automaton as this node calls it, with the keys it may have. So it has no `Show`.
+/// An egress of an automaton as this node calls it, with the secrets it may have. So it has no `Show`.
 pub struct Way {
     priv app: str,
     priv effect: temper_sqldb.Effect,
     priv origin: Origin,
     priv prefix: str,
-    priv honours_keys: bool,
+    priv idempotent: bool,
     priv keys: Map<str, str>,
     priv signer: Option<Signer>,
     priv deadline_ms: u64,
 }
 
-/// The way through the door `name`, for an effect of `app`. `overrides` is of `Edges`, and `vault` has the automaton's
-/// keys.
+/// The way through the egress `name`, for an effect of `app`. `overrides` is of `Edges`, and `vault` has the automaton's
+/// secrets.
 priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
-    let .Some(door) = find_door(app, name) else { fail CannotCall { why: "the automaton has no door `$name`" } }
-    let keys = keys_for(vault, door.keys) catch { NoSuchKey { key } => fail CannotCall { why: "the door `$name` needs the key `$key`, which this node does not have" } }
+    let .Some(egress) = find_egress(app, name) else { fail CannotCall { why: "the automaton has no egress `$name`" } }
+    let keys = keys_for(vault, egress.secrets) catch { NoSuchKey { key } => fail CannotCall { why: "the egress `$name` needs the secret `$key`, which this node does not have" } }
     let signer: Option<Signer> = .None
-    if door.middleware is .Some(by) {
+    if egress.signer is .Some(by) {
         let .Some(decl) = find_module(app, by) else { fail CannotCall { why: "the automaton has no module `$by`" } }
-        signer = .Some(Signer { decl, params: params_map(door.params) })
+        signer = .Some(Signer { decl, params: params_map(egress.params) })
     }
     Way {
         app: app.name.clone(),
         effect: effect.clone(),
-        origin: if overrides.get_view(name) is .Some(other) { other.to_owned() } else { door.origin.clone() },
-        prefix: without_slash(door.path_prefix),
-        honours_keys: door.honours_keys,
+        origin: if overrides.get_view(name) is .Some(other) { other.to_owned() } else { egress.origin.clone() },
+        prefix: without_slash(egress.path_prefix),
+        idempotent: egress.idempotent,
         keys,
         signer,
-        deadline_ms: door.deadline_ms,
+        deadline_ms: egress.deadline_ms,
     }
 }
 
 /// The request that asks `ask` this way. `once` names the asking, the same however often it is sent.
-fn Way.request(w: Way, ask: DoorAsk, once: str) -> Outbound fails { CannotCall } {
+fn Way.request(w: Way, ask: EgressAsk, once: str) -> Outbound fails { CannotCall } {
     let path = "${w.prefix}${ask.path}"
-    if !stays_under(path, w.prefix) { fail CannotCall { why: "the request's path is not one a door may be given" } }
+    if !stays_under(path, w.prefix) { fail CannotCall { why: "the request's path is not one an egress may be given" } }
     // A signature may cover the host, so whoever signs is told it.
     let usual: u16 = if w.origin.scheme == "https" { 443 } else { 80 }
     let headers: Vec<temper_modules.Header> = [temper_modules.Header { name: "Host", value: if w.origin.port == usual { w.origin.host.clone() } else { "${w.origin.host}:${w.origin.port}" } }]
-    // The host is the door's, and the connection and its framing are this server's.
+    // The host is the egress's, and the connection and its framing are this server's.
     headers.append_cloned([h.clone() for h in ask.headers if !["Host", "Connection", "Content-Length", "Transfer-Encoding"].any({ own => is_header(h.name, own) })])
-    if w.honours_keys {
+    if w.idempotent {
         // Safe in a header whatever the record's id is.
         let hash = std.hash.blake3(std.bytes.of_str(once))
         headers.push(temper_modules.Header { name: "Idempotency-Key", value: std.enc.hex_str(hash[0..16]) })
@@ -229,7 +228,7 @@ fn Way.request(w: Way, ask: DoorAsk, once: str) -> Outbound fails { CannotCall }
     }
 }
 
-/// The request that an effect makes through its door. `overrides` is of `Edges`, and `vault` has the automaton's keys.
+/// The request that an effect makes through its egress. `overrides` is of `Edges`, and `vault` has the automaton's secrets.
 pub fn outbound(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect) -> Outbound fails { CannotCall } {
     let ask = read_ask(effect.inputs)?
     way_through(app, overrides, vault, effect, effect.target)?.request(ask, effect_name(app.name, effect))?
@@ -249,7 +248,7 @@ priv fn find_module(app: temper_ir.AppIr, name: str) -> Option<temper_ir.ModuleD
 @derive(Eq, Show)
 priv struct NoSuchKey { key: str }
 
-/// The keys an automaton names for one door or route, and no other, in its order.
+/// The secrets an automaton names for one egress or ingress, and no other, in its order.
 priv fn keys_for(vault: Map<str, str>, names: Vec<str>) -> Map<str, str> fails { NoSuchKey } {
     let keys: Map<str, str> = Map.new()
     for name in names {
@@ -259,23 +258,23 @@ priv fn keys_for(vault: Map<str, str>, names: Vec<str>) -> Map<str, str> fails {
     keys
 }
 
-priv fn params_map(params: Vec<temper_ir.DoorParam>) -> Map<str, str> {
+priv fn params_map(params: Vec<temper_ir.ConfigParam>) -> Map<str, str> {
     let all: Map<str, str> = Map.new()
     for p in params { all.insert(p.name.clone(), p.value.clone()) }
     all
 }
 
-/// The header a door's key goes in: `X-Key-probe-token` for `probe_token`.
+/// The header an unsigned egress's secret goes in: `X-Key-probe-token` for `probe_token`.
 priv fn key_header(key: str) -> str { "X-Key-${key.replace("_", "-")}" }
 
-/// What an automaton or a module of it asks of a door.
-priv struct DoorAsk { verb: str = "GET", path: str = "/", headers: Vec<temper_modules.Header> = [], body: Vec<u8> = [] }
+/// What an automaton or a module of it asks of an egress.
+priv struct EgressAsk { verb: str = "GET", path: str = "/", headers: Vec<temper_modules.Header> = [], body: Vec<u8> = [] }
 
 priv fn is_method(verb: str) -> bool { verb is "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" }
 
-priv fn read_ask(inputs: str) -> DoorAsk fails { CannotCall } {
+priv fn read_ask(inputs: str) -> EgressAsk fails { CannotCall } {
     let doc = std.json.Doc.parse(inputs) catch { std.json.Bad { .. } => fail CannotCall { why: "the request does not read back" } }
-    let ask = DoorAsk {}
+    let ask = EgressAsk {}
     let root = doc.root()
     let members = root.fields()
     while members.next(root) is .Some(member) {
@@ -297,7 +296,7 @@ priv fn read_ask(inputs: str) -> DoorAsk fails { CannotCall } {
 
 priv fn without_slash(path: str) -> str { if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() } }
 
-/// Whether a path may be asked for through a door whose paths start with `prefix`.
+/// Whether a path may be asked for through an egress whose paths start with `prefix`.
 priv fn stays_under(path: str, prefix: str) -> bool {
     if !is_plain_path(path) || !path.starts_with(prefix) { return false }
     let rest = path[prefix.len()..]

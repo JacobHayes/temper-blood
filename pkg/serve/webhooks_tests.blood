@@ -149,10 +149,10 @@ test "what a dead node was to tell, another tells" {
 }
 
 /// Take one request for each of these answers, and give back what was asked.
-priv fn keep_ear(door: std.os.Fd, answers: Vec<str>) -> Vec<Asked> needs { std.sys.Net, std.sys.Poll } {
+priv fn keep_ear(listener: std.os.Fd, answers: Vec<str>) -> Vec<Asked> needs { std.sys.Net, std.sys.Poll } {
     let heard: Vec<Asked> = []
     for answer in answers {
-        let .Some(caller) = next_caller(door) else { return heard }
+        let .Some(caller) = next_caller(listener) else { return heard }
         if read_from(caller) is .Some(asked) { heard.push(asked) }
         // One that hung up will ask again.
         let _ = (try send_text(caller, "HTTP/1.1 $answer\r\nContent-Length: 0\r\n\r\n")).is_ok()
@@ -165,9 +165,9 @@ test "over real sockets, an address hears of each move until it says that it has
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-webhook")?
         defer std.r#test.TempDir.close(move dir)?
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
-        let url = "http://127.0.0.1:${std.sys.Net.local_port(door)?}/in?from=album"
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/in?from=album"
         let edges = Edges.none()
         edges.vault.insert("probe_token", "s3cret")
         let lines: Vec<Line> = [
@@ -178,7 +178,7 @@ test "over real sockets, an address hears of each move until it says that it has
             Line { text: sent("GET /apps/album/webhooks", SIGNER, ""), want: "nothing has this" }
         ]
         let (heard, told) = scope {
-            let ear = fork { keep_ear(door, ["500 No", "204 Taken"]) }
+            let ear = fork { keep_ear(listener, ["500 No", "204 Taken"]) }
             let heard: Option<Vec<str>> = try converse(dir.path(), move edges, temper_modules.RunnerConfig.Disabled, lines)
             (heard, std.tasks.Task.join_ok(move ear))
         }

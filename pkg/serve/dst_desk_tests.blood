@@ -87,7 +87,7 @@ module job_record {
   pure def ask_bank_guard(t: Row, i: TagIn, c: Ctx): bool = true
   pure def ask_bank_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
     next: { ...t, asked: t.asked + 1, tag: i.tag },
-    follow: [CallOutside({ destination: "bank", request: { method: "POST", path: "/pay", body: "" }, paths: bank_paths })],
+    follow: [CallEgress({ egress: "bank", request: { method: "POST", path: "/pay", body: "" }, paths: bank_paths })],
   }
   pure def bank_yes_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The bank answers.")
   pure def bank_yes_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, answered: t.answered + 1 }, follow: [] }
@@ -98,7 +98,7 @@ module job_record {
   pure def send_mail_guard(t: Row, i: TagIn, c: Ctx): bool = true
   pure def send_mail_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
     next: { ...t, mailed: t.mailed + 1, tag: i.tag },
-    follow: [CallOutside({ destination: "mail", request: { method: "POST", path: "/send", body: "" }, paths: mail_paths })],
+    follow: [CallEgress({ egress: "mail", request: { method: "POST", path: "/send", body: "" }, paths: mail_paths })],
   }
   pure def mail_out_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The mail answers.")
   pure def mail_out_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, delivered: t.delivered + 1 }, follow: [] }
@@ -118,15 +118,15 @@ module @NAME@ {
 
   pure val roles: List[str] = ["owner"]
   pure val imports: List[ImportDecl] = [{ alias: "other", app: "@OTHER@", moves: [{ record: "Job", move: "hear" }] }]
-  pure val doors: List[DoorDecl] = [
-    DestinationDoor({
-      name: "bank", deadline: seconds(2), honours_keys: true, may_carry_personal_data: false, at_most_once: false,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), middleware: None, keys: [],
-    }),
-    DestinationDoor({
-      name: "mail", deadline: seconds(2), honours_keys: false, may_carry_personal_data: false, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "mail.example.com", port: 80, path_prefix: "/" }), middleware: None, keys: [],
-    }),
+  pure val egresses: List[EgressDecl] = [
+    {
+      name: "bank", deadline: seconds(2), idempotent: true, may_carry_personal_data: false, at_most_once: false,
+      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
+    },
+    {
+      name: "mail", deadline: seconds(2), idempotent: false, may_carry_personal_data: false, at_most_once: true,
+      reach: ReachEndpoint({ scheme: PlainHttp, host: "mail.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
+    },
   ]
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },

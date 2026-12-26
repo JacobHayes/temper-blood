@@ -31,7 +31,7 @@
 //
 // The second is there only for a module that came as `{"egress": {"url", "nonce"}, "envelope": "<text>"}`. The module
 // gets the envelope alone. What it asks is POSTed to `url`, on this machine, with the nonce as the bearer token, and
-// whoever listens there decides whether the call is made, and makes it. No key of a door is ever in this process then.
+// whoever listens there decides whether the call is made, and makes it. No egress secret is ever in this process then.
 //
 // Every call gets a new instance, so a module keeps nothing from one call to the next.
 //
@@ -75,7 +75,7 @@ function readEnvelope(bytes) {
       const { protocol, hostname } = new URL(url)
       if (protocol !== 'http:' || !isLocal(hostname) || typeof nonce !== 'string') throw unusable()
       const inner = readEnvelope(Buffer.from(told.envelope))
-      // The keys of a door never go to a module that can send them somewhere.
+      // Egress secrets never go to a module that can send them somewhere.
       if (inner.egress || !inner.canSpeak) throw unusable()
       return { ...inner, egress: { url, nonce } }
     }

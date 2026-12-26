@@ -72,7 +72,7 @@ pub enum Command {
     Move { caller: Caller, move_name: str, req_id: Option<str>, inputs: str },
     /// Make the move that takes the record's file, with these bytes.
     Upload { caller: Caller, req_id: Option<str>, body: Vec<u8>, inputs: str = "{}" },
-    /// Make the move that the `RouteDoor` `route` leads to, for a request whose signature held.
+    /// Make the move that the `IngressDecl` `route` leads to, for a request whose signature held.
     Hook { route: str, move_name: str, req_id: Option<str>, inputs: str },
     /// Make the move that record `sender` of the automaton `from_app` asks for. `key` is the message's own.
     Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str },

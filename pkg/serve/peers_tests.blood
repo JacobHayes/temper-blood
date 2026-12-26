@@ -302,8 +302,8 @@ test "a statement that takes too long is a 503, and the node goes on" {
 
 /// A server that greets, says that it has kept whatever comes as a plain statement, and says nothing to anything else until
 /// its client leaves.
-priv fn half_postgres(door: std.os.Fd) needs { std.sys.Net } {
-    let fd = std.sys.Net.accept(door) catch { std.sys.IoError { .. } => return }
+priv fn half_postgres(listener: std.os.Fd) needs { std.sys.Net } {
+    let fd = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return }
     defer std.sys.Net.close_quiet(move fd)
     let got = std.bytes.Bytes.new()
     let greeted = false
@@ -327,11 +327,11 @@ priv fn half_postgres(door: std.os.Fd) needs { std.sys.Net } {
 
 test "a server that has vanished without a word is a 503 in the end, not a node that hangs" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
-        let config = pg.Config { host: "127.0.0.1", port: std.sys.Net.local_port(door)?, user: "temper", database: "apps", sslmode: .Disable, connect_timeout_ms: DIAL_MS }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = pg.Config { host: "127.0.0.1", port: std.sys.Net.local_port(listener)?, user: "temper", database: "apps", sslmode: .Disable, connect_timeout_ms: DIAL_MS }
         let got = scope {
-            let server = fork { half_postgres(door) }
+            let server = fork { half_postgres(listener) }
             let got = try {
                 let a = Engine.open("a", .Postgres { config, roots: tls.TrustStore.new(), timeout_ms: 200 }, Edges.none())?
                 defer Engine.close(move a)

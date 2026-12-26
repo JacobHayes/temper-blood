@@ -27,15 +27,15 @@ priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
 }
 
-priv fn port_of(door: std.os.Fd) -> str needs { std.sys.Net } { "${std.sys.Net.local_port(door) ?? 0}" }
+priv fn port_of(listener: std.os.Fd) -> str needs { std.sys.Net } { "${std.sys.Net.local_port(listener) ?? 0}" }
 
 /// The next connection. It waits long enough for any test, and then gives up, so none can hang.
-priv fn next_caller(door: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn next_caller(listener: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let poller = std.sys.Poll.open() catch { e => { dbg(e.kind); return .None } }
     defer close_poller(mut poller)
-    let ready = wait_for(mut poller, door.borrow(), std.sys.Interest.of(.Readable), deadline(std.sys.Clock.now(), 10_000)) ?? false
+    let ready = wait_for(mut poller, listener.borrow(), std.sys.Interest.of(.Readable), deadline(std.sys.Clock.now(), 10_000)) ?? false
     if !ready { return .None }
-    match move (try std.sys.Net.accept(door)) { .Ok(fd) => .Some(fd), .Err(_) => .None }
+    match move (try std.sys.Net.accept(listener)) { .Ok(fd) => .Some(fd), .Err(_) => .None }
 }
 
 /// The request in these bytes, once all of it is there.
@@ -62,10 +62,10 @@ priv fn hear(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } {
 priv fn say(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } { let _ = (try std.sys.Net.send(fd, bytes)).is_ok() }
 
 /// Do one act for each connection, and return the requests that were read.
-priv fn act_out(door: std.os.Fd, acts: Vec<Act>) -> Vec<Asked> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn act_out(listener: std.os.Fd, acts: Vec<Act>) -> Vec<Asked> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let heard: Vec<Asked> = []
     for act in acts {
-        let .Some(fd) = next_caller(door) else { break }
+        let .Some(fd) = next_caller(listener) else { break }
         defer std.sys.Net.close_quiet(move fd)
         if act is .TurnAway { text } {
             let start = std.bytes.Bytes.new()
@@ -98,11 +98,11 @@ priv fn request(method: str, url: str) -> HttpRequest {
 
 /// Send each request, whose address is only a path, to a server that acts like this.
 priv fn trade(calls: Vec<HttpRequest>, acts: Vec<Act>) -> (Vec<Result<HttpResponse, HttpError>>, Vec<Asked>) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } fails { std.sys.IoError } {
-    let door = listen()?
-    defer std.sys.Net.close_quiet(move door)
-    let site = "http://127.0.0.1:${port_of(door)}"
+    let listener = listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let site = "http://127.0.0.1:${port_of(listener)}"
     scope {
-        let server = fork { act_out(door, acts) }
+        let server = fork { act_out(listener, acts) }
         let got = [try send_http(HttpRequest { url: "$site${call.url}", ..call.clone() }) for call in calls]
         (got, std.tasks.Task.join_ok(move server))
     }
@@ -227,15 +227,15 @@ test "an address that could mislead is refused, and not repeated" {
 
 test "a host's name is looked up, and each of its addresses is tried" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Memory } {
-        let door = listen()?
-        defer std.sys.Net.close_quiet(move door)
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
         // Nothing listens on the IPv6 address.
         std.sys.DnsTable.set("two.test", ["::1", "127.0.0.1"])
         std.sys.DnsTable.set("none.test", [])
         let acts: Vec<Act> = [.Answer { pieces: ["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"] }]
-        let port = port_of(door)
+        let port = port_of(listener)
         let (got, asked) = scope {
-            let server = fork { act_out(door, acts) }
+            let server = fork { act_out(listener, acts) }
             let got = try send_http(request("GET", "http://two.test:$port/"))
             (got, std.tasks.Task.join_ok(move server))
         }
@@ -247,12 +247,12 @@ test "a host's name is looked up, and each of its addresses is tried" {
 
 test "an IPv6 address and localhost are reached without a name server" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Memory } {
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0), std.sys.ListenOptions {})?
-        defer std.sys.Net.close_quiet(move door)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
         let acts: Vec<Act> = [.Answer { pieces: ["HTTP/1.1 200 OK\r\n\r\none"] }, .Answer { pieces: ["HTTP/1.1 200 OK\r\n\r\ntwo"] }]
-        let port = port_of(door)
+        let port = port_of(listener)
         let got = scope {
-            let server = fork { act_out(door, acts) }
+            let server = fork { act_out(listener, acts) }
             let got = [outcome(try send_http(request("GET", "http://$host:$port/"))) for host in ["[::1]", "localhost"]]
             let _ = std.tasks.Task.join_ok(move server)
             got
@@ -263,9 +263,9 @@ test "an IPv6 address and localhost are reached without a name server" {
 
 test "a port where nobody listens cannot be connected to" {
     provide { std.sys.Host } {
-        let door = listen()?
-        let port = port_of(door)
-        std.sys.Net.close(move door)?
+        let listener = listen()?
+        let port = port_of(listener)
+        std.sys.Net.close(move listener)?
         let got = try send_http(request("GET", "http://127.0.0.1:$port/"))
         assert outcome(got) == "Connect"
         if got is .Err(e) { assert !e.may_have_happened() }
@@ -389,10 +389,10 @@ priv fn tls_server(leaf: Vec<u8>) -> tls.TlsServer fails { tls.ServerConfigError
 
 /// Shake hands with the next caller, read its request, and send this answer. `goodbye` says that the
 /// server ends the way TLS asks for. The sockets here wait, so every step runs to its end.
-priv fn act_tls(door: std.os.Fd, leaf: Vec<u8>, answer: str, goodbye: bool) -> Option<Asked> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn act_tls(listener: std.os.Fd, leaf: Vec<u8>, answer: str, goodbye: bool) -> Option<Asked> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let server = tls_server(leaf) catch { e => { dbg(e); return .None } }
     defer tls.TlsServer.close(move server)
-    let fd = next_caller(door)?
+    let fd = next_caller(listener)?
     loop (shake: tls.io.Handshake = tls.io.Handshake.server_manual(server, move fd, [3; 32])) {
         match move (try shake.advance()) {
             .Err(_) => return .None,
@@ -423,11 +423,11 @@ priv fn talk_back(move stream: tls.io.Stream, answer: str, goodbye: bool) -> Opt
 
 /// Ask a TLS server on this machine for something. `host` is who the client thinks it is.
 priv fn trade_tls(call: HttpRequest, host: str, leaf: Vec<u8>, roots: tls.TrustStore, answer: str, goodbye: bool) -> (Result<HttpResponse, HttpError>, Option<Asked>) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
-    let door = listen()?
-    defer std.sys.Net.close_quiet(move door)
-    let port = port_of(door)
+    let listener = listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = port_of(listener)
     scope {
-        let there = fork { act_tls(door, leaf, answer, goodbye) }
+        let there = fork { act_tls(listener, leaf, answer, goodbye) }
         let got = try send_http_with_roots(HttpRequest { url: "https://$host:$port${call.url}", ..call.clone() }, roots)
         (got, std.tasks.Task.join_ok(move there))
     }
@@ -486,11 +486,11 @@ test "send_http trusts what the system trusts" {
         for (known, want) in [(true, "200 yes"), (false, "Tls")] {
             std.sys.TlsRoots.Test.set_der(if known { [ca.clone()] } else { [] })
             let leaf = leaf_cert(ca, "localhost", validity())?
-            let door = listen()?
-            defer std.sys.Net.close_quiet(move door)
-            let port = port_of(door)
+            let listener = listen()?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = port_of(listener)
             let got = scope {
-                let there = fork { act_tls(door, leaf, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nyes", true) }
+                let there = fork { act_tls(listener, leaf, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nyes", true) }
                 let got = try send_http(request("GET", "https://localhost:$port/"))
                 let _ = std.tasks.Task.join_ok(move there)
                 got
@@ -515,9 +515,9 @@ test "a TLS connection that is cut does not pass for the end of a body" {
 
 test "time runs out on a server that never shakes hands, and a server without TLS is told apart" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let door = listen()?
-        defer std.sys.Net.close_quiet(move door)
-        let port = port_of(door)
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = port_of(listener)
         // The system takes the connection, and nobody ever reads from it.
         let got = try send_http_with_roots(HttpRequest { timeout_ms: 100, ..request("GET", "https://127.0.0.1:$port/") }, tls.TrustStore.new())
         assert outcome(got) == "Timeout"

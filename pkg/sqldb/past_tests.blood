@@ -257,13 +257,13 @@ test "in Postgres a move that looks back takes its turn before anything else, an
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let steps = past_steps()
         let file = "${dir.path()}/server.db"
         let (said, log) = scope {
-            let server = fork { be_postgres(door, file, [], 1) }
+            let server = fork { be_postgres(listener, file, [], 1) }
             let got = try {
                 let s = dial(config, deals())?
                 defer s.close()

@@ -19,7 +19,13 @@ pub fn bundle_hash(app: AppIr) -> str {
     put_set(mut c, app.agent_kinds)
     put_named(mut c, [Named { name: i.alias.clone(), digest: import_digest(i) } for i in app.imports])
     put_named(mut c, [Named { name: m.name.clone(), digest: module_digest(m) } for m in app.modules])
-    put_set(mut c, [door_digest(d) for d in app.doors])
+    // Preserve the legacy single set with canonical "door" tags so existing DB registries,
+    // proof evidence, and golden bundle hashes stay byte-identical.
+    let boundary: Vec<str> = []
+    for s in app.secrets { boundary.push(secret_digest(s)) }
+    for e in app.egresses { boundary.push(egress_digest(e)) }
+    for i in app.ingresses { boundary.push(ingress_digest(i)) }
+    put_set(mut c, boundary)
     put_set(mut c, [statement_digest(s) for s in app.statements])
     put_named(mut c, [Named { name: r.name.clone(), digest: rule_digest(r, exprs) } for r in app.rules])
     finish(c)
@@ -375,9 +381,10 @@ priv fn follow_digest(f: FollowOn, exprs: Vec<str>) -> str {
             put_assigns(mut c, inputs, exprs)
             put_paths(mut c, paths)
         },
-        .CallOutside { destination, inputs, paths } => {
+        .CallEgress { egress, inputs, paths } => {
+            // Canonical tag kept as "call_outside" for backward bundle_hash compatibility.
             put_str(mut c, "call_outside")
-            put_str(mut c, destination)
+            put_str(mut c, egress)
             put_assigns(mut c, inputs, exprs)
             put_paths(mut c, paths)
         },
@@ -504,56 +511,49 @@ priv fn put_form(mut c: Canon, form: ModuleForm) {
     }
 }
 
-priv fn door_digest(d: DoorDecl) -> str {
+// Canonical tags ("door", "key", "destination", "route") are kept for backward bundle_hash compatibility.
+priv fn secret_digest(s: SecretDecl) -> str {
     let c = canon("door")
-    match d {
-        .KeyDoor { name } => { put_str(mut c, "key"); put_str(mut c, name) },
-        .DestinationDoor {
-            name,
-            scheme,
-            host,
-            port,
-            path_prefix,
-            deadline_ms,
-            honours_keys,
-            may_carry_personal_data,
-            at_most_once,
-            middleware,
-            keys,
-            params,
-        } => {
-            put_str(mut c, "destination")
-            put_str(mut c, name)
-            put_str(mut c, scheme)
-            put_str(mut c, host)
-            put_u64(mut c, port.to_u64())
-            put_str(mut c, path_prefix)
-            put_u64(mut c, deadline_ms)
-            put_bool(mut c, honours_keys)
-            put_bool(mut c, may_carry_personal_data)
-            put_bool(mut c, at_most_once)
-            put_opt_str(mut c, middleware)
-            put_set(mut c, keys)
-            put_params(mut c, params)
-        },
-        .RouteDoor { name, path, middleware, keys, target_record, target_move, params, event_id, moves } => {
-            put_str(mut c, "route")
-            put_str(mut c, name)
-            put_str(mut c, path)
-            put_str(mut c, middleware)
-            put_set(mut c, keys)
-            put_str(mut c, target_record)
-            put_str(mut c, target_move)
-            put_params(mut c, params)
-            if event_id is .Some(part) { put_str(mut c, "event_id"); put_part(mut c, part) }
-            if !moves.is_empty() { put_str(mut c, "moves"); put_list(mut c, [route_move_digest(m) for m in moves]) }
-        },
-    }
+    put_str(mut c, "key")
+    put_str(mut c, s.name)
     finish(c)
 }
 
-/// A door without any reads as it did before doors had them.
-priv fn put_params(mut c: Canon, params: Vec<DoorParam>) {
+priv fn egress_digest(e: EgressDecl) -> str {
+    let c = canon("door")
+    put_str(mut c, "destination")
+    put_str(mut c, e.name)
+    put_str(mut c, e.scheme)
+    put_str(mut c, e.host)
+    put_u64(mut c, e.port.to_u64())
+    put_str(mut c, e.path_prefix)
+    put_u64(mut c, e.deadline_ms)
+    put_bool(mut c, e.idempotent)
+    put_bool(mut c, e.may_carry_personal_data)
+    put_bool(mut c, e.at_most_once)
+    put_opt_str(mut c, e.signer)
+    put_set(mut c, e.secrets)
+    put_params(mut c, e.params)
+    finish(c)
+}
+
+priv fn ingress_digest(i: IngressDecl) -> str {
+    let c = canon("door")
+    put_str(mut c, "route")
+    put_str(mut c, i.name)
+    put_str(mut c, i.path)
+    put_str(mut c, i.verifier)
+    put_set(mut c, i.secrets)
+    put_str(mut c, i.target_record)
+    put_str(mut c, i.target_move)
+    put_params(mut c, i.params)
+    if i.event_id is .Some(part) { put_str(mut c, "event_id"); put_part(mut c, part) }
+    if !i.moves.is_empty() { put_str(mut c, "moves"); put_list(mut c, [route_move_digest(m) for m in i.moves]) }
+    finish(c)
+}
+
+/// An integration without params hashes as it did before params existed.
+priv fn put_params(mut c: Canon, params: Vec<ConfigParam>) {
     if params.is_empty() { return }
     put_str(mut c, "params")
     put_u64(mut c, params.len())

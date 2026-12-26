@@ -72,10 +72,12 @@ module yard {
 
   pure val roles: List[str] = ["owner"]
   pure val modules: List[ModuleDecl] = [{ name: "check", source_hash: "dd44", form: VerifyingModule, input: "", answer: "" }]
-  pure val doors: List[DoorDecl] = [
-    KeyDoor({ name: "hook_key" }),
-    RouteDoor({
-      name: "visits", path: "/visits", middleware: "check", keys: ["hook_key"],
+  pure val secrets: List[SecretDecl] = [
+    { name: "hook_key" },
+  ]
+  pure val ingresses: List[IngressDecl] = [
+    {
+      name: "visits", path: "/visits", verifier: "check", secrets: ["hook_key"],
       params: [{ name: "header", value: "X-Their-Signature" }, { name: "prefix", value: "v1=" }, { name: "digest", value: "sha256" }],
       event_id: Some(FromHeader("X-Their-Event")),
       moves: [
@@ -83,7 +85,7 @@ module yard {
           inputs: [{ field: "who", part: FromBody("/data/0/who") }, { field: "size", part: FromBody("/size") }] },
         { when: [{ part: FromHeader("X-Kind"), is: "leave" }], move: "go", id: FromBody("/gate"), inputs: [] },
       ],
-    }),
+    },
   ]
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },

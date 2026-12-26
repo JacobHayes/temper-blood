@@ -175,7 +175,7 @@ test "every follow-on comes out in order, with its inputs, target and paths work
                 inputs: [],
                 paths: probe_paths(),
             }
-            .CallOutside { destination: "api", inputs: [assign("at", now)], paths: probe_paths() }
+            .CallEgress { egress: "api", inputs: [assign("at", now)], paths: probe_paths() }
             .RunModule { mod_name: "score", inputs: [], paths: probe_paths() }
             cancel_poll()
         ]
@@ -200,7 +200,7 @@ test "every follow-on comes out in order, with its inputs, target and paths work
             inputs: [],
             paths: probe_paths(),
         }
-        .CallOutside { destination: "api", inputs: [given("at", .VTime(1000))], paths: probe_paths() }
+        .CallEgress { egress: "api", inputs: [given("at", .VTime(1000))], paths: probe_paths() }
         .RunModule { mod_name: "score", inputs: [], paths: probe_paths() }
         .CancelTimer { timer_name: "poll_cycle" }
     ]
@@ -255,8 +255,8 @@ test "a watchdog polls, is answered, is alerted, spends and closes" {
 
     let ticked = done(app, "Probe", .Some(made.next_row.clone()), "tick_check", [], .ByTimer)?
     assert ticked.next_row.status == "Checking"
-    assert ticked.follow == [EmittedFollowOn.CallOutside {
-        destination: "target_health",
+    assert ticked.follow == [EmittedFollowOn.CallEgress {
+        egress: "target_health",
         inputs: [given("method", .VStr("GET")), given("path", .VStr("/health")), given("body", .VStr(""))],
         paths: probe_paths(),
     }]

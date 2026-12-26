@@ -65,6 +65,6 @@ test "what can't be read gets no answer" {
     broken.insert("c1", "{}")
     std.test.assert_eq("a clearance", answer_envelope(std.bytes.of_str(envelope(broken, both()))), "")
     std.test.assert_eq("a picture", answer_envelope(std.bytes.of_str(envelope(Map.new(), ""))), "")
-    std.test.assert_eq("another kind", answer_envelope(std.bytes.of_str(envelope(Map.new(), both()).replace("pure", "door"))), "")
+    std.test.assert_eq("another kind", answer_envelope(std.bytes.of_str(envelope(Map.new(), both()).replace("pure", "bogus"))), "")
     std.test.assert_eq("nothing", answer_envelope([]), "")
 }

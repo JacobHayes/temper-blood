@@ -65,12 +65,12 @@ app loans {
 ## The parts
 
 - **Types:** `int`, `i64`, `bool`, `str`, `User`, `Time`, `Millis`, `Id<Loan>`, `Blob` (a file), `Option<T>`, `List<T>`, `Set<T>`, `Map<K, V>`.
-- **Moves:** `from FirstMove -> A` makes a record, sets every field and names its place. `from [A, B] -> C` moves it, and with no `-> C` it stays where it is. In the body: `guard <test> else "<why>"`, `set field = value`, `arm_timer`, `cancel_timer`, `call <door>`, `run <module>`. A guard's words are what the person reads when it refuses, so say what would pass.
+- **Moves:** `from FirstMove -> A` makes a record, sets every field and names its place. `from [A, B] -> C` moves it, and with no `-> C` it stays where it is. In the body: `guard <test> else "<why>"`, `set field = value`, `arm_timer`, `cancel_timer`, `call <egress>`, `run <module>`. A guard's words are what the person reads when it refuses, so say what would pass.
 - **Rules:** an `invariant` holds in every state, a `step_rule` between `old` and `new`. Only rules that are written down are checked. Write each one the person would be upset to see broken.
 - **Who is asking:** `ctx.user()`, `ctx.acting_for()`, `ctx.now()`, `ctx.by_timer()`, `ctx.by_effect_answer()`.
 - **Policy:** whatever is not permitted is refused, and a `forbid` beats every `permit`. Name who with `role("x")`, `person`, `agent`, `app` (its own timers and modules) or `hook`, and add `when <predicate>`. Without `app deploy` nobody can change the app again, and without `app delete` nobody can retire it.
 - **Timers:** `timer t fires m after 30s`, armed by a move, or `timer t fires m cron "0 4 * * *"` in UTC.
-- **Keys and doors:** `door key k` is a key kept sealed, and `door route` lets another service in. `set_app_hook` sets the key of a route.
+- **Secrets, egresses and ingresses:** `secret k` is a secret kept sealed, `egress` calls another service, and `ingress` lets another service in. `set_app_hook` sets the secret of an ingress.
 
 ## The order of work
 

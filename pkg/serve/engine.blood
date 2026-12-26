@@ -715,8 +715,8 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
             if e.stores.carry_out(its, x, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         }
     }
-    if agenda.kinds.contains(.CallOutside) && room.calls > 0 {
-        for x in e.stores.claim(its, [.CallOutside], room.calls, now.to_i64(), call_hold_ms(its.app))? {
+    if agenda.kinds.contains(.CallEgress) && room.calls > 0 {
+        for x in e.stores.claim(its, [.CallEgress], room.calls, now.to_i64(), call_hold_ms(its.app))? {
             room.calls -= 1
             let keys = e.keys_of(its)?
             e.call_out(its.app, x, keys)
@@ -750,8 +750,8 @@ priv fn Engine.send_to(mut e: Engine, app: str, x: temper_sqldb.Effect) needs { 
 }
 
 priv fn Engine.call_out(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
-    // Whoever had it before may have made the call, and this door is not to be called twice.
-    if x.again && find_door(app, x.target) is .Some(d) && d.at_most_once { e.settle(app.name, x, .Unknown, "{}"); return }
+    // Whoever had it before may have made the call, and this egress is not to be called twice.
+    if x.again && find_egress(app, x.target) is .Some(d) && d.at_most_once { e.settle(app.name, x, .Unknown, "{}"); return }
     match move (try outbound(app, e.edges.overrides, keys, x)) {
         .Ok(call) => e.calls.push(call),
         .Err(CannotCall { why }) => {
@@ -763,8 +763,8 @@ priv fn Engine.call_out(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Eff
 
 fn Engine.run_module(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
     if find_module(app, x.target) is .Some(decl) {
-        // Whoever had it before may have made its calls, and one of its doors is not to be called twice.
-        if x.again && decl.form is .Calling(names) && names.any({ n => find_door(app, n) is .Some(d) && d.at_most_once }) { e.settle(app.name, x, .Unknown, "{}"); return }
+        // Whoever had it before may have made its calls, and one of its egresses is not to be called twice.
+        if x.again && decl.form is .Calling(names) && names.any({ n => find_egress(app, n) is .Some(d) && d.at_most_once }) { e.settle(app.name, x, .Unknown, "{}"); return }
         let reach = reach_of(app, e.edges.overrides, keys, x, decl)
         e.runs.push(ModuleRun { app: app.name.clone(), effect: x.clone(), decl, reach })
         return

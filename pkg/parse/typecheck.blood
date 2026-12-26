@@ -91,7 +91,7 @@ priv fn check_follow(
                 known.expect(.One(.TId(target_record.clone())), target_id_expr, place, "the id it sends to", mut issues)
                 known.read_all(inputs, place, mut issues)
             },
-            .CallOutside { inputs, .. } | .RunModule { inputs, .. } => known.read_all(inputs, place, mut issues),
+            .CallEgress { inputs, .. } | .RunModule { inputs, .. } => known.read_all(inputs, place, mut issues),
             .ChangeGrant { holder, expiry, .. } => {
                 known.expect(.One(.TUser), holder, place, "the holder of a grant", mut issues)
                 known.expect(.Opt(.One(.TTime)), expiry, place, "the expiry of a grant", mut issues)

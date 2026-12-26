@@ -9,19 +9,20 @@ priv fn report(mut out: Vec<PolicyIssue>, code: str, message: str) {
     out.push(PolicyIssue { code: code.clone(), message: message.clone() })
 }
 
-/// Everything wrong with `app`'s statements, doors, modules, imports and timers. Empty means every
-/// name used is declared, no sealed key can be read, and somebody can still change the automaton.
+/// Everything wrong with `app`'s statements, secrets, egresses, ingresses, modules, imports and timers.
+/// Empty means every name used is declared, no sealed secret can be read, and somebody can still change
+/// the automaton.
 ///
 /// Codes: `UnknownRecord`, `UnknownMove`, `UnknownField`, `UnknownPredicate`, `UnknownStatus`,
 /// `ConditionalAppChange`, `UndeclaredRole`, `UndeclaredGroup`, `UndeclaredAgentKind`,
-/// `DuplicateDoor`, `DuplicateModule`, `DuplicateImport`, `UndeclaredKey`, `UndeclaredDestination`,
-/// `UndeclaredModule`, `UndeclaredMiddleware`, `UndeclaredImport`, `UnimportedMove`,
-/// `UndeclaredTimer`, `SealedKeyReadable`, `OwnerLockout`, `TemporalRead`, `TemporalScope`, `TemporalWindow`,
-/// `TemporalLimit`.
+/// `DuplicateSecret`, `DuplicateEgress`, `DuplicateIngress`, `DuplicateModule`, `DuplicateImport`,
+/// `UndeclaredSecret`, `UndeclaredEgress`, `UndeclaredModule`, `UndeclaredSigner`, `UndeclaredVerifier`,
+/// `UndeclaredImport`, `UnimportedMove`, `UndeclaredTimer`, `SealedKeyReadable`, `OwnerLockout`,
+/// `TemporalRead`, `TemporalScope`, `TemporalWindow`, `TemporalLimit`.
 pub fn check_policy(app: temper_ir.AppIr) -> Vec<PolicyIssue> {
     let out: Vec<PolicyIssue> = []
     for s in app.statements { check_statement(mut out, app, s) }
-    check_doors(mut out, app)
+    check_boundary(mut out, app)
     check_modules(mut out, app)
     check_repeats(mut out, "DuplicateImport", "import alias", [i.alias.clone() for i in app.imports])
     for r in app.records { check_wiring(mut out, app, r) }
@@ -62,7 +63,7 @@ priv fn check_statement(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, s: temp
                 if !has_field(r, f) {
                     report(mut out, "UnknownField", "A statement reads `$f`, which is not a field of $record.")
                 }
-                if s.decide is .Permit && is_key(app, f) {
+                if s.decide is .Permit && is_secret(app, f) {
                     report(mut out, "SealedKeyReadable", "A statement lets a caller read `$f` of $record, but `$f` is a sealed key. No field may carry a key's name.")
                 }
             }
@@ -166,30 +167,24 @@ priv fn check_move(mut out: Vec<PolicyIssue>, r: temper_ir.RecordIr, name: str, 
     }
 }
 
-// ---- Doors, modules and imports
+// ---- Secrets, egresses, ingresses, modules and imports
 
-priv fn is_key(app: temper_ir.AppIr, name: str) -> bool {
-    for d in app.doors { if d is .KeyDoor { name: key } { if key == name { return true } } }
+priv fn is_secret(app: temper_ir.AppIr, name: str) -> bool {
+    for s in app.secrets { if s.name == name { return true } }
     false
 }
 
-priv fn is_destination(app: temper_ir.AppIr, name: str) -> bool {
-    for d in app.doors { if d is .DestinationDoor { name: door, .. } { if door == name { return true } } }
+priv fn is_egress(app: temper_ir.AppIr, name: str) -> bool {
+    for e in app.egresses { if e.name == name { return true } }
     false
 }
 
-priv fn is_module(app: temper_ir.AppIr, name: str) -> bool {
-    for m in app.modules { if m.name == name { return true } }
-    false
+priv fn find_module(app: temper_ir.AppIr, name: str) -> Option<view temper_ir.ModuleDecl> {
+    for i in 0..app.modules.len() { if app.modules[i].name == name { return .Some(app.modules[i]) } }
+    .None
 }
 
-priv fn door_name(d: temper_ir.DoorDecl) -> view str {
-    match d {
-        .KeyDoor { name } => name,
-        .DestinationDoor { name, .. } => name,
-        .RouteDoor { name, .. } => name,
-    }
-}
+priv fn is_module(app: temper_ir.AppIr, name: str) -> bool { find_module(app, name).is_some() }
 
 /// One issue for each name that more than one thing has.
 priv fn check_repeats(mut out: Vec<PolicyIssue>, code: str, kind: str, move names: Vec<str>) {
@@ -202,45 +197,57 @@ priv fn check_repeats(mut out: Vec<PolicyIssue>, code: str, kind: str, move name
     }
 }
 
-/// Doors of every kind share one set of names.
-priv fn check_doors(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr) {
-    check_repeats(mut out, "DuplicateDoor", "door", [door_name(d).to_owned() for d in app.doors])
-    for d in app.doors {
-        match d {
-            .KeyDoor { .. } => {},
-            .DestinationDoor { name, middleware, keys, .. } => {
-                if middleware is .Some(m) { check_middleware(mut out, app, name, m) }
-                check_keys(mut out, app, name, keys)
-            },
-            .RouteDoor { name, middleware, keys, target_record, target_move, moves, .. } => {
-                check_middleware(mut out, app, name, middleware)
-                check_keys(mut out, app, name, keys)
-                if moves.is_empty() { check_target(mut out, app, target_record, target_move, "Door `$name`") }
-                for m in moves { check_target(mut out, app, m.record, m.move_name, "Door `$name`") }
-            },
+/// Secrets, egresses and ingresses each have their own set of names.
+priv fn check_boundary(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr) {
+    check_repeats(mut out, "DuplicateSecret", "secret", [s.name.clone() for s in app.secrets])
+    check_repeats(mut out, "DuplicateEgress", "egress", [e.name.clone() for e in app.egresses])
+    check_repeats(mut out, "DuplicateIngress", "ingress", [i.name.clone() for i in app.ingresses])
+    for e in app.egresses {
+        if e.signer is .Some(m) { check_signer(mut out, app, e.name, m) }
+        check_secrets(mut out, app, "Egress `${e.name}`", e.secrets)
+    }
+    for i in app.ingresses {
+        check_verifier(mut out, app, i.name, i.verifier)
+        check_secrets(mut out, app, "Ingress `${i.name}`", i.secrets)
+        if i.moves.is_empty() { check_target(mut out, app, i.target_record, i.target_move, "Ingress `${i.name}`") }
+        for m in i.moves { check_target(mut out, app, m.record, m.move_name, "Ingress `${i.name}`") }
+    }
+}
+
+/// An egress signer must be a declared `Signing` module.
+priv fn check_signer(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, egress: str, name: str) {
+    let .Some(m) = find_module(app, name) else {
+        report(mut out, "UndeclaredSigner", "Egress `$egress` is signed by `$name`, which is not a module of this automaton.")
+        return
+    }
+    if !(m.form is .Signing) {
+        report(mut out, "UndeclaredSigner", "Egress `$egress` is signed by `$name`, which is not a Signing module.")
+    }
+}
+
+/// An ingress has to name a declared `Verifying` module, so an empty name is reported like any
+/// undeclared one: an ingress nothing verifies would let anybody in.
+priv fn check_verifier(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, ingress: str, name: str) {
+    let .Some(m) = find_module(app, name) else {
+        report(mut out, "UndeclaredVerifier", "Ingress `$ingress` is verified by `$name`, which is not a module of this automaton.")
+        return
+    }
+    if !(m.form is .Verifying) {
+        report(mut out, "UndeclaredVerifier", "Ingress `$ingress` is verified by `$name`, which is not a Verifying module.")
+    }
+}
+
+priv fn check_secrets(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, user: str, secrets: Vec<str>) {
+    for k in secrets {
+        if !is_secret(app, k) {
+            report(mut out, "UndeclaredSecret", "$user uses the secret `$k`, which is not declared.")
         }
     }
 }
 
-/// A route has to name its middleware, so an empty name is reported like any undeclared one: a
-/// route nothing checks would let anybody in.
-priv fn check_middleware(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, door: str, name: str) {
-    if !is_module(app, name) {
-        report(mut out, "UndeclaredMiddleware", "Door `$door` is checked by `$name`, which is not a module of this automaton.")
-    }
-}
-
-priv fn check_keys(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, door: str, keys: Vec<str>) {
-    for k in keys {
-        if !is_key(app, k) {
-            report(mut out, "UndeclaredKey", "Door `$door` uses the key `$k`, which has no KeyDoor.")
-        }
-    }
-}
-
-priv fn check_destination(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, name: str, user: str) {
-    if !is_destination(app, name) {
-        report(mut out, "UndeclaredDestination", "$user calls `$name`, which has no DestinationDoor.")
+priv fn check_egress(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, name: str, user: str) {
+    if !is_egress(app, name) {
+        report(mut out, "UndeclaredEgress", "$user calls `$name`, which is not a declared egress.")
     }
 }
 
@@ -256,8 +263,8 @@ priv fn check_target(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, record: st
 priv fn check_modules(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr) {
     check_repeats(mut out, "DuplicateModule", "module", [m.name.clone() for m in app.modules])
     for m in app.modules {
-        if m.form is .Calling(dests) {
-            for d in dests { check_destination(mut out, app, d, "Module `${m.name}`") }
+        if m.form is .Calling(egresses) {
+            for e in egresses { check_egress(mut out, app, e, "Module `${m.name}`") }
         }
     }
 }
@@ -296,8 +303,8 @@ priv fn check_follow(
                 check_import(mut out, app, alias, wanted, user)
                 check_paths(mut out, r, paths, user)
             },
-            .CallOutside { destination, paths, .. } => {
-                check_destination(mut out, app, destination, user)
+            .CallEgress { egress, paths, .. } => {
+                check_egress(mut out, app, egress, user)
                 check_paths(mut out, r, paths, user)
             },
             .RunModule { mod_name, paths, .. } => {

@@ -1,8 +1,8 @@
-/// The calls a module makes while it runs: what goes out through its doors, and what it hears of them. They need
+/// The calls a module makes while it runs: what goes out through its egresses, and what it hears of them. They need
 /// `node` on the PATH.
 namespace temper_serve
 
-/// A parcel is sent by a module that asks a courier. The courier's door is signed for with a key, and a second door
+/// A parcel is sent by a module that asks a courier. The courier's egress is signed for with a secret, and a second egress
 /// is not the module's.
 const PARCELS: str = r#"
 module parcel_record {
@@ -52,15 +52,15 @@ module parcels {
     { name: "bearer", source_hash: "", form: SigningModule, input: "", answer: "" },
   ]
   pure val integrations: List[IntegrationDecl] = [
-    KeyDoor({ name: "shop_key" }),
-    DestinationDoor({
-      name: "courier", deadline: seconds(10), honours_keys: false, may_carry_personal_data: false, at_most_once: true,
+    Secret({ name: "shop_key" }),
+    Egress({
+      name: "courier", deadline: seconds(10), idempotent: false, may_carry_personal_data: false, at_most_once: true,
       reach: ReachEndpoint({ scheme: PlainHttp, host: "courier.example.com", port: 80, path_prefix: "/v1" }),
-      middleware: Some("bearer"), keys: ["shop_key"],
+      signer: Some("bearer"), secrets: ["shop_key"],
     }),
-    DestinationDoor({
-      name: "bank", deadline: seconds(10), honours_keys: false, may_carry_personal_data: false, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), middleware: None, keys: [],
+    Egress({
+      name: "bank", deadline: seconds(10), idempotent: false, may_carry_personal_data: false, at_most_once: true,
+      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
     }),
   ]
   pure val statements: List[Statement] = [
@@ -86,10 +86,10 @@ priv fn courier_edges(port: u16) -> Edges {
 }
 
 /// Hear `n` requests one after another, and answer each with what it was sent as its key.
-priv fn keep_courier(door: std.os.Fd, n: u64) -> Vec<Asked> needs { std.sys.Net, std.sys.Poll } {
+priv fn keep_courier(listener: std.os.Fd, n: u64) -> Vec<Asked> needs { std.sys.Net, std.sys.Poll } {
     let heard: Vec<Asked> = []
     for _ in 0..n {
-        let .Some(fd) = next_caller(door) else { return heard }
+        let .Some(fd) = next_caller(listener) else { return heard }
         defer std.sys.Net.close_quiet(move fd)
         let .Some(asked) = read_from(fd) else { return heard }
         let said = "your key is ${asked.said("authorization")}"
@@ -99,15 +99,15 @@ priv fn keep_courier(door: std.os.Fd, n: u64) -> Vec<Asked> needs { std.sys.Net,
     heard
 }
 
-test "a module's call leaves through its door with the door's key, and the module hears no key" {
+test "a module's call leaves through its egress with the egress's secret, and the module hears no secret" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-calls")?
         defer std.r#test.TempDir.close(move dir)?
         std.sys.Fs.write(dir.join("carrier.wasm")?, calling_guest(asking("courier", "parcels", "to the sea")))?
         std.sys.Fs.write(dir.join("bearer.wasm")?, bearer_guest())?
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
-        let port = std.sys.Net.local_port(door)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
         let lines: Vec<Line> = [
             Line { text: sent("POST /apps", "", PARCELS) }
             Line { text: sent("POST /apps/parcels/Parcel/p1/send", OWNER, "{\"place\":\"the sea\"}") }
@@ -116,7 +116,7 @@ test "a module's call leaves through its door with the door's key, and the modul
         ]
         let at = dir.join("one")?
         let (told, asked) = scope {
-            let courier = fork { keep_courier(door, 1) }
+            let courier = fork { keep_courier(listener, 1) }
             let heard: Option<Vec<str>> = try converse(at, courier_edges(port), wasm_runner(dir.path()), lines)
             (heard, std.tasks.Task.join_ok(move courier))
         }
@@ -127,7 +127,7 @@ test "a module's call leaves through its door with the door's key, and the modul
 
         assert asked.len() == 1
         assert asked[0].method == "POST" && asked[0].target == "/v1/parcels" && asked[0].said("authorization") == "Bearer $SHOP_KEY"
-        // The host is the door's, whatever the module says of it.
+        // The host is the egress's, whatever the module says of it.
         assert std.text.from_utf8_lossy(asked[0].body) == "to the sea" && asked[0].said("host") == "127.0.0.1:$port"
     }
 }
@@ -201,7 +201,7 @@ test "a module that may have made its calls once does not make them twice" {
     }
 }
 
-/// An answer of a door, and a call whose signer took a word out of a longer key.
+/// An answer of an egress, and a call whose signer took a word out of a longer secret.
 priv fn heard_from(body: Vec<u8>, header: str = "") -> Option<str> {
     let keys: Map<str, str> = Map.new()
     keys.insert("sign_in", "{\"token\":\"tok-88123456\",\"short\":\"ab\"}")
@@ -215,7 +215,7 @@ priv fn heard_from(body: Vec<u8>, header: str = "") -> Option<str> {
     without_keys(temper_remote.HttpResponse { status: 200, headers: [temper_remote.Header { name: "X-Said", value: header.clone() }], body: body.clone() }, call, signed)
 }
 
-test "a door that repeats a key, or what was signed out of one, tells the module only its name" {
+test "an egress that repeats a secret, or what was signed out of one, tells the module only its name" {
     let body = "\"body\":\"${std.enc.base64_str(std.bytes.of_str("shop_key and sign_in, ab"), .Standard)}\""
     assert heard_from(bytes("$SHOP_KEY and tok-88123456, ab"), "Bearer tok-88123456") is .Some(said) && has(said, ["[\"X-Said\",\"Bearer sign_in\"]", body])
     // In bytes that are not text there is no word to put in its place.

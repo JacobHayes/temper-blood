@@ -217,11 +217,11 @@ test "a bundle whose spec names modules by SHA-256 admits and carries them into 
         let _ = ask_run(mut e, 200, "", "POST /tenants/$tenant/issuers", runners_word(), bind_body("sha", ",\"signs_people_in\":true,\"manages_apps\":true"))
         let ada = tenants_word("sha", "ada")
         let app = member(ask_run(mut e, 200, "", "POST /apps", with_key(ada, "make"), "{\"readable_name\":\"Watch\"}").body, "app")
-        let b1 = "${v1_spec.len()} app.qnt\n$v1_spec\n${mod_src.len()} modules/door_auth.blood\n$mod_src\n"
+        let b1 = "${v1_spec.len()} app.qnt\n$v1_spec\n${mod_src.len()} modules/target_signer.blood\n$mod_src\n"
         let d1 = bundle_digest(bytes(b1))
         let first = ask_run(mut e, 200, "", "POST /apps/$app/bundles", "${with_key(ada, "v1")}\r\nx-temper-claimed-bundle: $d1", b1)
         assert has(first.body, ["\"bundle\":\"$d1\"", "\"nodes_confirmed\":true"])
-        // v2 carries forward the unchanged SHA-256 module without resending modules/door_auth.blood.
+        // v2 carries forward the unchanged SHA-256 module without resending modules/target_signer.blood.
         let b2 = "64 parent\n$d1\n${v2_spec.len()} app.qnt\n$v2_spec\n"
         let d2 = bundle_digest(bytes(b2))
         let second = ask_run(mut e, 200, "", "POST /apps/$app/bundles", with_key(ada, "v2"), b2)

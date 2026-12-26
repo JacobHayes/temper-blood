@@ -164,7 +164,7 @@ priv fn add_follow_reads(pool: temper_ir.ExprPool, follow: Vec<temper_ir.FollowO
                 add_follow_reads(pool, else_f, wanted, mut reads)
             },
             .Intent { inputs, .. } | .ArmTimer { inputs, .. } | .SendToRecord { inputs, .. }
-            | .SendToApp { inputs, .. } | .CallOutside { inputs, .. } | .RunModule { inputs, .. } => {
+            | .SendToApp { inputs, .. } | .CallEgress { inputs, .. } | .RunModule { inputs, .. } => {
                 for a in inputs { if divides(pool, a.expr) { add_reads(pool, a.expr, mut reads) } }
             },
             .ChangeGrant { holder, expiry, .. } => for part in [holder, expiry] { if divides(pool, part) { add_reads(pool, part, mut reads) } },

@@ -93,7 +93,7 @@ await() {
 
 start() { # name port
   "$BIN" serve --node "$1" --port "$2" --sql-dir "$DIR/sql" \
-    --door-override "target_health=$TARGET" --vault-key "probe_token=$SECRET" 2>>"$DIR/$1.log" &
+    --egress-override "target_health=$TARGET" --vault-key "probe_token=$SECRET" 2>>"$DIR/$1.log" &
 }
 
 ready() { # url pid what
