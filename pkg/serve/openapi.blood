@@ -151,12 +151,16 @@ priv fn record_schema(r: temper_ir.RecordIr) -> str {
     let properties: Vec<(str, str)> = [("id", typed("string")), ("created", time.clone()), ("updated", time), (r.status_field.clone(), status_schema(r))]
     // The record's own id and times win over fields of the same name.
     for f in r.fields { if !properties.any({ p => p.0 == f.name }) { properties.push((f.name.clone(), schema_of(r, f.ty))) } }
-    object([
+    let members: Vec<(str, str)> = [
         ("type", quoted("object")),
         ("x-temper-status", quoted(r.status_field)),
         ("properties", object(properties)),
         ("required", array([quoted("id"), quoted("created"), quoted("updated")])),
-    ])
+    ]
+    if !r.unique_keys.is_empty() {
+        members.push(("x-temper-unique", array([array([quoted(c) for c in cols]) for cols in r.unique_keys])))
+    }
+    object(members)
 }
 
 priv fn status_schema(r: temper_ir.RecordIr) -> str {

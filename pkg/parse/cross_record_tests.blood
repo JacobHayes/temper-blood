@@ -1,0 +1,256 @@
+namespace temper_parse
+
+const CROSS_RECORD_SPEC: str = r#"
+@temper.app(name: "tensorpg", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Database moves [create, begin_delete]")
+@temper.statement("permit role(owner) on Branch moves [create, delete, mark_deleting, fork_many]")
+@temper.statement("permit role(owner) on Database read *")
+@temper.statement("permit role(owner) on Branch read *")
+
+pub enum DatabaseStatus {
+    Running,
+    Deleting,
+}
+
+pub enum BranchStatus {
+    Ready,
+    Deleting,
+    Deleted,
+}
+
+@derive(temper.Entity)
+pub struct Database {
+    pub status: DatabaseStatus,
+    @temper.unique
+    pub slug: String,
+    pub active_branches: i64,
+    pub branch_ids: Vec<String>,
+}
+
+@derive(temper.Entity)
+@temper.unique(db, name)
+pub struct Branch {
+    pub status: BranchStatus,
+    pub db: temper.Id<Database>,
+    pub name: String,
+}
+
+@derive(temper.Transitions)
+impl Database {
+    @temper.action
+    pub fn create(slug: String) -> Database {
+        temper.spawn(Branch {
+            id: format("{}-main", self.id),
+            status: BranchStatus.Ready,
+            db: self.id,
+            name: "main",
+        })
+        Database {
+            status: DatabaseStatus.Running,
+            slug: slug,
+            active_branches: 1,
+            branch_ids: [format("{}-main", self.id)],
+        }
+    }
+
+    @temper.action
+    pub fn begin_delete(mut self) {
+        if self.status != DatabaseStatus.Running {
+            fail "Database must be running."
+        }
+        self.status = DatabaseStatus.Deleting
+        for b_id in self.branch_ids {
+            temper.send(Branch, b_id, "mark_deleting", {})
+        }
+    }
+}
+
+@derive(temper.Transitions)
+impl Branch {
+    @temper.action
+    pub fn create(db: Database, name: String) -> Branch {
+        if db.status != DatabaseStatus.Running {
+            fail "Database must be running."
+        }
+        Branch {
+            status: BranchStatus.Ready,
+            db: db.id,
+            name: name,
+        }
+    }
+
+    @temper.action
+    pub fn delete(mut self, mut db: Database) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        if db.active_branches <= 0 {
+            fail "No active branches."
+        }
+        self.status = BranchStatus.Deleted
+        db.active_branches -= 1
+    }
+
+    @temper.action
+    pub fn mark_deleting(mut self, ctx: temper.Context) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        if !ctx.by_message() {
+            fail "Only database fan-out marks deleting."
+        }
+        self.status = BranchStatus.Deleting
+    }
+
+    @temper.action
+    pub fn fork_many(mut self, count: i64) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        for i in 0..count {
+            temper.spawn(Branch {
+                id: format("{}-fork-{}", self.id, i),
+                status: BranchStatus.Ready,
+                db: self.db,
+                name: format("{}-fork-{}", self.name, i),
+            })
+        }
+    }
+}
+"#
+
+test "parse_blood lowers unique keys, entity params, spawn, and bounded foreach cleanly" {
+    let app = match move parse_spec(CROSS_RECORD_SPEC, 1) {
+        .Ok(a) => a,
+        .Err(e) => { std.test.fail_msg("parse failed: ${std.text.show(e)}"); return },
+    }
+    let issues = check_types(app)
+    assert issues.is_empty()
+
+    let .Some(db) = app.find_record("Database") else { std.test.fail_msg("missing Database"); return }
+    assert db.unique_keys == [["slug"]]
+    let .Some(db_create) = db.find_move("create") else { std.test.fail_msg("missing Database.create"); return }
+    assert db_create.spawns.len() == 1
+    assert db_create.spawns[0].record == "Branch"
+
+    let .Some(db_del) = db.find_move("begin_delete") else { std.test.fail_msg("missing Database.begin_delete"); return }
+    assert db_del.follow.len() == 1
+    assert db_del.follow[0] is .ForEach { limit, body, .. } && limit == temper_ir.MAX_FANOUT && body.len() == 1
+
+    let .Some(br) = app.find_record("Branch") else { std.test.fail_msg("missing Branch"); return }
+    assert br.unique_keys == [["db", "name"]]
+
+    let .Some(br_create) = br.find_move("create") else { std.test.fail_msg("missing Branch.create"); return }
+    assert br_create.entity_params.len() == 1
+    assert br_create.entity_params[0].param == "db"
+    assert br_create.entity_params[0].record == "Database"
+    assert !br_create.entity_params[0].mutable
+
+    let .Some(br_del) = br.find_move("delete") else { std.test.fail_msg("missing Branch.delete"); return }
+    assert br_del.entity_params.len() == 1
+    assert br_del.entity_params[0].param == "db"
+    assert br_del.entity_params[0].mutable
+    assert br_del.entity_params[0].updates.len() == 1
+    assert br_del.entity_params[0].updates[0].field == "active_branches"
+
+    let .Some(br_fork) = br.find_move("fork_many") else { std.test.fail_msg("missing Branch.fork_many"); return }
+    assert br_fork.follow.len() == 1
+    assert br_fork.follow[0] is .ForEach { limit, spawns, .. } && limit == temper_ir.MAX_FANOUT && spawns.len() == 1
+}
+
+test "parse_blood rejects unknown field in @temper.unique" {
+    let bad = """
+    @temper.app(name: "baduniq", roles: ["owner"])
+    pub enum ItemStatus { Open }
+
+    @derive(temper.Entity)
+    @temper.unique(name, nonexistent)
+    pub struct Item {
+        pub status: ItemStatus,
+        pub name: String,
+    }
+
+    @derive(temper.Transitions)
+    impl Item {
+        @temper.action
+        pub fn create(name: String) -> Item {
+            Item { status: ItemStatus.Open, name: name }
+        }
+    }
+    """
+    assert parse_spec(bad, 1) is .Err(_)
+}
+
+test "parse_blood rejects mutating a read-only entity parameter" {
+    let bad = """
+    @temper.app(name: "badmut", roles: ["owner"])
+    pub enum DbStatus { Running }
+    pub enum BrStatus { Ready }
+
+    @derive(temper.Entity)
+    pub struct Db {
+        pub status: DbStatus,
+        pub count: i64,
+    }
+
+    @derive(temper.Entity)
+    pub struct Br {
+        pub status: BrStatus,
+    }
+
+    @derive(temper.Transitions)
+    impl Db {
+        @temper.action
+        pub fn create() -> Db { Db { status: DbStatus.Running, count: 0 } }
+    }
+
+    @derive(temper.Transitions)
+    impl Br {
+        @temper.action
+        pub fn create(db: Db) -> Br {
+            db.count += 1
+            Br { status: BrStatus.Ready }
+        }
+    }
+    """
+    assert parse_spec(bad, 1) is .Err(_)
+}
+
+test "parse_blood supports 3-arg temper.spawn and rejects missing spawned fields" {
+    let ok_spec = """
+    @temper.app(name: "spawn3", roles: ["owner"])
+    pub enum AStatus { Live }
+    pub enum BStatus { Live }
+
+    @derive(temper.Entity)
+    pub struct A { pub status: AStatus }
+
+    @derive(temper.Entity)
+    pub struct B { pub status: BStatus, pub label: String }
+
+    @derive(temper.Transitions)
+    impl A {
+        @temper.action
+        pub fn create() -> A {
+            temper.spawn(B, "b-1", B { status: BStatus.Live, label: "ok" })
+            A { status: AStatus.Live }
+        }
+    }
+
+    @derive(temper.Transitions)
+    impl B {
+        @temper.action
+        pub fn create(label: String) -> B { B { status: BStatus.Live, label: label } }
+    }
+    """
+    let app = match move parse_spec(ok_spec, 1) {
+        .Ok(a) => a,
+        .Err(e) => { std.test.fail_msg("3-arg spawn parse failed: ${std.text.show(e)}"); return },
+    }
+    assert check_types(app).is_empty()
+
+    let bad_spec = ok_spec.replace("B { status: BStatus.Live, label: \"ok\" }", "B { status: BStatus.Live }")
+    assert parse_spec(bad_spec, 1) is .Err(_)
+}

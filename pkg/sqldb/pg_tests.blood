@@ -52,7 +52,7 @@ priv fn as_sqlite(sql: str) -> str {
         out = out.replace(sql[start..std.num.min(end + 2, sql.len())], "")
     }
     if out.contains(" DEFAULT E'") { out = out.replace(" DEFAULT E'", " DEFAULT '").replace("\\\\", "\\") }
-    for (theirs, ours) in [("\"public\".", ""), (" FOR UPDATE SKIP LOCKED", ""), (" FOR UPDATE", ""), (" COLLATE \"C\"", ""), (" USING hash", ""), (" IS DISTINCT FROM ", " IS NOT "), ("\"place\"", "rowid"), ("$$", "?"), (" ISOLATION LEVEL REPEATABLE READ, READ ONLY", "")] {
+    for (theirs, ours) in [("\"public\".", ""), (" FOR UPDATE SKIP LOCKED", ""), (" FOR UPDATE", ""), (" FOR SHARE", ""), (" COLLATE \"C\"", ""), (" USING hash", ""), (" IS DISTINCT FROM ", " IS NOT "), ("\"place\"", "rowid"), ("$$", "?"), (" ISOLATION LEVEL REPEATABLE READ, READ ONLY", "")] {
         out = out.replace(theirs, ours)
     }
     out

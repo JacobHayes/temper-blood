@@ -19,16 +19,25 @@ priv fn run_trials<E>(here: Here, trials: Vec<Trial>, ctx: temper_ir.Ctx, ask: |
     for t in trials {
         let rec = here.record(t.record)?
         let its = temper_ir.Ctx { own_id: t.id.clone(), ..ctx.clone() }
-        let stored = read_first(rec, ask(here.load(rec, t.id, false))?)?
+        let stored: Option<Stored> = .None
+        let locked_params: Vec<LockedParam> = []
         let refused: Option<Refusal> = .None
         if t.inputs is .Some(inputs) {
-            refused = check_call(rec, Call { record: t.record.clone(), id: t.id.clone(), move_name: t.move_name.clone(), inputs: inputs.clone(), ctx: its.clone(), key: .None }, stored.is_none())
+            let locked = lock_for_move<E>(here, rec, t.id, t.move_name, inputs, false, { q => ask(q)? })?
+            stored = locked.self_stored
+            locked_params = locked.params
+            refused = locked.refused
+            if refused.is_none() {
+                refused = check_call(rec, Call { record: t.record.clone(), id: t.id.clone(), move_name: t.move_name.clone(), inputs: inputs.clone(), ctx: its.clone(), key: .None }, stored.is_none())
+            }
             if refused.is_none() {
                 // It reads one moment of the database, so there is no turn to wait for.
                 let in_turn = true
                 let past = look_back<E>(here, here.move_needs(live, rec, t.move_name, its), mut in_turn, { q => ask(q)? })?
-                if attempt<E>(here, live, past, rec, t.id, stored, t.move_name, inputs, its, false, { q => ask(q)? })? is .Err(why) { refused = .Some(why.clone()) }
+                if attempt<E>(here, live, past, rec, t.id, stored, t.move_name, inputs, its, false, { q => ask(q)? }, locked_params)? is .Err(why) { refused = .Some(why.clone()) }
             }
+        } else {
+            stored = read_first(rec, ask(here.load(rec, t.id, false))?)?
         }
         let allowed = t.inputs.is_some() && refused.is_none()
         let position: u64 = if stored is .Some(s) && (allowed || !readable(here.app, rec, s.row, its).is_empty()) { s.seq } else { 0 }

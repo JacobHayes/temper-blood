@@ -3,6 +3,14 @@ namespace temper_parse
 
 // ---- Lowering state & expression scope
 
+priv struct BEntityMeta {
+    priv name: str,
+    priv status_field: str,
+    priv status_enum: Option<str>,
+    priv statuses: Vec<str>,
+    priv fields: Vec<temper_ir.FieldDecl>,
+}
+
 priv struct BLower {
     priv pool: temper_ir.ExprPool,
     priv depths: Vec<u64> = [],
@@ -14,6 +22,8 @@ priv struct BLower {
     priv sum_types: Map<str, temper_ir.FieldType> = Map.new(),
     priv sum_tag_owner: Map<str, (str, temper_ir.FieldType)> = Map.new(),
     priv entity_row_types: Map<str, temper_ir.FieldType> = Map.new(),
+    priv entity_meta: Map<str, BEntityMeta> = Map.new(),
+    priv status_enum_owner: Map<str, (str, Vec<str>)> = Map.new(),
     priv entity_parents: Map<str, str> = Map.new(),
     priv top_effects: Map<str, BMethodDef>,
     priv stateful_entities: Set<str>,
@@ -62,6 +72,8 @@ priv struct BExprEnv {
     priv statuses: Vec<str>,
     priv fields: Vec<temper_ir.FieldDecl>,
     priv inputs: Vec<str>,
+    priv entity_params: Map<str, (str, bool)> = Map.new(),
+    priv in_foreach: bool = false,
     priv ctx_name: str,
     priv old_name: str,
     priv new_name: str,
@@ -71,6 +83,12 @@ priv struct BExprEnv {
     priv lambda_depth: u32 = 0,
     priv entity_helpers: Map<str, BMethodDef> = Map.new(),
     priv scope: BScopeKind,
+}
+
+priv struct BParamUpdates {
+    priv status: Map<str, temper_ir.ExprId> = Map.new(),
+    priv fields: Map<str, Map<str, temper_ir.ExprId>> = Map.new(),
+    priv order: Map<str, Vec<str>> = Map.new(),
 }
 
 priv fn BExprEnv.has_field(e: BExprEnv, name: str) -> bool {
@@ -254,6 +272,25 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             .Some(edef) => [temper_ir.SumCase { tag: v.name.clone(), payload: .None } for v in edef.variants],
             .None => [temper_ir.SumCase { tag: "Active", payload: .None }],
         }
+        let meta_fields = rfields.clone()
+        let meta_statuses: Vec<str> = match s_enum {
+            .Some(edef) => [v.name.clone() for v in edef.variants],
+            .None => ["Active"],
+        }
+        let meta_enum: Option<str> = match s_enum {
+            .Some(edef) => {
+                l.status_enum_owner.insert(edef.name.clone(), (s.name.clone(), meta_statuses.clone()))
+                .Some(edef.name.clone())
+            },
+            .None => .None,
+        }
+        l.entity_meta.insert(s.name.clone(), BEntityMeta {
+            name: s.name.clone(),
+            status_field: sf.clone(),
+            status_enum: meta_enum,
+            statuses: meta_statuses,
+            fields: meta_fields,
+        })
         let st_name = match s_enum { .Some(edef) => edef.name.clone(), .None => "Status" }
         rfields.push(temper_ir.FieldDecl { name: sf, ty: .TSum { name: st_name, cases: st_cases } })
         l.entity_row_types.insert(s.name.clone(), .TRecord(rfields))
@@ -1002,7 +1039,15 @@ priv fn bl_lower_entity(
         }
     }
 
-    // Collect struct-level @temper.permit_read and @temper.policy
+    // Collect @temper.unique on fields and struct
+    let unique_keys: Vec<Vec<str>> = []
+    for f in s.fields {
+        if f.name == status_field && status_enum.is_some() { continue }
+        if bl_has_attr2(f.attrs, "temper", "unique") {
+            let uk: Vec<str> = [f.name.clone()]
+            if !unique_keys.contains(uk) { unique_keys.push(uk) }
+        }
+    }
     let struct_read_policies: Vec<(str, Pos)> = []
     let policy_attrs: Vec<BAttr> = []
     for a in s.attrs {
@@ -1012,6 +1057,40 @@ priv fn bl_lower_entity(
             }
         } else if battr_is2(a, "temper", "policy") {
             policy_attrs.push(a.clone())
+        } else if battr_is2(a, "temper", "unique") {
+            let cols: Vec<str> = []
+            for arg in a.args {
+                match arg {
+                    .Positional(.List(items)) => {
+                        for it in items {
+                            let .Some(cname) = bval_as_name(it) else {
+                                fail wrong(a.pos, "`@temper.unique` expects field names")
+                            }
+                            cols.push(cname)
+                        }
+                    },
+                    .Positional(v) => {
+                        let .Some(cname) = bval_as_name(v) else {
+                            fail wrong(a.pos, "`@temper.unique` expects field names")
+                        }
+                        cols.push(cname)
+                    },
+                    .Named { .. } => fail wrong(a.pos, "`@temper.unique` takes positional field names"),
+                }
+            }
+            if cols.is_empty() {
+                fail wrong(a.pos, "`@temper.unique` requires at least one field name")
+            }
+            let seen_u = Set.new<str>()
+            for cname in cols {
+                if !fields.any({ fd => fd.name == cname }) {
+                    fail wrong(a.pos, "`@temper.unique` names unknown field `$cname` on `${s.name}`")
+                }
+                if !seen_u.insert(cname.clone()) {
+                    fail wrong(a.pos, "`@temper.unique` lists field `$cname` twice on `${s.name}`")
+                }
+            }
+            if !unique_keys.contains(cols) { unique_keys.push(cols) }
         }
     }
 
@@ -1291,6 +1370,7 @@ priv fn bl_lower_entity(
         marks: bl_order_marks(marks),
         timers,
         status_timers,
+        unique_keys,
     }
 
     BEntityLowering {
@@ -1327,13 +1407,24 @@ priv fn bl_range_expr(mut l: BLower, target: temper_ir.ExprId, range: BIntRange,
 priv fn bl_extract_params_and_guards(
     mut l: BLower,
     params: Vec<BParam>,
-) -> (Vec<temper_ir.FieldDecl>, Vec<temper_ir.GuardCheck>, str) fails { ParseError } {
+) -> (Vec<temper_ir.FieldDecl>, Vec<temper_ir.GuardCheck>, str, Vec<temper_ir.EntityParamIr>) fails { ParseError } {
     let inputs: Vec<temper_ir.FieldDecl> = []
     let guards: Vec<temper_ir.GuardCheck> = []
+    let entity_params: Vec<temper_ir.EntityParamIr> = []
     let ctx_name = "ctx"
     for p in params {
         if p.ty is .Ctx {
             ctx_name = p.name.clone()
+            continue
+        }
+        if p.ty is .Named(parts) && parts.len() == 1 && l.stateful_entities.contains(parts[0]) {
+            let rec_name = parts[0].clone()
+            inputs.push(temper_ir.FieldDecl { name: p.name.clone(), ty: .TId(rec_name.clone()) })
+            entity_params.push(temper_ir.EntityParamIr {
+                param: p.name.clone(),
+                record: rec_name,
+                mutable: p.is_mut,
+            })
             continue
         }
         let rt = bl_ref_target(p.attrs)
@@ -1352,7 +1443,151 @@ priv fn bl_extract_params_and_guards(
             guards.push(temper_ir.GuardCheck { expr: cond, message: msg })
         }
     }
-    (inputs, guards, ctx_name)
+    (inputs, guards, ctx_name, entity_params)
+}
+
+priv fn bl_entity_param_map(eps: Vec<temper_ir.EntityParamIr>) -> Map<str, (str, bool)> {
+    let m = Map.new<str, (str, bool)>()
+    for ep in eps { m.insert(ep.param.clone(), (ep.record.clone(), ep.mutable)) }
+    m
+}
+
+priv fn bl_assign_param_field(
+    mut l: BLower,
+    mut pu: BParamUpdates,
+    param: str,
+    fname: str,
+    op: BAssignOp,
+    value: BExpr,
+    env: BExprEnv,
+    pos: Pos,
+) fails { ParseError } {
+    let .Ok((rec_name, is_mut)) = (try env.entity_params.get(param)) else {
+        fail wrong(pos, "unknown entity parameter `$param` in assignment")
+    }
+    if !is_mut {
+        fail wrong(pos, "cannot mutate read-only entity parameter `$param` (mark it `mut $param: $rec_name`)")
+    }
+    let .Ok(meta) = (try l.entity_meta.get(rec_name)) else {
+        fail wrong(pos, "unknown entity `$rec_name`")
+    }
+    if fname == meta.status_field {
+        if op != .Set { fail wrong(pos, "cannot use compound assignment on status field `$fname` of `$param`") }
+        let rhs = bl_lower_expr(mut l, value, env, pos)?
+        pu.status.insert(param.clone(), rhs)
+    } else {
+        if !meta.fields.any({ fd => fd.name == fname }) {
+            fail wrong(pos, "entity `$rec_name` has no field `$fname`")
+        }
+        let rhs = bl_lower_expr(mut l, value, env, pos)?
+        let pfields: Map<str, temper_ir.ExprId> = match (try pu.fields.get(param)) {
+            .Ok(m) => m.clone(),
+            .Err(_) => Map.new<str, temper_ir.ExprId>(),
+        }
+        let porder: Vec<str> = match (try pu.order.get(param)) {
+            .Ok(o) => o.clone(),
+            .Err(_) => [],
+        }
+        let final_v = match op {
+            .Set => rhs,
+            .AddAssign => {
+                let prev = pfields.get(fname) ?? l.push(.ParamField { param: param.clone(), field: fname.clone() }, pos)?
+                l.push(.Binary { op: .Add, left: prev, right: rhs }, pos)?
+            },
+            .SubAssign => {
+                let prev = pfields.get(fname) ?? l.push(.ParamField { param: param.clone(), field: fname.clone() }, pos)?
+                l.push(.Binary { op: .Sub, left: prev, right: rhs }, pos)?
+            },
+        }
+        if !porder.contains(fname) { porder.push(fname.clone()) }
+        pfields.insert(fname.clone(), final_v)
+        pu.fields.insert(param.clone(), pfields)
+        pu.order.insert(param.clone(), porder)
+    }
+}
+
+priv fn bl_merge_param_updates(
+    mut l: BLower,
+    cond_id: temper_ir.ExprId,
+    mut base: BParamUpdates,
+    then_pu: BParamUpdates,
+    else_pu: BParamUpdates,
+    pos: Pos,
+) fails { ParseError } {
+    let status_params: Vec<str> = []
+    for k in then_pu.status.keys() { if !status_params.contains(k) { status_params.push(k.clone()) } }
+    for k in else_pu.status.keys() { if !status_params.contains(k) { status_params.push(k.clone()) } }
+    for pname in status_params {
+        let base_st = base.status.get(pname) ?? l.push(.ParamStatus(pname.clone()), pos)?
+        let t_st = then_pu.status.get(pname) ?? base_st
+        let e_st = else_pu.status.get(pname) ?? base_st
+        base.status.insert(pname.clone(), l.push(.If { cond: cond_id, then_e: t_st, else_e: e_st }, pos)?)
+    }
+    let field_params: Vec<str> = []
+    for k in then_pu.order.keys() { if !field_params.contains(k) { field_params.push(k.clone()) } }
+    for k in else_pu.order.keys() { if !field_params.contains(k) { field_params.push(k.clone()) } }
+    for pname in field_params {
+        let bfields: Map<str, temper_ir.ExprId> = match (try base.fields.get(pname)) { .Ok(m) => m.clone(), .Err(_) => Map.new() }
+        let border: Vec<str> = match (try base.order.get(pname)) { .Ok(o) => o.clone(), .Err(_) => [] }
+        let tfields: Map<str, temper_ir.ExprId> = match (try then_pu.fields.get(pname)) { .Ok(m) => m.clone(), .Err(_) => Map.new() }
+        let efields: Map<str, temper_ir.ExprId> = match (try else_pu.fields.get(pname)) { .Ok(m) => m.clone(), .Err(_) => Map.new() }
+        let all_f: Vec<str> = []
+        if (try then_pu.order.get(pname)) is .Ok(to) {
+            for f in to { if !all_f.contains(f) { all_f.push(f.clone()) } }
+        }
+        if (try else_pu.order.get(pname)) is .Ok(eo) {
+            for f in eo { if !all_f.contains(f) { all_f.push(f.clone()) } }
+        }
+        for f in all_f {
+            let base_f = bfields.get(f) ?? l.push(.ParamField { param: pname.clone(), field: f.clone() }, pos)?
+            let t_id = tfields.get(f) ?? base_f
+            let e_id = efields.get(f) ?? base_f
+            if !border.contains(f) { border.push(f.clone()) }
+            bfields.insert(f.clone(), l.push(.If { cond: cond_id, then_e: t_id, else_e: e_id }, pos)?)
+        }
+        base.fields.insert(pname.clone(), bfields)
+        base.order.insert(pname.clone(), border)
+    }
+}
+
+priv fn bl_apply_param_updates(mut eps: Vec<temper_ir.EntityParamIr>, pu: BParamUpdates) {
+    for i in 0..eps.len() {
+        let pname = eps[i].param.clone()
+        if (try pu.status.get(pname)) is .Ok(st_id) {
+            eps[i].next_status = .Some(st_id)
+        }
+        if (try pu.order.get(pname)) is .Ok(ord) && (try pu.fields.get(pname)) is .Ok(fm) {
+            let ups: Vec<temper_ir.FieldAssign> = []
+            for f in ord {
+                if (try fm.get(f)) is .Ok(eid) {
+                    ups.push(temper_ir.FieldAssign { field: f.clone(), expr: eid })
+                }
+            }
+            eps[i].updates = ups
+        }
+    }
+}
+
+priv fn bl_push_cond_spawns(
+    mut l: BLower,
+    cond_id: temper_ir.ExprId,
+    items: Vec<temper_ir.SpawnWrite>,
+    mut out: Vec<temper_ir.SpawnWrite>,
+    pos: Pos,
+) fails { ParseError } {
+    for sw in items {
+        let merged_cond = match sw.cond {
+            .None => cond_id,
+            .Some(inner) => l.push(.Binary { op: .And, left: cond_id, right: inner }, pos)?,
+        }
+        out.push(temper_ir.SpawnWrite {
+            record: sw.record.clone(),
+            key: sw.key,
+            row: sw.row,
+            row_ty: sw.row_ty.clone(),
+            cond: .Some(merged_cond),
+        })
+    }
 }
 
 priv fn bl_collect_child_reads(pool: temper_ir.ExprPool, from_idx: u64) -> Vec<str> {
@@ -1381,7 +1616,7 @@ priv fn bl_lower_first_move(
     mut callback_moves: Set<str>,
 ) -> temper_ir.MoveIr fails { ParseError } {
     let exprs_start = l.pool.len()
-    let (inputs, guards, ctx_name) = bl_extract_params_and_guards(mut l, m.params)?
+    let (inputs, guards, ctx_name, entity_params) = bl_extract_params_and_guards(mut l, m.params)?
     let env = BExprEnv {
         entity_name: entity_name.clone(),
         status_field: status_field.clone(),
@@ -1389,6 +1624,7 @@ priv fn bl_lower_first_move(
         statuses: statuses.clone(),
         fields: fields.clone(),
         inputs: [d.name.clone() for d in inputs],
+        entity_params: bl_entity_param_map(entity_params),
         ctx_name,
         old_name: "old",
         new_name: "new",
@@ -1427,7 +1663,26 @@ priv fn bl_lower_first_move(
                 }
             },
             .Fail { pos, .. } => fail wrong(pos, "unconditional `fail` in first move `${m.name}`"),
-            .Assign { pos, .. } => fail wrong(pos, "cannot assign to `self` in first move `${m.name}`"),
+            .Assign { target, op, value, pos } => match target {
+                .SelfField(_) => fail wrong(pos, "cannot assign to `self` in first move `${m.name}`"),
+                .Local(name) => {
+                    let rhs = bl_lower_expr(mut l, value, env, pos)?
+                    let final_v = match op {
+                        .Set => rhs,
+                        .AddAssign => {
+                            let prev = env.locals.get(name) ?? fail wrong(pos, "unknown local variable `$name`")
+                            l.push(.Binary { op: .Add, left: prev, right: rhs }, pos)?
+                        },
+                        .SubAssign => {
+                            let prev = env.locals.get(name) ?? fail wrong(pos, "unknown local variable `$name`")
+                            l.push(.Binary { op: .Sub, left: prev, right: rhs }, pos)?
+                        },
+                    }
+                    env.locals.insert(name.clone(), final_v)
+                },
+                .ParamField { .. } => deferred_stmts.push(stmt.clone()),
+            },
+            .For { .. } => deferred_stmts.push(stmt.clone()),
             .Match { pos, .. } => fail wrong(pos, "unsupported `match` in first move `${m.name}`"),
         }
     }
@@ -1480,10 +1735,18 @@ priv fn bl_lower_first_move(
     let eff_env = BExprEnv { field_subst, ..env.clone() }
     let follow = bl_lower_action_follow(mut l, m, eff_env, effects, mut timers, mut callback_moves)?
     let children: Vec<temper_ir.ChildWrite> = []
+    let spawns: Vec<temper_ir.SpawnWrite> = []
+    let param_updates = BParamUpdates {}
     for ds in deferred_stmts {
         match ds {
+            .Assign { target: .ParamField { param, field }, op, value, pos } => {
+                bl_assign_param_field(mut l, mut param_updates, param, field, op, value, eff_env, pos)?
+            },
+            .For { binding, source, body, pos } => {
+                bl_lower_for_stmt(mut l, binding, source, body, eff_env, pos, mut follow, mut callback_moves)?
+            },
             .Expr { expr, pos } => {
-                if !bl_try_lower_temper_stmt(mut l, expr, eff_env, pos, mut follow, mut children, mut callback_moves)? {
+                if !bl_try_lower_temper_stmt(mut l, expr, eff_env, pos, mut follow, mut children, mut spawns, mut callback_moves)? {
                     fail wrong(pos, "unsupported statement in first move `${m.name}`")
                 }
             },
@@ -1494,27 +1757,35 @@ priv fn bl_lower_first_move(
                 let t_o: Vec<str> = []
                 let t_fol: Vec<temper_ir.FollowOn> = []
                 let t_ch: Vec<temper_ir.ChildWrite> = []
-                bl_collect_branch_assigns(mut l, then_block, eff_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut callback_moves)?
+                let t_sp: Vec<temper_ir.SpawnWrite> = []
+                let t_pu = BParamUpdates {}
+                bl_collect_branch_assigns(mut l, then_block, eff_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut t_sp, mut t_pu, mut callback_moves)?
                 let e_st: Option<temper_ir.ExprId> = .None
                 let e_f = Map.new<str, temper_ir.ExprId>()
                 let e_o: Vec<str> = []
                 let e_fol: Vec<temper_ir.FollowOn> = []
                 let e_ch: Vec<temper_ir.ChildWrite> = []
+                let e_sp: Vec<temper_ir.SpawnWrite> = []
+                let e_pu = BParamUpdates {}
                 if else_branch is .Some(eb) {
-                    bl_collect_else_assigns(mut l, eb, eff_env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut callback_moves)?
+                    bl_collect_else_assigns(mut l, eb, eff_env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut e_sp, mut e_pu, mut callback_moves)?
                 }
+                bl_merge_param_updates(mut l, cond_id, mut param_updates, t_pu, e_pu, pos)?
                 if !t_fol.is_empty() || !e_fol.is_empty() {
                     follow.push(.If { cond: cond_id, then_f: t_fol, else_f: e_fol })
                 }
                 bl_push_cond_children(mut l, cond_id, t_ch, mut children, pos)?
-                if !e_ch.is_empty() {
+                bl_push_cond_spawns(mut l, cond_id, t_sp, mut spawns, pos)?
+                if !e_ch.is_empty() || !e_sp.is_empty() {
                     let not_c = l.push(.Unary { op: .Not, arg: cond_id }, pos)?
                     bl_push_cond_children(mut l, not_c, e_ch, mut children, pos)?
+                    bl_push_cond_spawns(mut l, not_c, e_sp, mut spawns, pos)?
                 }
             },
             _ => {},
         }
     }
+    bl_apply_param_updates(mut entity_params, param_updates)
 
     let from: temper_ir.MoveFrom = match bl_find_attr2(m.attrs, "temper", "action") {
         .Some(aa) => if battr_named(aa, "imported") is .Some(v) && (bval_as_bool(v) ?? false) { .Imported } else { .FirstMove },
@@ -1533,6 +1804,8 @@ priv fn bl_lower_first_move(
         wire_name,
         children,
         child_reads,
+        entity_params,
+        spawns,
     }
 }
 
@@ -1550,7 +1823,7 @@ priv fn bl_lower_action(
     mut callback_moves: Set<str>,
 ) -> temper_ir.MoveIr fails { ParseError } {
     let exprs_start = l.pool.len()
-    let (inputs, guards, ctx_name) = bl_extract_params_and_guards(mut l, m.params)?
+    let (inputs, guards, ctx_name, entity_params) = bl_extract_params_and_guards(mut l, m.params)?
     let env = BExprEnv {
         entity_name: entity_name.clone(),
         status_field: status_field.clone(),
@@ -1558,6 +1831,7 @@ priv fn bl_lower_action(
         statuses: statuses.clone(),
         fields: fields.clone(),
         inputs: [d.name.clone() for d in inputs],
+        entity_params: bl_entity_param_map(entity_params),
         ctx_name,
         old_name: "old",
         new_name: "new",
@@ -1574,6 +1848,8 @@ priv fn bl_lower_action(
     let next_status: Option<temper_ir.ExprId> = .None
     let body_follow: Vec<temper_ir.FollowOn> = []
     let children: Vec<temper_ir.ChildWrite> = []
+    let spawns: Vec<temper_ir.SpawnWrite> = []
+    let param_updates = BParamUpdates {}
 
     let all_stmts = m.body.stmts.clone()
     if m.body.tail_expr is .Some(te) {
@@ -1590,8 +1866,11 @@ priv fn bl_lower_action(
         mut update_order,
         mut body_follow,
         mut children,
+        mut spawns,
+        mut param_updates,
         mut callback_moves,
     )?
+    bl_apply_param_updates(mut entity_params, param_updates)
 
     // Optional explicit `from` / `opening` / `imported` on @temper.action
     let from: temper_ir.MoveFrom = match bl_find_attr2(m.attrs, "temper", "action") {
@@ -1632,6 +1911,8 @@ priv fn bl_lower_action(
         wire_name,
         children,
         child_reads,
+        entity_params,
+        spawns,
     }
 }
 
@@ -1677,6 +1958,8 @@ priv fn bl_lower_action_stmts(
     mut update_order: Vec<str>,
     mut body_follow: Vec<temper_ir.FollowOn>,
     mut children: Vec<temper_ir.ChildWrite>,
+    mut spawns: Vec<temper_ir.SpawnWrite>,
+    mut param_updates: BParamUpdates,
     mut callback_moves: Set<str>,
 ) fails { ParseError } {
     for stmt in stmts {
@@ -1725,6 +2008,9 @@ priv fn bl_lower_action_stmts(
                             field_updates.insert(fname.clone(), final_v)
                         }
                     },
+                    .ParamField { param, field } => {
+                        bl_assign_param_field(mut l, mut param_updates, param, field, op, value, env, pos)?
+                    },
                 }
             },
             .If { cond, then_block, else_branch, pos } => {
@@ -1745,15 +2031,19 @@ priv fn bl_lower_action_stmts(
                     let then_order: Vec<str> = []
                     let then_follow: Vec<temper_ir.FollowOn> = []
                     let then_children: Vec<temper_ir.ChildWrite> = []
-                    bl_collect_branch_assigns(mut l, then_block, env, mut then_st, mut then_fields, mut then_order, mut then_follow, mut then_children, mut callback_moves)?
+                    let then_spawns: Vec<temper_ir.SpawnWrite> = []
+                    let then_pu = BParamUpdates {}
+                    bl_collect_branch_assigns(mut l, then_block, env, mut then_st, mut then_fields, mut then_order, mut then_follow, mut then_children, mut then_spawns, mut then_pu, mut callback_moves)?
 
                     let else_st: Option<temper_ir.ExprId> = .None
                     let else_fields = Map.new<str, temper_ir.ExprId>()
                     let else_order: Vec<str> = []
                     let else_follow: Vec<temper_ir.FollowOn> = []
                     let else_children: Vec<temper_ir.ChildWrite> = []
+                    let else_spawns: Vec<temper_ir.SpawnWrite> = []
+                    let else_pu = BParamUpdates {}
                     if else_branch is .Some(eb) {
-                        bl_collect_else_assigns(mut l, eb, env, mut else_st, mut else_fields, mut else_order, mut else_follow, mut else_children, mut callback_moves)?
+                        bl_collect_else_assigns(mut l, eb, env, mut else_st, mut else_fields, mut else_order, mut else_follow, mut else_children, mut else_spawns, mut else_pu, mut callback_moves)?
                     }
 
                     if then_st.is_some() || else_st.is_some() {
@@ -1772,13 +2062,16 @@ priv fn bl_lower_action_stmts(
                         if !update_order.contains(f) { update_order.push(f.clone()) }
                         field_updates.insert(f.clone(), merged)
                     }
+                    bl_merge_param_updates(mut l, cond_id, mut param_updates, then_pu, else_pu, pos)?
                     if !then_follow.is_empty() || !else_follow.is_empty() {
                         body_follow.push(.If { cond: cond_id, then_f: then_follow, else_f: else_follow })
                     }
                     bl_push_cond_children(mut l, cond_id, then_children, mut children, pos)?
-                    if !else_children.is_empty() {
+                    bl_push_cond_spawns(mut l, cond_id, then_spawns, mut spawns, pos)?
+                    if !else_children.is_empty() || !else_spawns.is_empty() {
                         let not_c = l.push(.Unary { op: .Not, arg: cond_id }, pos)?
                         bl_push_cond_children(mut l, not_c, else_children, mut children, pos)?
+                        bl_push_cond_spawns(mut l, not_c, else_spawns, mut spawns, pos)?
                     }
                 }
             },
@@ -1803,8 +2096,10 @@ priv fn bl_lower_action_stmts(
                             let arm_order: Vec<str> = []
                             let arm_follow: Vec<temper_ir.FollowOn> = []
                             let arm_children: Vec<temper_ir.ChildWrite> = []
+                            let arm_spawns: Vec<temper_ir.SpawnWrite> = []
+                            let arm_pu = BParamUpdates {}
                             if arm.body is .Block(blk) {
-                                bl_collect_branch_assigns(mut l, blk, env, mut arm_st, mut arm_fields, mut arm_order, mut arm_follow, mut arm_children, mut callback_moves)?
+                                bl_collect_branch_assigns(mut l, blk, env, mut arm_st, mut arm_fields, mut arm_order, mut arm_follow, mut arm_children, mut arm_spawns, mut arm_pu, mut callback_moves)?
                             }
                             if arm_st is .Some(st_id) {
                                 let base_st = next_status ?? l.push(.RowStatus, pos)?
@@ -1816,10 +2111,12 @@ priv fn bl_lower_action_stmts(
                                 if !update_order.contains(f) { update_order.push(f.clone()) }
                                 field_updates.insert(f.clone(), l.push(.If { cond: cond_id, then_e: f_id, else_e: base_f }, pos)?)
                             }
+                            bl_merge_param_updates(mut l, cond_id, mut param_updates, arm_pu, BParamUpdates {}, pos)?
                             if !arm_follow.is_empty() {
                                 body_follow.push(.If { cond: cond_id, then_f: arm_follow, else_f: [] })
                             }
                             bl_push_cond_children(mut l, cond_id, arm_children, mut children, pos)?
+                            bl_push_cond_spawns(mut l, cond_id, arm_spawns, mut spawns, pos)?
                         }
                     }
                     if has_fail_default || !ok_statuses.is_empty() {
@@ -1829,8 +2126,11 @@ priv fn bl_lower_action_stmts(
                     fail wrong(pos, "unsupported `match` statement in action body (only `match self.status` is supported as a statement; use `let x = match ...` for expressions)")
                 }
             },
+            .For { binding, source, body, pos } => {
+                bl_lower_for_stmt(mut l, binding, source, body, env, pos, mut body_follow, mut callback_moves)?
+            },
             .Expr { expr, pos } => {
-                if !bl_try_lower_temper_stmt(mut l, expr, env, pos, mut body_follow, mut children, mut callback_moves)? {
+                if !bl_try_lower_temper_stmt(mut l, expr, env, pos, mut body_follow, mut children, mut spawns, mut callback_moves)? {
                     if bl_extract_cancel_timer(expr) is .Some(tname) {
                         body_follow.push(.CancelTimer { timer_name: tname })
                     }
@@ -1851,6 +2151,8 @@ priv fn bl_collect_branch_assigns(
     mut order: Vec<str>,
     mut follow: Vec<temper_ir.FollowOn>,
     mut children: Vec<temper_ir.ChildWrite>,
+    mut spawns: Vec<temper_ir.SpawnWrite>,
+    mut param_updates: BParamUpdates,
     mut callback_moves: Set<str>,
 ) fails { ParseError } {
     let local_env = env.clone()
@@ -1886,6 +2188,9 @@ priv fn bl_collect_branch_assigns(
                     fields.insert(fname.clone(), val)
                 }
             },
+            .Assign { target: .ParamField { param, field }, op, value, pos } => {
+                bl_assign_param_field(mut l, mut param_updates, param, field, op, value, local_env, pos)?
+            },
             .If { cond, then_block, else_branch, pos } => {
                 let cond_id = bl_lower_expr(mut l, cond, local_env, pos)?
                 let t_st: Option<temper_ir.ExprId> = .None
@@ -1893,14 +2198,18 @@ priv fn bl_collect_branch_assigns(
                 let t_o: Vec<str> = []
                 let t_fol: Vec<temper_ir.FollowOn> = []
                 let t_ch: Vec<temper_ir.ChildWrite> = []
-                bl_collect_branch_assigns(mut l, then_block, local_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut callback_moves)?
+                let t_sp: Vec<temper_ir.SpawnWrite> = []
+                let t_pu = BParamUpdates {}
+                bl_collect_branch_assigns(mut l, then_block, local_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut t_sp, mut t_pu, mut callback_moves)?
                 let e_st: Option<temper_ir.ExprId> = .None
                 let e_f = Map.new<str, temper_ir.ExprId>()
                 let e_o: Vec<str> = []
                 let e_fol: Vec<temper_ir.FollowOn> = []
                 let e_ch: Vec<temper_ir.ChildWrite> = []
+                let e_sp: Vec<temper_ir.SpawnWrite> = []
+                let e_pu = BParamUpdates {}
                 if else_branch is .Some(eb) {
-                    bl_collect_else_assigns(mut l, eb, local_env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut callback_moves)?
+                    bl_collect_else_assigns(mut l, eb, local_env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut e_sp, mut e_pu, mut callback_moves)?
                 }
                 if t_st.is_some() || e_st.is_some() {
                     let base_st = st ?? l.push(.RowStatus, pos)?
@@ -1913,17 +2222,23 @@ priv fn bl_collect_branch_assigns(
                     if !order.contains(f) { order.push(f.clone()) }
                     fields.insert(f.clone(), l.push(.If { cond: cond_id, then_e: t_f.get(f) ?? base_f, else_e: e_f.get(f) ?? base_f }, pos)?)
                 }
+                bl_merge_param_updates(mut l, cond_id, mut param_updates, t_pu, e_pu, pos)?
                 if !t_fol.is_empty() || !e_fol.is_empty() {
                     follow.push(.If { cond: cond_id, then_f: t_fol, else_f: e_fol })
                 }
                 bl_push_cond_children(mut l, cond_id, t_ch, mut children, pos)?
-                if !e_ch.is_empty() {
+                bl_push_cond_spawns(mut l, cond_id, t_sp, mut spawns, pos)?
+                if !e_ch.is_empty() || !e_sp.is_empty() {
                     let not_c = l.push(.Unary { op: .Not, arg: cond_id }, pos)?
                     bl_push_cond_children(mut l, not_c, e_ch, mut children, pos)?
+                    bl_push_cond_spawns(mut l, not_c, e_sp, mut spawns, pos)?
                 }
             },
+            .For { binding, source, body, pos } => {
+                bl_lower_for_stmt(mut l, binding, source, body, local_env, pos, mut follow, mut callback_moves)?
+            },
             .Expr { expr, pos } => {
-                if !bl_try_lower_temper_stmt(mut l, expr, local_env, pos, mut follow, mut children, mut callback_moves)? {
+                if !bl_try_lower_temper_stmt(mut l, expr, local_env, pos, mut follow, mut children, mut spawns, mut callback_moves)? {
                     if bl_extract_cancel_timer(expr) is .Some(tname) {
                         follow.push(.CancelTimer { timer_name: tname })
                     }
@@ -1951,10 +2266,12 @@ priv fn bl_collect_else_assigns(
     mut order: Vec<str>,
     mut follow: Vec<temper_ir.FollowOn>,
     mut children: Vec<temper_ir.ChildWrite>,
+    mut spawns: Vec<temper_ir.SpawnWrite>,
+    mut param_updates: BParamUpdates,
     mut callback_moves: Set<str>,
 ) fails { ParseError } {
     match eb {
-        .Block(blk) => bl_collect_branch_assigns(mut l, blk, env, mut st, mut fields, mut order, mut follow, mut children, mut callback_moves)?,
+        .Block(blk) => bl_collect_branch_assigns(mut l, blk, env, mut st, mut fields, mut order, mut follow, mut children, mut spawns, mut param_updates, mut callback_moves)?,
         .If { cond, then_block, else_branch } => {
             let pos = Pos { line: 1, col: 1 }
             let cond_id = bl_lower_expr(mut l, cond, env, pos)?
@@ -1963,14 +2280,18 @@ priv fn bl_collect_else_assigns(
             let t_o: Vec<str> = []
             let t_fol: Vec<temper_ir.FollowOn> = []
             let t_ch: Vec<temper_ir.ChildWrite> = []
-            bl_collect_branch_assigns(mut l, then_block, env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut callback_moves)?
+            let t_sp: Vec<temper_ir.SpawnWrite> = []
+            let t_pu = BParamUpdates {}
+            bl_collect_branch_assigns(mut l, then_block, env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut t_sp, mut t_pu, mut callback_moves)?
             let e_st: Option<temper_ir.ExprId> = .None
             let e_f = Map.new<str, temper_ir.ExprId>()
             let e_o: Vec<str> = []
             let e_fol: Vec<temper_ir.FollowOn> = []
             let e_ch: Vec<temper_ir.ChildWrite> = []
+            let e_sp: Vec<temper_ir.SpawnWrite> = []
+            let e_pu = BParamUpdates {}
             if else_branch is .Some(nested) {
-                bl_collect_else_assigns(mut l, nested, env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut callback_moves)?
+                bl_collect_else_assigns(mut l, nested, env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut e_sp, mut e_pu, mut callback_moves)?
             }
             if t_st.is_some() || e_st.is_some() {
                 let base_st = l.push(.RowStatus, pos)?
@@ -1983,13 +2304,16 @@ priv fn bl_collect_else_assigns(
                 if !order.contains(f) { order.push(f.clone()) }
                 fields.insert(f.clone(), l.push(.If { cond: cond_id, then_e: t_f.get(f) ?? base_f, else_e: e_f.get(f) ?? base_f }, pos)?)
             }
+            bl_merge_param_updates(mut l, cond_id, mut param_updates, t_pu, e_pu, pos)?
             if !t_fol.is_empty() || !e_fol.is_empty() {
                 follow.push(.If { cond: cond_id, then_f: t_fol, else_f: e_fol })
             }
             bl_push_cond_children(mut l, cond_id, t_ch, mut children, pos)?
-            if !e_ch.is_empty() {
+            bl_push_cond_spawns(mut l, cond_id, t_sp, mut spawns, pos)?
+            if !e_ch.is_empty() || !e_sp.is_empty() {
                 let not_c = l.push(.Unary { op: .Not, arg: cond_id }, pos)?
                 bl_push_cond_children(mut l, not_c, e_ch, mut children, pos)?
+                bl_push_cond_spawns(mut l, not_c, e_sp, mut spawns, pos)?
             }
         },
     }
@@ -2060,6 +2384,10 @@ priv fn bl_lower_inputs_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -
             }
             out
         },
+        .Block(blk) => {
+            if blk.stmts.is_empty() && blk.tail_expr.is_none() { [] }
+            else { fail wrong(pos, "expected record literal `{ k: v, ... }` for inputs") }
+        },
         _ => fail wrong(pos, "expected record literal `{ k: v, ... }` for inputs"),
     }
 }
@@ -2128,6 +2456,179 @@ priv fn bl_parse_grantable(l: BLower, e: BExpr, pos: Pos) -> temper_ir.Grantable
     }
 }
 
+priv fn bl_wrap_as_id(mut l: BLower, target_rec: str, raw: temper_ir.ExprId, pos: Pos) -> temper_ir.ExprId fails { ParseError } {
+    if l.pool.node(raw) is .CtxOwnId | .CtxMintedId | .AsId { .. } { return raw }
+    l.push(.AsId { record: target_rec.clone(), expr: raw }, pos)?
+}
+
+priv fn bl_lower_spawn_row(
+    mut l: BLower,
+    target_rec: str,
+    meta: BEntityMeta,
+    row_ty: temper_ir.FieldType,
+    init_fields: Vec<BFieldInit>,
+    spread: Option<BExpr>,
+    env: BExprEnv,
+    pos: Pos,
+) -> (temper_ir.ExprId, Option<BExpr>) fails { ParseError } {
+    let expected = Map.new<str, temper_ir.FieldType>()
+    let expected_order: Vec<str> = []
+    if row_ty is .TRecord(flds) {
+        for fd in flds {
+            expected.insert(fd.name.clone(), fd.ty.clone())
+            expected_order.push(fd.name.clone())
+        }
+    }
+    let has_user_id = meta.fields.any({ fd => fd.name == "id" })
+    let key_expr: Option<BExpr> = .None
+    let seen = Set.new<str>()
+    let parts: Vec<temper_ir.FieldAssign> = []
+    for f in init_fields {
+        if f.name == "id" && !has_user_id {
+            if key_expr.is_some() { fail wrong(pos, "duplicate `id` in `temper.spawn($target_rec { ... })`") }
+            key_expr = .Some(f.value.clone())
+            continue
+        }
+        let .Ok(fty) = (try expected.get(f.name)) else {
+            fail wrong(pos, "unknown field `${f.name}` in `temper.spawn($target_rec { ... })`")
+        }
+        if !seen.insert(f.name.clone()) {
+            fail wrong(pos, "field `${f.name}` initialized twice in `temper.spawn($target_rec { ... })`")
+        }
+        if f.name == "id" && has_user_id {
+            key_expr = .Some(f.value.clone())
+        }
+        let fid = bl_lower_struct_field_val(mut l, f.value, .Some(fty), env, pos)?
+        parts.push(temper_ir.FieldAssign { field: f.name.clone(), expr: fid })
+    }
+    if spread.is_none() {
+        if meta.status_enum.is_none() && !seen.contains(meta.status_field) {
+            if (try expected.get(meta.status_field)) is .Ok(sty) {
+                let st_id = l.push(.MakeSum { ty: sty, tag: meta.statuses[0].clone(), payload: .None }, pos)?
+                parts.push(temper_ir.FieldAssign { field: meta.status_field.clone(), expr: st_id })
+                seen.insert(meta.status_field.clone())
+            }
+        }
+        for ename in expected_order {
+            if !seen.contains(ename) {
+                fail wrong(pos, "`temper.spawn($target_rec { ... })` does not initialize field `$ename`")
+            }
+        }
+    }
+    let row_id = match spread {
+        .Some(base_e) => {
+            let base_id = bl_lower_expr(mut l, base_e, env, pos)?
+            l.push(.RecordWith { base: base_id, parts }, pos)?
+        },
+        .None => l.push(.MakeRecord(parts), pos)?,
+    }
+    (row_id, key_expr)
+}
+
+priv fn bl_lower_for_body(
+    mut l: BLower,
+    stmts: Vec<BStmt>,
+    env: BExprEnv,
+    mut follow: Vec<temper_ir.FollowOn>,
+    mut spawns: Vec<temper_ir.SpawnWrite>,
+    mut callback_moves: Set<str>,
+) fails { ParseError } {
+    let local_env = env.clone()
+    let dummy_children: Vec<temper_ir.ChildWrite> = []
+    for stmt in stmts {
+        match stmt {
+            .Let { name, value, pos, .. } => {
+                let raw = bl_lower_expr(mut l, value, local_env, pos)?
+                local_env.locals.insert(name.clone(), l.push(.Once { expr: raw, depth: local_env.lambda_depth }, pos)?)
+            },
+            .If { cond, then_block, else_branch, pos } => {
+                let cond_id = bl_lower_expr(mut l, cond, local_env, pos)?
+                let t_fol: Vec<temper_ir.FollowOn> = []
+                let t_sp: Vec<temper_ir.SpawnWrite> = []
+                let t_stmts = then_block.stmts.clone()
+                if then_block.tail_expr is .Some(te) { t_stmts.push(bl_tail_expr_to_stmt(te, pos)) }
+                bl_lower_for_body(mut l, t_stmts, local_env, mut t_fol, mut t_sp, mut callback_moves)?
+                let e_fol: Vec<temper_ir.FollowOn> = []
+                let e_sp: Vec<temper_ir.SpawnWrite> = []
+                if else_branch is .Some(eb) {
+                    match eb {
+                        .Block(eblk) => {
+                            let e_stmts = eblk.stmts.clone()
+                            if eblk.tail_expr is .Some(te) { e_stmts.push(bl_tail_expr_to_stmt(te, pos)) }
+                            bl_lower_for_body(mut l, e_stmts, local_env, mut e_fol, mut e_sp, mut callback_moves)?
+                        },
+                        .If { cond: c2, then_block: tb2, else_branch: eb2 } => {
+                            bl_lower_for_body(mut l, [.If { cond: c2.clone(), then_block: tb2.clone(), else_branch: eb2.clone(), pos }], local_env, mut e_fol, mut e_sp, mut callback_moves)?
+                        },
+                    }
+                }
+                if !t_fol.is_empty() || !e_fol.is_empty() {
+                    follow.push(.If { cond: cond_id, then_f: t_fol, else_f: e_fol })
+                }
+                bl_push_cond_spawns(mut l, cond_id, t_sp, mut spawns, pos)?
+                if !e_sp.is_empty() {
+                    let not_c = l.push(.Unary { op: .Not, arg: cond_id }, pos)?
+                    bl_push_cond_spawns(mut l, not_c, e_sp, mut spawns, pos)?
+                }
+            },
+            .For { binding, source, body, pos } => {
+                bl_lower_for_stmt(mut l, binding, source, body, local_env, pos, mut follow, mut callback_moves)?
+            },
+            .Expr { expr, pos } => {
+                let prev_ch = dummy_children.len()
+                if !bl_try_lower_temper_stmt(mut l, expr, local_env, pos, mut follow, mut dummy_children, mut spawns, mut callback_moves)? {
+                    fail wrong(pos, "unsupported statement inside `for` fan-out (expected `temper.send`, `temper.spawn`, or `let`/`if`)")
+                }
+                if dummy_children.len() > prev_ch {
+                    fail wrong(pos, "`temper.create_child`/`temper.put_child` is not supported inside `for` (use `temper.spawn`)")
+                }
+            },
+            .Assign { pos, .. } => fail wrong(pos, "cannot assign to fields inside a `for` fan-out loop"),
+            .Fail { pos, .. } => fail wrong(pos, "cannot `fail` inside a `for` fan-out loop"),
+            .Return { .. } => {},
+            .Match { pos, .. } => fail wrong(pos, "unsupported `match` inside a `for` fan-out loop"),
+        }
+    }
+}
+
+priv fn bl_lower_for_stmt(
+    mut l: BLower,
+    binding: str,
+    source: BForSource,
+    body: BBlock,
+    env: BExprEnv,
+    pos: Pos,
+    mut follow: Vec<temper_ir.FollowOn>,
+    mut callback_moves: Set<str>,
+) fails { ParseError } {
+    let coll = match source {
+        .Iter(e) => bl_lower_expr(mut l, e, env, pos)?,
+        .Range { start, end, inclusive } => {
+            let s_id = bl_lower_expr(mut l, start, env, pos)?
+            let e_id = bl_lower_expr(mut l, end, env, pos)?
+            l.push(.IntRange { start: s_id, end: e_id, inclusive }, pos)?
+        },
+    }
+    let slot = env.lambda_depth
+    let item_id = l.push(.Local { slot, of: .Item(coll) }, pos)?
+    let loop_env = env.clone()
+    loop_env.locals.insert(binding.clone(), item_id)
+    loop_env.lambda_depth += 1
+    loop_env.in_foreach = true
+    let loop_stmts = body.stmts.clone()
+    if body.tail_expr is .Some(te) { loop_stmts.push(bl_tail_expr_to_stmt(te, pos)) }
+    let loop_follow: Vec<temper_ir.FollowOn> = []
+    let loop_spawns: Vec<temper_ir.SpawnWrite> = []
+    bl_lower_for_body(mut l, loop_stmts, loop_env, mut loop_follow, mut loop_spawns, mut callback_moves)?
+    follow.push(.ForEach {
+        coll,
+        slot,
+        limit: temper_ir.MAX_FANOUT,
+        body: loop_follow,
+        spawns: loop_spawns,
+    })
+}
+
 priv fn bl_try_lower_temper_stmt(
     mut l: BLower,
     expr: BExpr,
@@ -2135,6 +2636,7 @@ priv fn bl_try_lower_temper_stmt(
     pos: Pos,
     mut follow: Vec<temper_ir.FollowOn>,
     mut children: Vec<temper_ir.ChildWrite>,
+    mut spawns: Vec<temper_ir.SpawnWrite>,
     mut callback_moves: Set<str>,
 ) -> bool fails { ParseError } {
     let inner = match expr { .Try(x) => x, _ => expr }
@@ -2191,6 +2693,9 @@ priv fn bl_try_lower_temper_stmt(
             if pos_args.len() < 3 { fail wrong(pos, "`temper.$mname` requires `(Record, id, move_name, [inputs], [paths...])`") }
             let .Some(target_record) = bl_expr_as_name(pos_args[0]) else { fail wrong(pos, "`temper.$mname` expects a target record name") }
             let raw_id = bl_lower_expr(mut l, pos_args[1], env, pos)?
+            if env.in_foreach && mname != "send_if_some" {
+                raw_id = bl_wrap_as_id(mut l, target_record, raw_id, pos)?
+            }
             let .Some(move_name) = bl_expr_as_name(pos_args[2]) else { fail wrong(pos, "`temper.$mname` expects a move name") }
             let inputs = if pos_args.len() >= 4 { bl_lower_inputs_expr(mut l, pos_args[3], env, pos)? }
                 else if (try named.get("inputs")) is .Ok(ie) { bl_lower_inputs_expr(mut l, ie, env, pos)? }
@@ -2313,6 +2818,65 @@ priv fn bl_try_lower_temper_stmt(
                 cond: .None,
             })
             true
+        },
+        "spawn" => {
+            if pos_args.len() == 1 && pos_args[0] is .StructLit { name: target_rec, fields: init_fields, base: spread } {
+                let .Ok(meta) = (try l.entity_meta.get(target_rec)) else {
+                    fail wrong(pos, "unknown entity `$target_rec` in `temper.spawn`")
+                }
+                let .Ok(row_ty) = (try l.entity_row_types.get(target_rec)) else {
+                    fail wrong(pos, "unknown entity `$target_rec` in `temper.spawn`")
+                }
+                let (row, key_opt) = bl_lower_spawn_row(mut l, target_rec, meta, row_ty.clone(), init_fields, spread, env, pos)?
+                let key = match key_opt {
+                    .Some(ke) => bl_wrap_as_id(mut l, target_rec, bl_lower_expr(mut l, ke, env, pos)?, pos)?,
+                    .None => l.push(.CtxMintedId, pos)?,
+                }
+                spawns.push(temper_ir.SpawnWrite {
+                    record: target_rec.clone(),
+                    key,
+                    row,
+                    row_ty,
+                    cond: .None,
+                })
+                return true
+            }
+            if pos_args.len() == 3 {
+                let .Some(target_rec) = bl_expr_as_name(pos_args[0]) else {
+                    fail wrong(pos, "`temper.spawn` expects a target entity name")
+                }
+                let .Ok(meta) = (try l.entity_meta.get(target_rec)) else {
+                    fail wrong(pos, "unknown entity `$target_rec` in `temper.spawn`")
+                }
+                let .Ok(row_ty) = (try l.entity_row_types.get(target_rec)) else {
+                    fail wrong(pos, "unknown entity `$target_rec` in `temper.spawn`")
+                }
+                let raw_key = bl_lower_expr(mut l, pos_args[1], env, pos)?
+                let key = bl_wrap_as_id(mut l, target_rec, raw_key, pos)?
+                let row = match pos_args[2] {
+                    .StructLit { name: sname, fields: init_fields, base: spread } => {
+                        if sname != target_rec {
+                            fail wrong(pos, "`temper.spawn($target_rec, ...)` given `$sname` literal")
+                        }
+                        let (rid, _) = bl_lower_spawn_row(mut l, target_rec, meta, row_ty.clone(), init_fields, spread, env, pos)?
+                        rid
+                    },
+                    .RecordLit(init_fields) => {
+                        let (rid, _) = bl_lower_spawn_row(mut l, target_rec, meta, row_ty.clone(), init_fields, .None, env, pos)?
+                        rid
+                    },
+                    other => bl_lower_expr(mut l, other, env, pos)?,
+                }
+                spawns.push(temper_ir.SpawnWrite {
+                    record: target_rec,
+                    key,
+                    row,
+                    row_ty,
+                    cond: .None,
+                })
+                return true
+            }
+            fail wrong(pos, "`temper.spawn` takes `(Entity { ... })` or `(Entity, id, Entity { ... })`")
         },
         _ => fail wrong(pos, "unknown `temper.$mname` statement"),
     }
@@ -3006,6 +3570,12 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
             if parts.len() == 2 && env.status_enum == .Some(parts[0].clone()) && env.statuses.contains(parts[1]) {
                 return l.push(.Lit(.VStatus(parts[1].clone())), pos)?
             }
+            if parts.len() == 2 && (try l.status_enum_owner.get(parts[0])) is .Ok((rec_name, sts)) {
+                if sts.contains(parts[1]) {
+                    return l.push(.RecordStatusLit { record: rec_name, status: parts[1].clone() }, pos)?
+                }
+                fail wrong(pos, "unknown status `${parts[1]}` on enum `${parts[0]}`")
+            }
             if parts.len() == 2 && (try l.sum_types.get(parts[0])) is .Ok(sum_ty) {
                 return l.push(.MakeSum { ty: sum_ty, tag: parts[1].clone(), payload: .None }, pos)?
             }
@@ -3025,6 +3595,12 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
                     }
                     fail wrong(pos, "unknown status `$field` on enum `$bname`")
                 }
+                if (try l.status_enum_owner.get(bname)) is .Ok((rec_name, sts)) {
+                    if sts.contains(field) {
+                        return l.push(.RecordStatusLit { record: rec_name, status: field.clone() }, pos)?
+                    }
+                    fail wrong(pos, "unknown status `$field` on enum `$bname`")
+                }
                 if (try l.sum_types.get(bname)) is .Ok(sum_ty) {
                     if sum_ty is .TSum { cases, .. } {
                         let found_case = false
@@ -3041,6 +3617,9 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
                     return l.push(.MakeSum { ty: sum_ty, tag: field.clone(), payload: .None }, pos)?
                 }
                 if bname == "self" || (bname == "resource" && env.scope is .Predicate) {
+                    if field == "id" && !env.has_field("id") {
+                        return l.push(.CtxOwnId, pos)?
+                    }
                     if env.scope is .FirstMove {
                         if (try env.field_subst.get(field)) is .Ok(sid) { return sid }
                         fail wrong(pos, "cannot read `self.$field` in a first move")
@@ -3048,6 +3627,21 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
                     if field == env.status_field { return l.push(.RowStatus, pos)? }
                     if !env.has_field(field) { fail wrong(pos, "unknown field `$field`") }
                     return l.push(.RowField(field.clone()), pos)?
+                }
+                if (try env.entity_params.get(bname)) is .Ok((rec_name, _)) {
+                    let .Ok(meta) = (try l.entity_meta.get(rec_name)) else {
+                        fail wrong(pos, "unknown entity `$rec_name`")
+                    }
+                    if field == "id" && !meta.fields.any({ fd => fd.name == "id" }) {
+                        return l.push(.InputField(bname.clone()), pos)?
+                    }
+                    if field == meta.status_field {
+                        return l.push(.ParamStatus(bname.clone()), pos)?
+                    }
+                    if !meta.fields.any({ fd => fd.name == field }) {
+                        fail wrong(pos, "entity `$rec_name` has no field `$field`")
+                    }
+                    return l.push(.ParamField { param: bname.clone(), field: field.clone() }, pos)?
                 }
                 if env.entity_param == .Some(bname.clone()) {
                     if env.scope is .FirstMove {
@@ -3307,6 +3901,12 @@ priv fn bl_lower_call(
                 let part = bl_lower_expr(mut l, args[1], env, pos)?
                 return l.push(.ChildId { parent, part }, pos)?
             },
+            "id_of" => {
+                if args.len() != 2 { fail wrong(pos, "`id_of` takes `(Record, expr)`") }
+                let .Some(rec) = bl_expr_as_name(args[0]) else { fail wrong(pos, "`id_of` expects a record name") }
+                let inner = bl_lower_expr(mut l, args[1], env, pos)?
+                return l.push(.AsId { record: rec, expr: inner }, pos)?
+            },
             "nth" => {
                 if args.len() != 2 { fail wrong(pos, "`nth` takes `(list, index)`") }
                 let list = bl_lower_expr(mut l, args[0], env, pos)?
@@ -3357,6 +3957,12 @@ priv fn bl_lower_call(
             if args.len() != 1 { fail wrong(pos, "variant `$bname.$field` expects 1 payload argument") }
             let payload = bl_lower_expr(mut l, args[0], env, pos)?
             return l.push(.MakeSum { ty: sum_ty, tag: field.clone(), payload: .Some(payload) }, pos)?
+        }
+        if bname == "temper" && field == "id" {
+            if args.len() != 2 { fail wrong(pos, "`temper.id` takes `(Record, expr)`") }
+            let .Some(rec) = bl_expr_as_name(args[0]) else { fail wrong(pos, "`temper.id` expects a record name") }
+            let inner = bl_lower_expr(mut l, args[1], env, pos)?
+            return l.push(.AsId { record: rec, expr: inner }, pos)?
         }
         if bname == "self" {
             if field == "children" {
@@ -4084,6 +4690,9 @@ priv fn bl_check_follow_moves(l: BLower, follows: Vec<temper_ir.FollowOn>, move_
             .If { then_f, else_f, .. } => {
                 bl_check_follow_moves(l, then_f, move_names, timer_names, entity_name, pos)?
                 bl_check_follow_moves(l, else_f, move_names, timer_names, entity_name, pos)?
+            },
+            .ForEach { body, .. } => {
+                bl_check_follow_moves(l, body, move_names, timer_names, entity_name, pos)?
             },
         }
     }

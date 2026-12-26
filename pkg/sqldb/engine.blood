@@ -23,6 +23,8 @@ pub enum RefusalCode {
     PolicyDenied,
     /// The idempotency key was used for another request.
     Conflict,
+    /// A `@temper.unique` key already exists on another record of the same type.
+    UniqueConflict,
 }
 
 /// Why a request is not done. `names` is the move, field or rule it is about, and `would_pass` the
@@ -169,6 +171,7 @@ priv struct Made { priv move_name: str, priv outcome: temper_step.StepOutcome, p
 priv fn make(
     app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, rec: temper_ir.RecordIr, id: str, stored: Option<Stored>, called: str, inputs: Vec<temper_ir.FieldVal>, ctx: temper_ir.Ctx,
     children: Vec<temper_step.ChildTable>,
+    entity_params: Vec<temper_step.ParamRow> = [],
 ) -> Made fails { Refusal } {
     let .Some(mv) = rec.find_wire_move(called) else { fail refusal(.NoSuchMove, "${rec.name} has no move `$called`", called) }
     let row: Option<temper_ir.Row> = if stored is .Some(s) { .Some(s.row.clone()) } else { .None }
@@ -177,7 +180,7 @@ priv fn make(
     allow(app, live, past, rec.name, mv.name, before, ctx)?
     let seq: u64 = if stored is .Some(s) { s.seq + 1 } else { 1 }
     let minting = temper_ir.Ctx { mint: "${rec.name}/$id/$seq", ..ctx.clone() }
-    let outcome = match move temper_step.step_move(app, rec.name, row, mv.name, inputs, minting, children) {
+    let outcome = match move temper_step.step_move(app, rec.name, row, mv.name, inputs, minting, children, entity_params) {
         .Ok(made) => made,
         .Err(why) => fail step_refusal(rec, mv.name, why),
     }
@@ -237,6 +240,12 @@ priv fn step_refusal(rec: temper_ir.RecordIr, move_name: str, why: temper_step.S
         .ChildExists { record, id } => refusal(.PlaceRefused, "there is a $record `$id` already, and `$move_name` makes a new one", move_name),
         .NoSuchChild { record, id } => refusal(.GuardRefused, "`$move_name` changes the $record `$id`, which isn't there", move_name),
         .NotItsChild { record, id } => refusal(.GuardRefused, "`$move_name` writes the $record `$id`, which is not under this ${rec.name}", move_name),
+        .MissingEntityParam { param, record } => refusal(.NotFound, "there is no $record for parameter `$param`", param),
+        .AliasedMutableParam { record, id } => refusal(.InputRefused, "cannot pass $record `$id` as two mutable targets in `$move_name`", id),
+        .SpawnExists { record, id } => refusal(.PlaceRefused, "there is a $record `$id` already, and `$move_name` spawns a new one", id),
+        .FanoutExceeded { count, limit } => refusal(.GuardRefused, "`$move_name` fan-out of $count exceeds maximum $limit", move_name),
+        .Eval(.BadId(why)) => refusal(.InputRefused, why, move_name),
+        .Eval(.MissingParam(param)) => refusal(.NotFound, "missing entity parameter `$param`", param),
         other => refusal(.GuardRefused, "`$move_name` can't be made: ${std.text.show(other)}", move_name),
     }
 }
@@ -263,13 +272,26 @@ fn Here.check_version(here: Here, rows: Vec<Vec<SqlParam>>) fails { StoreError }
 
 fn Here.table(here: Here, name: str) -> str { table_name(here.app.name, name, here.dialect) }
 
-/// `lock` keeps the row from any other transaction until this one ends. SQLite has one writer anyway.
-fn Here.load(here: Here, rec: temper_ir.RecordIr, id: str, lock: bool) -> SqlQuery {
+@derive(Copy, Eq)
+priv enum LockMode { None, Share, Update }
+
+fn Here.load_mode(here: Here, rec: temper_ir.RecordIr, id: str, mode: LockMode) -> SqlQuery {
     let w = Writer { dialect: here.dialect }
     w.push("SELECT ${column_list(stored_columns(rec), here.dialect)} FROM ${here.table(rec.name)} WHERE \"id\" = ")
     w.bind(.Text(id.clone()))
-    if lock && here.dialect is .Postgres { w.push(" FOR UPDATE") }
+    if here.dialect is .Postgres {
+        match mode {
+            .Update => w.push(" FOR UPDATE"),
+            .Share => w.push(" FOR SHARE"),
+            .None => {},
+        }
+    }
     w.done()
+}
+
+/// `lock` keeps the row from any other transaction until this one ends. SQLite has one writer anyway.
+fn Here.load(here: Here, rec: temper_ir.RecordIr, id: str, lock: bool) -> SqlQuery {
+    here.load_mode(rec, id, if lock { .Update } else { .None })
 }
 
 /// The record in a row of `stored_columns`.
@@ -560,12 +582,14 @@ priv fn run_move<E>(here: Here, call: Call, ask: |SqlQuery| -> Vec<Vec<SqlParam>
     let may_grant = if rec.find_wire_move(call.move_name) is .Some(mv) { changes_grants(mv.follow) } else { false }
     let in_turn = here.dialect is .Postgres && (may_grant || !here.move_needs([], rec, call.move_name, ctx).is_empty())
     if in_turn { let _ = ask(here.turn())? }
-    let stored = read_first(rec, ask(here.load(rec, call.id, true))?)?
+    let locked = lock_for_move<E>(here, rec, call.id, call.move_name, call.inputs, true, { q => ask(q)? })?
     let standing = ask(here.standing(call))?
     if here.check_standing(call, standing)? is .Some(before) { return before }
+    if locked.refused is .Some(why) { fail StoreError.Refused(why.clone()) }
+    let stored = locked.self_stored.clone()
     if check_call(rec, call, stored.is_none()) is .Some(why) { fail StoreError.Refused(why.clone()) }
     let work = Work { record: call.record.clone(), id: call.id.clone(), moves: [(call.move_name.clone(), call.inputs.clone())], ctx }
-    let ran = run_all<E>(here, live_statements(standing)?, in_turn, work, move stored, { q => ask(q)? })?
+    let ran = run_all<E>(here, live_statements(standing)?, in_turn, work, move stored, { q => ask(q)? }, move locked.params)?
     if ran.refused is .Some(why) { fail StoreError.Refused(why.clone()) }
     let .Some(made) = ran.made else { fail StoreError.Corrupt { what: "a move that left nothing" } }
     let done = receipt_of(here.app, rec, call, made)
@@ -622,7 +646,11 @@ priv fn check_call(rec: temper_ir.RecordIr, call: Call, is_new: bool) -> Option<
 /// nothing, nothing moves.
 ///
 /// Each move is decided by what was done up to then, the moves before it in this transaction included.
-priv fn run_all<E>(here: Here, live: Vec<temper_ir.PolicyStmt>, had_turn: bool, first: Work, move held: Option<Stored>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Ran fails { StoreError, E } {
+priv fn run_all<E>(
+    here: Here, live: Vec<temper_ir.PolicyStmt>, had_turn: bool, first: Work, move held: Option<Stored>,
+    ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E,
+    move first_params: Vec<LockedParam> = [],
+) -> Ran fails { StoreError, E } {
     let queue: Vec<Work> = [first.clone()]
     let ran = Ran {}
     let hooks: Option<Vec<(str, Vec<str>)>> = .None
@@ -633,15 +661,39 @@ priv fn run_all<E>(here: Here, live: Vec<temper_ir.PolicyStmt>, had_turn: bool, 
         let work = queue[at].clone()
         at += 1
         let rec = here.record(work.record)?
-        let stored = if at == 1 { held.take() } else { read_first(rec, ask(here.load(rec, work.id, true))?)? }
+        let has_prelocked = at == 1 && (!first_params.is_empty() || work.moves.len() == 1)
+        let pre_stored: Option<Stored> = if at == 1 { held.take() } else { .None }
+        let pre_params = if at == 1 { first_params.clone() } else { [] }
+        let stored: Option<Stored> = pre_stored.clone()
         let made: Option<Made> = .None
         let children: Vec<Child> = []
         let refused: Option<Refusal> = .None
-        let is_there = work.letter is .Some(l) && l.if_missing && stored.is_some()
-        for (name, inputs) in work.moves {
-            if is_there { break }
+        let is_there = false
+        if !has_prelocked && work.moves.len() != 1 {
+            stored = read_first(rec, ask(here.load(rec, work.id, true))?)?
+        }
+        for i in 0..work.moves.len() {
+            let (name, inputs) = work.moves[i].clone()
+            let cur_stored = stored.clone()
+            let cur_params: Vec<LockedParam> = []
+            if has_prelocked && i == 0 {
+                cur_params = pre_params.clone()
+            } else {
+                let locked = lock_for_move<E>(here, rec, work.id, name, inputs, true, { q => ask(q)? })?
+                cur_stored = locked.self_stored.clone()
+                stored = cur_stored.clone()
+                if locked.refused is .Some(why) {
+                    refused = .Some(why)
+                    continue
+                }
+                cur_params = locked.params
+            }
+            if work.letter is .Some(l) && l.if_missing && cur_stored.is_some() {
+                is_there = true
+                break
+            }
             let past = look_back<E>(here, here.move_needs(live, rec, name, work.ctx), mut in_turn, { q => ask(q)? })?
-            match move (attempt<E>(here, live, past, rec, work.id, stored, name, inputs, work.ctx, true, { q => ask(q)? })?) {
+            match move (attempt<E>(here, live, past, rec, work.id, cur_stored, name, inputs, work.ctx, true, { q => ask(q)? }, cur_params)?) {
                 .Ok(m) => { let (one, under) = move m; made = .Some(one); children = under; break },
                 .Err(why) => { refused = .Some(why) },
             }

@@ -179,6 +179,7 @@ priv fn refusal_of(r: temper_sqldb.Refusal) -> Refusal {
         .InputRefused => (400, "bad_input"),
         .PolicyDenied => (403, "not_allowed"),
         .Conflict => (409, "key_conflict"),
+        .UniqueConflict => (409, "unique_conflict"),
     }
     out.status = status
     out.code = code

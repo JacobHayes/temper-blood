@@ -68,6 +68,10 @@ priv fn column(field: str, dialect: Dialect) -> str { quoted(column_name(field),
 /// `<Record>.<field>` has a dot, so it is never a table's name, and never two fields' either.
 priv fn index_name(record: str, field: str) -> str { "$record.${column_name(field)}" }
 
+priv fn unique_index_name(record: str, cols: Vec<str>) -> str {
+    "$record.unique.${std.text.join([column_name(c) for c in cols], ".")}"
+}
+
 /// Refuse an automaton with a name that isn't an identifier, or with two that a database takes for one.
 priv fn check_app(app: temper_ir.AppIr, dialect: Dialect) fails { SchemaError } {
     if !is_plain(app.name) { fail .BadName { name: app.name.clone(), why: "an automaton's name should be letters, digits and _" } }
@@ -86,6 +90,14 @@ priv fn check_app(app: temper_ir.AppIr, dialect: Dialect) fails { SchemaError } 
         }
         for name in indexed(r) {
             if name != r.status_field && r.find_field(name).is_none() { fail .BadName { name: name.clone(), why: "${r.name} has no such field to index" } }
+        }
+        for cols in r.unique_keys {
+            if cols.is_empty() { fail .BadName { name: r.name.clone(), why: "${r.name} has an empty unique key" } }
+            for name in cols {
+                if name != r.status_field && r.find_field(name).is_none() {
+                    fail .BadName { name: name.clone(), why: "${r.name} has no such field for a unique key" }
+                }
+            }
         }
     }
 }
@@ -182,9 +194,20 @@ priv fn create_index(app: temper_ir.AppIr, r: temper_ir.RecordIr, field: str, di
     "CREATE INDEX IF NOT EXISTS ${quoted(index_name(r.name, field), dialect)} ON ${table_name(app.name, r.name, dialect)}$how (${column(field, dialect)})"
 }
 
+priv fn create_unique_index(app: temper_ir.AppIr, r: temper_ir.RecordIr, cols: Vec<str>, dialect: Dialect) -> str {
+    let col_list = std.text.join([column(c, dialect) for c in cols], ", ")
+    "CREATE UNIQUE INDEX IF NOT EXISTS ${quoted(unique_index_name(r.name, cols), dialect)} ON ${table_name(app.name, r.name, dialect)} ($col_list)"
+}
+
+priv fn drop_unique_index(app_name: str, record: str, cols: Vec<str>, dialect: Dialect) -> str {
+    let name = quoted(unique_index_name(record, cols), dialect)
+    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(app_name)}.$name" } else { name }}"
+}
+
 priv fn create_record(app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
     let made: Vec<str> = [create_table(app, r, dialect)]
     for field in indexed(r) { made.push(create_index(app, r, field, dialect)) }
+    for cols in r.unique_keys { made.push(create_unique_index(app, r, cols, dialect)) }
     made.push("CREATE INDEX IF NOT EXISTS ${quoted("${r.name}.updated.id", dialect)} ON ${table_name(app.name, r.name, dialect)} (\"updated\", \"id\")")
     made
 }
@@ -327,6 +350,17 @@ priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper
     for field in indexed(now) {
         let kept = had.contains(field) && (was.find_field(field).is_some() || field == was.status_field && field == now.status_field)
         if !kept { made.push(create_index(app, now, field, dialect)) }
+    }
+    for cols in was.unique_keys {
+        let dropped_col = cols.any({ c => c != now.status_field && now.find_field(c).is_none() })
+        if dropped_col || !now.unique_keys.contains(cols) {
+            made.push(drop_unique_index(app.name, was.name, cols, dialect))
+        }
+    }
+    for cols in now.unique_keys {
+        if !was.unique_keys.contains(cols) {
+            made.push(create_unique_index(app, now, cols, dialect))
+        }
     }
     made
 }

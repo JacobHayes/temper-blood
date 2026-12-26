@@ -8,13 +8,17 @@ priv fn shape_json(app: temper_ir.AppIr) -> str {
 }
 
 priv fn record_shape(r: temper_ir.RecordIr) -> str {
-    object([
+    let entries: Vec<(str, str)> = [
         ("name", std.json.encode(r.name)),
         ("status_field", std.json.encode(r.status_field)),
         ("statuses", std.json.encode(r.statuses)),
         ("fields", array([array([std.json.encode(f.name), type_json(f.ty)]) for f in r.fields])),
         ("indexed", std.json.encode(indexed(r))),
-    ])
+    ]
+    if !r.unique_keys.is_empty() {
+        entries.push(("unique_keys", array([std.json.encode(cols) for cols in r.unique_keys])))
+    }
+    object(entries)
 }
 
 /// An automaton with those parts and nothing else, or nothing if `text` isn't one `shape_json` wrote.
@@ -26,6 +30,13 @@ priv fn shape_app(name: str, text: str) -> Option<temper_ir.AppIr> {
     let each = records.elems()
     while each.next(records) is .Some(n) {
         let fields = fields_of(n.get("fields")?)?
+        let unique_keys: Vec<Vec<str>> = []
+        if n.get("unique_keys") is .Some(uk_node) {
+            let uk_elems = uk_node.elems()
+            while uk_elems.next(uk_node) is .Some(un) {
+                unique_keys.push(texts_of(un)?)
+            }
+        }
         app.records.push(temper_ir.RecordIr {
             module_name: "",
             name: n.get("name")?.as_str()?,
@@ -39,6 +50,7 @@ priv fn shape_app(name: str, text: str) -> Option<temper_ir.AppIr> {
             marks: [temper_ir.MarkIr.Indexed(field.clone()) for field in texts_of(n.get("indexed")?)?],
             timers: [],
             status_timers: [],
+            unique_keys,
         })
     }
     .Some(app)

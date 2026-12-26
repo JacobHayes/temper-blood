@@ -30,6 +30,10 @@ pub enum EvalError {
     /// A predicate or a rule was asked for on a record type the automaton doesn't have.
     UnknownRecord(str),
     UnknownPredicate(str),
+    /// A locked entity parameter row was read, and none was provided.
+    MissingParam(str),
+    /// An empty or invalid record id was passed to `AsId`.
+    BadId(str),
 }
 
 /// The records of one type that are kept under the record a move is on, as they were before it.
@@ -56,6 +60,10 @@ pub fn is_child_id(parent: str, id: str) -> bool {
     id.len() > parent.len() + 1 && id.starts_with("$parent.") && !id[parent.len() + 1..].contains(".")
 }
 
+/// A locked entity parameter's row as it was before the move.
+@derive(Eq, Hash, Show)
+pub struct ParamRow { pub param: str, pub record: str, pub id: str, pub row: temper_ir.Row }
+
 /// What an expression may read. It borrows all of it, so an env costs nothing to make. A guard has
 /// no `row` on a record's first move, and only a step rule has `old_row` and `new_row`.
 pub struct EvalEnv {
@@ -66,6 +74,8 @@ pub struct EvalEnv {
     pub ctx: Option<view temper_ir.Ctx> = .None,
     /// A table for each type of child that a move reads.
     pub children: Option<view Vec<ChildTable>> = .None,
+    /// Locked entity parameter rows before the move, keyed by parameter name.
+    pub entity_params: Option<view Vec<ParamRow>> = .None,
 }
 
 /// The value of expression `id`. It never traps: what has no value is an `EvalError`.
@@ -125,6 +135,10 @@ priv fn Memo.bind(mut m: Memo, slot: u32, move value: temper_ir.Value) -> temper
     m.locals[at] = value
     m.passing.retain { p => p.depth <= slot }
     was
+}
+
+priv fn bind_local(mut m: Memo, slot: u32, move value: temper_ir.Value) -> temper_ir.Value {
+    m.bind(slot, value)
 }
 
 /// A lambda being worked out for each of `items`. `was_item` and `was_total` are what its slots
@@ -412,6 +426,15 @@ priv fn read(n: temper_ir.ExprNode, env: EvalEnv) -> temper_ir.Value fails { Eva
             let .Some(at) = tables.find_index({ t => t.record == record }) else { fail .MissingRow }
             tables[at].rows.clone()
         },
+        .ParamField { param, field } => {
+            let pr = param_row_of(env, param)?
+            field_of(pr.row, field)?
+        },
+        .ParamStatus(param) => {
+            let pr = param_row_of(env, param)?
+            .VStatus(pr.row.status.clone())
+        },
+        .RecordStatusLit { status, .. } => .VStatus(status.clone()),
         // `[]`, `Set()` and `Map()` have no operands either.
         other => collection(other, [])?,
     }
@@ -516,6 +539,27 @@ priv fn collection(n: temper_ir.ExprNode, move parts: Vec<temper_ir.Value>) -> t
             let part = text_of(parts[1])?
             if part.is_empty() || part.contains(".") { fail .BadChildName(part) }
             .VId(child_id(parent, part))
+        },
+        .AsId { .. } => match parts[0] {
+            .VId(s) | .VStr(s) => {
+                if s.is_empty() { fail .BadId("") }
+                .VId(s.clone())
+            },
+            other => fail mismatch("id or str", other),
+        },
+        .IntRange { inclusive, .. } => {
+            let lo = int_of(parts[0])?
+            let hi = int_of(parts[1])?
+            let out: Vec<temper_ir.Value> = []
+            let cur = lo
+            loop {
+                if inclusive { if cur > hi { break } } else { if cur >= hi { break } }
+                if out.len() >= 4096 { fail .TooMuchWork }
+                out.push(.VInt(cur))
+                if cur == std.i64.MAX { break }
+                cur += 1
+            }
+            .VList(out)
         },
         _ => fail .BadExprId,
     }
@@ -645,6 +689,12 @@ priv fn int_of(v: temper_ir.Value) -> i64 fails { EvalError } {
 
 priv fn row_of(env: EvalEnv) -> view temper_ir.Row fails { EvalError } {
     match env.row { .Some(r) => r, .None => fail .MissingRow }
+}
+
+priv fn param_row_of(env: EvalEnv, param: str) -> view ParamRow fails { EvalError } {
+    let .Some(params) = env.entity_params else { fail .MissingParam("$param") }
+    for i in 0..params.len() { if params[i].param == param { return params[i] } }
+    fail .MissingParam("$param")
 }
 
 priv fn old_row_of(env: EvalEnv) -> view temper_ir.Row fails { EvalError } {

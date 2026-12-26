@@ -85,6 +85,8 @@ priv fn follow_on_text(app: temper_ir.AppIr, f: temper_ir.FollowOn) -> str {
             "${if take { "take" } else { "give" }} $what ${expr_text(app, holder)} until ${expr_text(app, expiry)} ${paths_text(paths)}",
         .If { cond, then_f, else_f } =>
             "if ${expr_text(app, cond)} ${follow_text(app, then_f)} else ${follow_text(app, else_f)}",
+        .ForEach { coll, slot, body, spawns, .. } =>
+            "for x$slot in ${expr_text(app, coll)} ${follow_text(app, body)} (+${spawns.len()} spawns)",
     }
 }
 
@@ -150,6 +152,11 @@ priv fn expr_text(app: temper_ir.AppIr, id: temper_ir.ExprId) -> str {
         .Once { expr, .. } => expr_text(app, expr),
         .Format { template, parts } => "format('$template', ${exprs_text(app, parts)})",
         .AsText(arg) => "text(${expr_text(app, arg)})",
+        .ParamField { param, field } => "$param.$field",
+        .ParamStatus(param) => "$param.<status>",
+        .RecordStatusLit { record, status } => "$record.$status",
+        .AsId { record, expr } => "id<$record>(${expr_text(app, expr)})",
+        .IntRange { start, end, inclusive } => "(${expr_text(app, start)}${if inclusive { "..=" } else { ".." }}${expr_text(app, end)})",
     }
 }
 

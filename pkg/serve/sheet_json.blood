@@ -140,6 +140,7 @@ priv fn collect_follows(follows: Vec<temper_ir.FollowOn>, mut out: Vec<str>) {
                 collect_follows(then_f, mut out)
                 collect_follows(else_f, mut out)
             },
+            .ForEach { body, .. } => collect_follows(body, mut out),
         }
     }
 }
