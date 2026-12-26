@@ -36,37 +36,55 @@ Boxes and spheres are for the first hour, to find out if it is fun. What ships h
 Small models go in the page as `data:`. Larger ones, up to 8 MiB, go in a record that holds a file:
 
 ```blood models
-app models {
-    summary: "The 3D models a page draws, each checked before it is used."
-    roles: ["owner"]
+@temper.app("models", summary: "The 3D models a page draws, each checked before it is used.", roles: ["owner"])
 
-    record Model {
-        status ModelStatus { Asked, Made, Kept }
-        name: str
-        source: str
-        licence: str
-        glb: Option<Blob>
+@derive(temper.Entity)
+@temper.permit_read("person")
+pub struct Model {
+    pub status: ModelStatus,
+    pub name: str,
+    pub source: str,
+    pub licence: str,
+    pub glb: Option<Blob>,
+}
 
-        move ask(name: str, source: str, licence: str) from FirstMove -> Asked {
-            guard name != "" else "Name the model."
-            guard licence != "" else "Say whose it is and on what terms."
-            set name = name
-            set source = source
-            set licence = licence
-            set glb = None
+pub enum ModelStatus { Asked, Made, Kept }
+pub enum ModelErr { MissingName, MissingLicence, InvalidState, NoFile }
+
+@derive(temper.Transitions)
+impl Model {
+    @temper.permit("role(\"owner\")")
+    pub fn ask(name: str, source: str, licence: str) -> Model fails { ModelErr } {
+        if name == "" { fail ModelErr.MissingName }
+        if licence == "" { fail ModelErr.MissingLicence }
+        Model {
+            status: ModelStatus.Asked,
+            name,
+            source,
+            licence,
+            glb: None,
         }
-        move put(glb: Blob) from [Asked, Made] -> Made { set glb = Some(glb) }
-        move keep() from [Made] -> Kept { guard self.glb.is_some() else "There is no file yet." }
-
-        invariant kept_has_file "A kept model has its file." { self.status != Kept || self.glb.is_some() }
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("owner") on Model move [ask, put, keep]
-        permit person on Model read *
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn put(mut self, glb: Blob) fails { ModelErr } {
+        if self.status != ModelStatus.Asked && self.status != ModelStatus.Made { fail ModelErr.InvalidState }
+        self.glb = Some(glb)
+        self.status = ModelStatus.Made
+    }
+
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn keep(mut self) fails { ModelErr } {
+        if self.status != ModelStatus.Made { fail ModelErr.InvalidState }
+        if !self.glb.is_some() { fail ModelErr.NoFile }
+        self.status = ModelStatus.Kept
+    }
+
+    @temper.invariant("A kept model has its file.")
+    pub fn kept_has_file(self) -> bool {
+        self.status != ModelStatus.Kept || self.glb.is_some()
     }
 }
 ```

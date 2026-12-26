@@ -34,34 +34,42 @@ test "pure-Blood order.blood passes BFS admission and unbounded SMT proof" {
 
 test "pure-Blood spec with missing guard fails unbounded SMT proof with counterexample" {
     provide { std.sys.Host } {
-        let broken = """
-        app bad_counter {
-            roles: ["owner"]
-            record Counter {
-                status { Active }
-                value: i64
-                max_value: i64
-                move create(max_value: i64) from FirstMove -> Active {
-                    guard max_value >= 1 else "positive max"
-                    set value = 0
-                    set max_value = max_value
-                }
-                move increment(delta: i64) from [Active] {
-                    guard delta > 0 else "positive delta"
-                    set value = self.value + delta
-                }
-                invariant within_bounds "stays <= max_value" {
-                    self.value >= 0 && self.value <= self.max_value
-                }
+        let broken = r##"
+        @temper.app("bad_counter", roles: ["owner"])
+
+        @derive(temper.Entity)
+        @temper.permit_read("role(\"owner\")")
+        pub struct Counter {
+            pub status: CounterStatus,
+            pub value: i64,
+            pub max_value: i64,
+        }
+
+        pub enum CounterStatus { Active }
+        pub enum CounterErr { Bad }
+
+        @derive(temper.Transitions)
+        impl Counter {
+            @temper.permit("role(\"owner\")")
+            pub fn create(max_value: i64) -> Counter fails { CounterErr } {
+                if max_value < 1 { fail CounterErr.Bad }
+                Counter { status: CounterStatus.Active, value: 0, max_value }
             }
-            policy {
-                permit role("owner") on app propose
-                permit role("owner") on app deploy
-                permit role("owner") on Counter read *
-                permit role("owner") on Counter move [create, increment]
+
+            @temper.action
+            @temper.permit("role(\"owner\")")
+            pub fn increment(mut self, delta: i64) fails { CounterErr } {
+                if self.status != CounterStatus.Active { fail CounterErr.Bad }
+                if delta <= 0 { fail CounterErr.Bad }
+                self.value += delta
+            }
+
+            @temper.invariant("stays <= max_value")
+            pub fn within_bounds(self) -> bool {
+                self.value >= 0 && self.value <= self.max_value
             }
         }
-        """
+        "##
         for solver in solvers() {
             assert verdicts(rule_proofs(broken, solver)) == "within_bounds!increment"
         }
@@ -80,5 +88,116 @@ test "a Blood spec has secrets, egresses, ingresses, modules and lists as a Quin
         assert app.ingresses.len() == 1 && app.ingresses[0].path == "/inbox" && app.ingresses[0].target_record == "Ask" && app.ingresses[0].target_move == "hear"
         let .Some(send) = app.records[0].find_move("send") else { std.test.fail_msg("there is no send"); return }
         assert send.follow.len() == 1 && send.follow[0] is .CallEgress { egress, paths, .. } && egress == "target" && paths.applied == ["answered"] && paths.unknown == ["failed"]
+    }
+}
+
+test "temperB-style order spec with where bounds, effects, and Cedar passes BFS and unbounded SMT" {
+    provide { std.sys.Host } {
+        let src = r##"
+        use temper;
+
+        @temper.policy(name: "is_owner", when: "resource.owner == principal")
+        @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
+
+        @temper.cedar("""
+        forbid (principal, action, resource)
+        when { principal.suspended == true };
+        """)
+
+        @derive(temper.Entity)
+        pub struct User {
+            pub id: temper.Id<User>,
+        }
+
+        @derive(temper.Entity)
+        @temper.permit_read("is_owner || is_admin")
+        pub struct Order {
+            pub status: OrderStatus,
+
+            @temper.ref(User)
+            pub owner: temper.Id<User>,
+
+            pub total_cents: i64 where 0..=100_000_000,
+
+            @temper.permit_read("is_admin")
+            pub internal_margin: i64,
+        }
+
+        pub enum OrderStatus { Draft, Submitted, Paid, PaymentFailed, Expired }
+        pub enum OrderErr { InvalidState, EmptyOrder, Overflow }
+
+        @derive(temper.Transitions)
+        impl Order {
+            pub fn init(ctx: temper.Ctx) -> Order {
+                Order {
+                    status: OrderStatus.Draft,
+                    owner: ctx.principal.id,
+                    total_cents: 0,
+                    internal_margin: 0,
+                }
+            }
+
+            @temper.action
+            @temper.permit("is_owner")
+            pub fn add_item(mut self, amount_cents: i64 where 1..=10_000_000) fails { OrderErr } {
+                if self.status != OrderStatus.Draft { fail OrderErr.InvalidState }
+                if self.total_cents + amount_cents > 100_000_000 { fail OrderErr.Overflow }
+                self.total_cents += amount_cents
+            }
+
+            @temper.action(timer_after_ms: 1_800_000, timer_action: expire_draft)
+            @temper.permit("is_owner")
+            pub fn submit(mut self) fails { OrderErr } {
+                if self.status != OrderStatus.Draft { fail OrderErr.InvalidState }
+                if self.total_cents <= 0 { fail OrderErr.EmptyOrder }
+                self.status = OrderStatus.Submitted
+            }
+
+            @temper.action(on_enter: charge_payment)
+            @temper.permit("is_owner")
+            pub fn pay(mut self) fails { OrderErr } {
+                if self.status != OrderStatus.Submitted { fail OrderErr.InvalidState }
+            }
+
+            @temper.effect(on_ok: mark_paid, on_err: mark_failed)
+            pub fn charge_payment(order: Order) needs { temper.Http } {
+                temper.Http.post_json("https://payments.internal/charge", order.total_cents)?
+            }
+
+            @temper.action
+            pub fn mark_paid(mut self) fails { OrderErr } {
+                if self.status != OrderStatus.Submitted || self.total_cents <= 0 { fail OrderErr.InvalidState }
+                self.status = OrderStatus.Paid
+            }
+
+            @temper.action
+            pub fn mark_failed(mut self) fails { OrderErr } {
+                if self.status != OrderStatus.Submitted { fail OrderErr.InvalidState }
+                self.status = OrderStatus.PaymentFailed
+            }
+
+            @temper.action
+            pub fn expire_draft(mut self) {
+                if self.status == OrderStatus.Submitted {
+                    self.status = OrderStatus.Expired
+                }
+            }
+
+            @temper.invariant
+            pub fn paid_orders_have_positive_total(self) -> bool {
+                self.status != OrderStatus.Paid || self.total_cents > 0
+            }
+        }
+        "##
+        let admitted = match move admit_quint(src, 1, AdmitConfig.default()) {
+            .Ok(a) => a,
+            .Err(e) => { std.test.fail_msg("temperB order spec not admitted: ${std.text.show(e)}"); return },
+        }
+        assert admitted.app.name == "order"
+        assert admitted.proofs.len() == 1
+        assert admitted.proofs[0].unreachable_moves.is_empty()
+        for solver in solvers() {
+            assert verdicts(rule_proofs(src, solver)) == by(solver, "total_cents_bounds:7 paid_orders_have_positive_total:7")
+        }
     }
 }

@@ -3,40 +3,55 @@
 namespace temper_sqldb
 
 /// Everybody reads the notes that are open, and an owner reads all of them.
-priv const PADS: str = """
-app pads {
-    roles: ["owner", "writer", "helper"]
-    groups: ["staff"]
-    record Pad {
-        status { Open, Sealed }
-        text: str
-        size: i64
-        move write(text: str) from FirstMove -> Open { set text = text  set size = 1 }
-        move grow() from [Open] -> Open { set size = self.size + 1 }
-        move seal() from [Open] -> Sealed { }
+priv const PADS: str = r##"
+@temper.app("pads", roles: ["owner", "writer", "helper"], groups: ["staff"])
+// MORE_STMTS
+
+@derive(temper.Entity)
+@temper.permit_read("role(\"owner\") || group(\"staff\")")
+pub struct Pad {
+    pub status: PadStatus,
+    pub text: str,
+    pub size: i64,
+}
+
+pub enum PadStatus { Open, Sealed }
+pub enum PadErr { NotOpen }
+
+@derive(temper.Transitions)
+impl Pad {
+    @temper.permit("role(\"owner\") || role(\"writer\")")
+    pub fn write(text: str) -> Pad {
+        Pad { status: PadStatus.Open, text, size: 1 }
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("owner") on Pad read *
-        permit role("owner") on Pad move [write, grow, seal]
-        permit role("writer") on Pad move [write, grow]
-        permit group("staff") on Pad read *
+
+    @temper.action
+    @temper.permit("role(\"owner\") || role(\"writer\")")
+    pub fn grow(mut self) fails { PadErr } {
+        if self.status != PadStatus.Open { fail PadErr.NotOpen }
+        self.size += 1
+        self.status = PadStatus.Open
+    }
+
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn seal(mut self) fails { PadErr } {
+        if self.status != PadStatus.Open { fail PadErr.NotOpen }
+        self.status = PadStatus.Sealed
     }
 }
-"""
+"##
 
 /// The same with an own say about grants and keys.
-priv const SAYS: str = """
-        permit role("helper") on app give_grant
-        permit role("helper") on app take_grant
-        permit role("helper") on app write_vault_key
-        permit role("writer") on app read grants
-"""
+priv const SAYS: str = r##"
+@temper.policy_stmt("permit role(\"helper\") on app give_grant")
+@temper.policy_stmt("permit role(\"helper\") on app take_grant")
+@temper.policy_stmt("permit role(\"helper\") on app write_vault_key")
+@temper.policy_stmt("permit role(\"writer\") on app read grants")
+"##
 
 priv fn pads(name: str, more: str = "") -> temper_ir.AppIr needs { std.test.Asserts } {
-    match move temper_parse.parse_spec(PADS.replace("app pads", "app $name").replace("        permit group(", "$more        permit group("), 1) {
+    match move temper_parse.parse_spec(PADS.replace("@temper.app(\"pads\"", "@temper.app(\"$name\"").replace("// MORE_STMTS", more), 1) {
         .Ok(app) => app,
         .Err(why) => { std.test.fail_msg("${why.line}:${why.col}: ${why.message}"); temper_ir.AppIr.new("none", "", 0) },
     }

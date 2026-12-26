@@ -449,21 +449,6 @@ test "legacy Quint and Blood boundary aliases parse to the same IR and digest" {
     let roles = "  pure val roles"
     assert_refused(DESK, roles, "  pure val doors: List[DoorDecl] = []\n$roles", "integrations:", "`integrations` is another name for `doors`")
 
-    // Blood DSL legacy aliases parse to the exact same IR and digest.
-    provide { std.sys.Host } {
-        let modern_blood = std.sys.Fs.read_text("fixtures/caller.blood")?
-        let legacy_blood = modern_blood
-            .replace("secret api_token", "door key api_token")
-            .replace("egress target {", "door target {")
-            .replace("ingress inbox {", "door route inbox {")
-            .replace("idempotent: true", "honours_keys: true")
-            .replace("signer: \"target_signer\"", "middleware: \"target_signer\"")
-            .replace("verifier: \"hook_auth\"", "middleware: \"hook_auth\"")
-            .replace("secrets: [\"api_token\"]", "keys: [\"api_token\"]")
-        let (a, b) = (parse_spec(modern_blood, 1)?, parse_spec(legacy_blood, 1)?)
-        assert describe(a) == describe(b)
-        assert temper_ir.bundle_hash(a) == temper_ir.bundle_hash(b)
-    }
 }
 
 test "what a module can't declare is refused, never dropped" {

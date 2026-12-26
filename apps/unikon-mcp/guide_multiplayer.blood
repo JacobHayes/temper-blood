@@ -54,47 +54,71 @@ export async function follow(app, record, id, { origin = location.origin, token,
 
 ## A new version while people are in it
 
-`evolve_app` changes the rules under open pages, and every record stays. With the gateway's `--dynamic` the socket stays open and gets `EVOLVED {version, surface_version}`, then a `SNAPSHOT` under the new rules. If `surface_version` changed, there is a new page: load it at the next quiet moment, such as the end of a round, and never in the middle of someone's turn. A new field needs a value for the records that are there, `initial { round: 1 }` in its record, and a place can't be taken away.
+`evolve_app` changes the rules under open pages, and every record stays. With the gateway's `--dynamic` the socket stays open and gets `EVOLVED {version, surface_version}`, then a `SNAPSHOT` under the new rules. If `surface_version` changed, there is a new page: load it at the next quiet moment, such as the end of a round, and never in the middle of someone's turn. A new field needs a value for the records that are there, `@temper.initial(1)` on the field, and a place can't be taken away.
 
 ## Who may do what
 
 The policy decides, on the server, for every move and every read. Hiding a button is only a kindness.
 
 ```blood polls
-app polls {
-    summary: "One question that everybody answers at once."
-    roles: ["owner", "host"]
+@temper.app("polls", summary: "One question that everybody answers at once.", roles: ["owner", "host"])
 
-    record Poll {
-        status PollStatus { Open, Closed }
-        question: str
-        yes: Set<User>
-        no: Set<User>
+@derive(temper.Entity)
+@temper.permit_read("person || agent")
+pub struct Poll {
+    pub status: PollStatus,
+    pub question: str,
+    pub yes: Set<User>,
+    pub no: Set<User>,
+}
 
-        move ask(question: str) from FirstMove -> Open {
-            guard question != "" else "Ask something."
-            set question = question
-            set yes = Set()
-            set no = Set()
+pub enum PollStatus { Open, Closed }
+pub enum PollErr { EmptyQuestion, NotOpen }
+
+@derive(temper.Transitions)
+impl Poll {
+    @temper.permit("role(\"host\")")
+    pub fn ask(question: str) -> Poll fails { PollErr } {
+        if question == "" { fail PollErr.EmptyQuestion }
+        Poll {
+            status: PollStatus.Open,
+            question,
+            yes: Set(),
+            no: Set(),
         }
-        move say_yes() from [Open] { set yes = self.yes.add(ctx.user())  set no = self.no.exclude(Set(ctx.user())) }
-        move say_no() from [Open] { set no = self.no.add(ctx.user())  set yes = self.yes.exclude(Set(ctx.user())) }
-        move wind_up() from [Open] {}
-        move close() from [Open] -> Closed {}
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit person on Poll read *
-        permit agent on Poll read *
-        permit role("host") on Poll move [ask, wind_up, close]
-        permit person on Poll move [say_yes, say_no]
-        // An agent closes a poll only if a host asked for it in the last ten minutes.
-        permit agent on Poll move [close] when temporal once(wind_up, same_record, within 10m)
-        // Nobody answers more than five times in a minute, whatever else permits it.
-        forbid person on Poll move [say_yes, say_no] when temporal count(Poll.*, same_caller, within 1m) >= 5
+    @temper.action
+    @temper.permit("person")
+    @temper.forbid("person", when_temporal: "count(Poll.*, same_caller, within 1m) >= 5")
+    pub fn say_yes(mut self, ctx: temper.Ctx) fails { PollErr } {
+        if self.status != PollStatus.Open { fail PollErr.NotOpen }
+        self.yes = self.yes.add(ctx.user())
+        self.no = self.no.exclude(Set(ctx.user()))
+    }
+
+    @temper.action
+    @temper.permit("person")
+    @temper.forbid("person", when_temporal: "count(Poll.*, same_caller, within 1m) >= 5")
+    pub fn say_no(mut self, ctx: temper.Ctx) fails { PollErr } {
+        if self.status != PollStatus.Open { fail PollErr.NotOpen }
+        self.no = self.no.add(ctx.user())
+        self.yes = self.yes.exclude(Set(ctx.user()))
+    }
+
+    @temper.action
+    @temper.permit("role(\"host\")")
+    pub fn wind_up(mut self) fails { PollErr } {
+        if self.status != PollStatus.Open { fail PollErr.NotOpen }
+    }
+
+    @temper.action
+    @temper.permit("role(\"host\")")
+    // An agent closes a poll only if a host asked for it in the last ten minutes.
+    @temper.permit("agent", when_temporal: "once(wind_up, same_record, within 10m)")
+    pub fn close(mut self) fails { PollErr } {
+        if self.status != PollStatus.Open { fail PollErr.NotOpen }
+        self.status = PollStatus.Closed
     }
 }
 ```

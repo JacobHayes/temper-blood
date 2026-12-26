@@ -165,34 +165,56 @@ async function follow(query, { token = ADA, after } = {}) {
 
 const SHOP = fs.readFileSync(path.join(ROOT, "fixtures/order.blood"), "utf8");
 /** The same shop with a step that forgets a rule: it takes more off an order than is in it. */
-const BROKEN = SHOP.replace("app shop {", "app leaky {").replace("move submit()", `move discount(cents: i64) from [Draft] {
-            set total_cents = self.total_cents - cents
-        }
-
-        move submit()`);
-const NOTES = fs.readFileSync(path.join(ROOT, "fixtures/notes.qnt"), "utf8");
-const LETTERS = `app letters_desk {
-    roles: ["owner"]
-    module letters { source_hash: "@letters.blood", form: Pure }
-    record Word {
-        status WordStatus { Open, Counted, Failed }
-        word: str
-        letters: int
-        move open(word: str) from FirstMove -> Open {
-            guard word != "" else "A word is needed."
-            set word = word
-            set letters = 0
-            run letters { word: word } on { applied: counted, failed: failed }
-        }
-        move counted(letters: int) from [Open] -> Counted { set letters = letters }
-        move failed() from [Open] -> Failed {}
+const BROKEN = SHOP.replace('@temper.app("shop"', '@temper.app("leaky"').replace("    @temper.action(timer:", `    @temper.action
+    @temper.permit("is_owner || is_admin")
+    pub fn discount(mut self, cents: i64) fails { OrderErr } {
+        if self.status != OrderStatus.Draft { fail OrderErr.NotDraft }
+        self.total_cents -= cents
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on Word read *
-        permit role("owner") on Word move [open]
-        permit app on Word move [counted, failed]
+
+    @temper.action(timer:`);
+const NOTES = fs.readFileSync(path.join(ROOT, "fixtures/notes.qnt"), "utf8");
+const LETTERS = `@temper.app("letters_desk", roles: ["owner"])
+@temper.module(name: "letters", source_hash: "@letters.blood", form: Pure)
+
+@derive(temper.Entity)
+@temper.permit_read("role(\\"owner\\")")
+pub struct Word {
+    pub status: WordStatus,
+    pub word: str,
+    pub letters: i64,
+}
+
+pub enum WordStatus { Open, Counted, Failed }
+pub enum WordErr { EmptyWord, NotOpen }
+
+@derive(temper.Transitions)
+impl Word {
+    @temper.action(on_enter: count_letters)
+    @temper.permit("role(\\"owner\\")")
+    pub fn open(word: str) -> Word fails { WordErr } {
+        if word == "" { fail WordErr.EmptyWord }
+        Word { status: WordStatus.Open, word, letters: 0 }
+    }
+
+    @temper.effect(module: "letters", on_ok: counted, on_err: failed)
+    pub fn count_letters(w: Word) {
+        { word: w.word }
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn counted(mut self, letters: i64) fails { WordErr } {
+        if self.status != WordStatus.Open { fail WordErr.NotOpen }
+        self.letters = letters
+        self.status = WordStatus.Counted
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn failed(mut self) fails { WordErr } {
+        if self.status != WordStatus.Open { fail WordErr.NotOpen }
+        self.status = WordStatus.Failed
     }
 }
 `;
@@ -207,25 +229,26 @@ pub fn call(envelope: str) -> str {
 `;
 
 /** An app that another service knocks at, and the module that checks the service's signature. */
-const INBOX = `app inbox {
-    summary: "What another service tells this app."
-    roles: ["owner"]
-    module check { source_hash: "@check.blood", form: Verifying }
-    secret signing_key
-    ingress orders { path: "/orders", verifier: "check", secrets: ["signing_key"], record: Note, move: hear }
+const INBOX = `@temper.app("inbox", summary: "What another service tells this app.", roles: ["owner"])
+@temper.policy_stmt("permit role(\\"owner\\") on app write_vault_key")
+@temper.module(name: "check", source_hash: "@check.blood", form: Verifying)
+@temper.secret("signing_key")
+@temper.ingress(name: "orders", path: "/orders", verifier: "check", secrets: ["signing_key"], record: Note, move: hear)
 
-    record Note {
-        status NoteStatus { Heard }
-        text: str
-        move hear(text: str) from FirstMove -> Heard { set text = text }
-    }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("owner") on app write_vault_key
-        permit role("owner") on Note read *
-        permit hook on Note move [hear]
+@derive(temper.Entity)
+@temper.permit_read("role(\\"owner\\")")
+pub struct Note {
+    pub status: NoteStatus,
+    pub text: str,
+}
+
+pub enum NoteStatus { Heard }
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.permit("hook")
+    pub fn hear(text: str) -> Note {
+        Note { status: NoteStatus.Heard, text }
     }
 }
 `;
@@ -398,7 +421,7 @@ try {
     const { automatons } = (await direct("/status")).json;
     for (const [what, token] of [["missing", ""], ["forged", FORGED], ["expired", EXPIRED], ["changed", raised], ["nonsense", "x"]]) {
       const theirs = token ? await direct("/status", { token }) : null;
-      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace("app shop", "app evil") } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
+      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace('@temper.app("shop"', '@temper.app("evil"') } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
         ["construction_manual", {}], ["app_history", { app: "shop" }], ["app_history", { app: "shop", record: "o1" }], ["app_history", { app: "shop", versions: true }], ["replicate_app", { from: "shop", name: "evil" }], ["delete_app", { app: "shop" }], ["set_app_hook", { app: "shop", hook: "orders" }]]) {
         const answer = await rpc("tools/call", { name, arguments: args }, { token });
         assert.equal(answer.status, 401, `${what} ${name}: ${answer.text.slice(0, 300)}`);
@@ -448,20 +471,20 @@ try {
   await check("a spec that does not parse says where, and an app is not made twice", async () => {
     const said = await refuses((await direct("/automatons", { method: "POST", body: { source: "app shop {" } })).json.code, "construct_app", { temper: "app shop {" });
     assert.equal(said.status, 422);
-    const again = await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace("Item amount must be positive.", "No.") } });
+    const again = await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace("fail OrderErr.InvalidAmount", 'fail "No."') } });
     assert.deepEqual([again.json.result.isError, again.json.result.structuredContent.status], [true, 409]);
   });
   await check("evolve_app changes an app from the version it was read at, and restore brings one back", async () => {
     const { base, spec } = await does("inspect_app", { app: "shop", part: "temper" });
     assert.deepEqual([base, spec], [1, SHOP]);
-    const next = SHOP.replace("Item amount must be positive.", "An item costs something.");
+    const next = SHOP.replace("fail OrderErr.InvalidAmount", 'fail "An item costs something."');
     assert.equal((await does("evolve_app", { app: "shop", base, temper: { spec: next } })).version, 2);
     assert.equal((await refuses("guard", "use_app", order({ id: "k1", move: "add_item", input: { amount_cents: 0 } }))).reason, "An item costs something.");
     const stale = await rpc("tools/call", { name: "evolve_app", arguments: { app: "shop", base, temper: { spec: SHOP } } });
     assert.equal(stale.json.result.structuredContent.status, 409);
-    await refuses("RuleViolated", "evolve_app", { app: "shop", base: 2, temper: { spec: BROKEN.replace("app leaky", "app shop") } });
+    await refuses("RuleViolated", "evolve_app", { app: "shop", base: 2, temper: { spec: BROKEN.replace('@temper.app("leaky"', '@temper.app("shop"') } });
     assert.equal((await does("evolve_app", { app: "shop", restore: 1 })).version, 3);
-    assert.equal((await refuses("guard", "use_app", order({ id: "k1", move: "add_item", input: { amount_cents: 0 } }))).reason, "Item amount must be positive.");
+    assert.equal((await refuses("guard", "use_app", order({ id: "k1", move: "add_item", input: { amount_cents: 0 } }))).reason, "OrderErr.InvalidAmount");
     assert.equal((await does("inspect_app", { app: "shop" })).things[0].records, 2);
   });
   if (BLOOD_BIN) {
@@ -493,14 +516,14 @@ try {
     const loan = thing("loans", "Loan");
     await does("construct_app", { temper: MANUAL.code.loans });
     await does("use_app", loan({ move: "add", id: "l1", input: { title: "Ladder" } }));
-    assert.equal((await refuses("guard", "use_app", loan({ id: "l1", move: "take" }))).reason, "You can't borrow from yourself.");
+    assert.equal((await refuses("guard", "use_app", loan({ id: "l1", move: "take" }))).reason, "LoanErr.SelfBorrow");
     assert.equal((await does("use_app", loan({ id: "l1", move: "take" }), { token: KIM })).record.values.borrower, "kim");
     await refuses("not_allowed", "use_app", loan({ id: "l1", move: "give_back" }), { token: NED });
     await refuses("not_allowed", "use_app", loan({ id: "l1", move: "fall_due" }), { token: KIM });
-    const grown = MANUAL.code.loans.replace("times_late: int\n", "times_late: int\n        note: str\n        initial { note: \"\" }\n").replace("set times_late = 0\n", "set times_late = 0\n            set note = \"\"\n");
+    const grown = MANUAL.code.loans.replace("pub times_late: i64,\n", "pub times_late: i64,\n    @temper.initial(\"\")\n    pub note: str,\n").replace("times_late: 0,\n", "times_late: 0,\n            note: \"\",\n");
     assert.equal((await does("evolve_app", { app: "loans", base: 1, temper: grown })).version, 2);
     assert.equal((await does("use_app", loan({ id: "l1", move: "give_back" }), { token: KIM })).record.values.note, "");
-    const bare = await rpc("tools/call", { name: "evolve_app", arguments: { app: "loans", base: 2, temper: grown.replace("note: str\n", "note: str\n        colour: str\n").replace("set note = \"\"\n", "set note = \"\"\n            set colour = \"\"\n") } });
+    const bare = await rpc("tools/call", { name: "evolve_app", arguments: { app: "loans", base: 2, temper: grown.replace("pub note: str,\n", "pub note: str,\n    pub colour: str,\n").replace("note: \"\",\n", "note: \"\",\n            colour: \"\",\n") } });
     assert.equal(bare.json.result.isError, true);
     return bare.json.result.structuredContent.reason;
   });
@@ -664,7 +687,7 @@ try {
   await check("many moves each row, and says of each that was refused why", async () => {
     const rows = [{ id: "m0", input: { total_cents: 1000, internal_margin: 0 } }, { id: "m1", input: { total_cents: -1, internal_margin: 0 } }, { input: "{\"total_cents\":3000,\"internal_margin\":0}" }];
     const said = await does("use_app", order({ move: "add", many: rows }));
-    assert.deepEqual([said.done, said.records.map((r) => r.index), said.refused.map((r) => [r.index, r.refused.error, r.refused.reason]), said.not_sent], [2, [0, 2], [[1, "guard", "Order total cannot be negative."]], []]);
+    assert.deepEqual([said.done, said.records.map((r) => r.index), said.refused.map((r) => [r.index, r.refused.error, r.refused.reason]), said.not_sent], [2, [0, 2], [[1, "guard", "OrderErr.InvalidTotal"]], []]);
     await refuses("bad_input", "use_app", order({ move: "add", many: [{ id: "m9", input: {} }, { nope: 1 }] }));
     assert.equal((await direct("/automatons/shop/tdata/Order('m9')")).status, 404);
   });
@@ -799,7 +822,7 @@ try {
   });
   await check("construct_app, timed", async () => {
     const took = [];
-    for (let i = 0; i < 20; i += 1) took.push((await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace("app shop", `app shop_${i}`) } }, { quiet: true })).ms);
+    for (let i = 0; i < 20; i += 1) took.push((await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace('@temper.app("shop"', `@temper.app("shop_${i}"`) } }, { quiet: true })).ms);
     took.sort((a, b) => a - b);
     return `p50 ${took[10].toFixed(1)} ms, p95 ${took[18].toFixed(1)} ms, 20 apps`;
   });

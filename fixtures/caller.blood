@@ -1,49 +1,105 @@
 // A question sent out through a signed egress, one that comes in through an ingress, and a module between.
-app caller {
-    roles: ["owner"]
+@temper.app("caller", roles: ["owner"])
 
-    module target_signer { source_hash: "a7c91e04b51288f0", form: Signing }
-    module hook_auth { source_hash: "b7c91e04b51288f0", form: Verifying }
-    module tidy { source_hash: "c7c91e04b51288f0", form: Pure }
+@temper.module(name: "target_signer", source_hash: "a7c91e04b51288f0", form: Signing)
+@temper.module(name: "hook_auth", source_hash: "b7c91e04b51288f0", form: Verifying)
+@temper.module(name: "tidy", source_hash: "c7c91e04b51288f0", form: Pure)
 
-    secret api_token
-    egress target {
-        scheme: "http"
-        host: "127.0.0.1"
-        port: 18080
-        path_prefix: "/v1"
-        deadline_ms: 2000
-        idempotent: true
-        signer: "target_signer"
-        secrets: ["api_token"]
-        params: { header: "X-Sig" }
-    }
-    ingress inbox {
-        path: "/inbox"
-        verifier: "hook_auth"
-        secrets: ["api_token"]
-        record: Ask
-        move: hear
-    }
+@temper.secret("api_token")
 
-    record Ask {
-        status AskStatus { Open, Sent, Done, Failed }
-        note: str
-        tags: List<str>
-        move create(note: str) from FirstMove -> Open { set note = note  set tags = [] }
-        move hear(note: str) from [Open] { set note = note }
-        move send() from [Open] -> Sent {
-            call target { body: self.note } on { applied: answered, failed: failed, unknown: failed, refused: failed }
+@temper.egress(
+    name: "target",
+    scheme: "http",
+    host: "127.0.0.1",
+    port: 18080,
+    path_prefix: "/v1",
+    deadline_ms: 2000,
+    idempotent: true,
+    signer: "target_signer",
+    secrets: ["api_token"],
+    params: { header: "X-Sig" },
+)
+
+@temper.ingress(
+    name: "inbox",
+    path: "/inbox",
+    verifier: "hook_auth",
+    secrets: ["api_token"],
+    record: Ask,
+    move: hear,
+)
+
+@derive(temper.Entity)
+@temper.permit_read("role(\"owner\")")
+pub struct Ask {
+    pub status: AskStatus,
+    pub note: str,
+    pub tags: List<str>,
+}
+
+pub enum AskStatus {
+    Open,
+    Sent,
+    Done,
+    Failed,
+}
+
+pub enum AskErr {
+    InvalidState,
+}
+
+@derive(temper.Transitions)
+impl Ask {
+    @temper.permit("role(\"owner\")")
+    pub fn create(note: str) -> Ask {
+        Ask {
+            status: AskStatus.Open,
+            note,
+            tags: [],
         }
-        move clean() from [Open] { run tidy { note: self.note } on { applied: hear, failed: failed } }
-        move answered() from [Sent] -> Done {}
-        move failed() from [Open, Sent] -> Failed {}
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on Ask read *
-        permit role("owner") on Ask move [create, hear, send, clean]
-        permit app on Ask move [hear, answered, failed]
+
+    @temper.action
+    @temper.permit("role(\"owner\") || app || hook")
+    pub fn hear(mut self, note: str) fails { AskErr } {
+        if self.status != AskStatus.Open { fail AskErr.InvalidState }
+        self.note = note
     }
+
+    @temper.action(on_enter: send_to_target)
+    @temper.permit("role(\"owner\")")
+    pub fn send(mut self) fails { AskErr } {
+        if self.status != AskStatus.Open { fail AskErr.InvalidState }
+        self.status = AskStatus.Sent
+    }
+
+    @temper.action(on_enter: run_tidy)
+    @temper.permit("role(\"owner\")")
+    pub fn clean(mut self) fails { AskErr } {
+        if self.status != AskStatus.Open { fail AskErr.InvalidState }
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn answered(mut self) fails { AskErr } {
+        if self.status != AskStatus.Sent { fail AskErr.InvalidState }
+        self.status = AskStatus.Done
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn failed(mut self) fails { AskErr } {
+        if self.status != AskStatus.Open && self.status != AskStatus.Sent { fail AskErr.InvalidState }
+        self.status = AskStatus.Failed
+    }
+}
+
+@temper.effect(egress: "target", on_ok: answered, on_err: failed, on_unknown: failed, on_refused: failed)
+pub fn send_to_target(ask: Ask) {
+    { body: ask.note }
+}
+
+@temper.effect(module: "tidy", on_ok: hear, on_err: failed)
+pub fn run_tidy(ask: Ask) {
+    { note: ask.note }
 }

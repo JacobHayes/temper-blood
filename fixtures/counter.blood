@@ -1,46 +1,71 @@
-// Pure-Blood automaton specification for a bounded counter (zero Quint).
-app counter {
-    roles: ["owner", "viewer"]
+// Pure-Blood automaton specification for a bounded counter.
+@temper.app("counter", roles: ["owner", "viewer"])
 
-    record Counter {
-        status phase { Active, Frozen }
+@derive(temper.Entity)
+@temper.permit_read("role(\"owner\")")
+pub struct Counter {
+    @temper.permit_read("role(\"owner\") || role(\"viewer\")")
+    pub phase: CounterStatus,
 
-        value: i64
-        max_value: i64
+    @temper.index
+    @temper.permit_read("role(\"owner\") || role(\"viewer\")")
+    pub value: i64,
 
-        mark indexed(value)
+    pub max_value: i64,
+}
 
-        move create(max_value: i64) from FirstMove -> Active {
-            guard max_value >= 1 else "max_value must be at least 1."
-            set value = 0
-            set max_value = max_value
-        }
+pub enum CounterStatus {
+    Active,
+    Frozen,
+}
 
-        move increment(delta: i64) from [Active] {
-            guard delta > 0 else "delta must be positive."
-            guard self.value + delta <= self.max_value else "Counter would exceed max_value."
-            set value = self.value + delta
-        }
+pub enum CounterErr {
+    InvalidMax,
+    NotActive,
+    InvalidDelta,
+    ExceedsMax,
+    BelowZero,
+}
 
-        move decrement(delta: i64) from [Active] {
-            guard delta > 0 else "delta must be positive."
-            guard self.value - delta >= 0 else "Counter cannot go below zero."
-            set value = self.value - delta
-        }
-
-        move freeze() from [Active] -> Frozen {}
-
-        invariant within_bounds "Counter stays within [0, max_value]." {
-            self.value >= 0 && self.value <= self.max_value
+@derive(temper.Transitions)
+impl Counter {
+    @temper.permit("role(\"owner\")")
+    pub fn create(max_value: i64) -> Counter fails { CounterErr } {
+        if max_value < 1 { fail CounterErr.InvalidMax }
+        Counter {
+            phase: CounterStatus.Active,
+            value: 0,
+            max_value,
         }
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("owner") on Counter read *
-        permit role("owner") on Counter move [create, increment, decrement, freeze]
-        permit role("viewer") on Counter read [phase, value]
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn increment(mut self, delta: i64) fails { CounterErr } {
+        if self.phase != CounterStatus.Active { fail CounterErr.NotActive }
+        if delta <= 0 { fail CounterErr.InvalidDelta }
+        if self.value + delta > self.max_value { fail CounterErr.ExceedsMax }
+        self.value += delta
+    }
+
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn decrement(mut self, delta: i64) fails { CounterErr } {
+        if self.phase != CounterStatus.Active { fail CounterErr.NotActive }
+        if delta <= 0 { fail CounterErr.InvalidDelta }
+        if self.value - delta < 0 { fail CounterErr.BelowZero }
+        self.value -= delta
+    }
+
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn freeze(mut self) fails { CounterErr } {
+        if self.phase != CounterStatus.Active { fail CounterErr.NotActive }
+        self.phase = CounterStatus.Frozen
+    }
+
+    @temper.invariant("Counter stays within [0, max_value].")
+    pub fn within_bounds(self) -> bool {
+        self.value >= 0 && self.value <= self.max_value
     }
 }

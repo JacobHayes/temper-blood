@@ -427,17 +427,27 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
 }
 
 /// An automaton that two tenants deploy under the same name.
-priv const FRESH: str = """
-app fresh {
-    roles: ["owner"]
-    record Card {
-        status CardStatus { Held }
-        cents: i64
-        move hold(cents: i64) from FirstMove -> Held { guard cents > @N@ else "More than that." set cents = cents }
-    }
-    policy { permit role("owner") on Card move [hold] permit role("owner") on app propose permit role("owner") on app deploy }
+priv const FRESH: str = r##"
+@temper.app("fresh", roles: ["owner"])
+
+@derive(temper.Entity)
+pub struct Card {
+    pub status: CardStatus,
+    pub cents: i64,
 }
-"""
+
+pub enum CardStatus { Held }
+pub enum CardErr { TooSmall }
+
+@derive(temper.Transitions)
+impl Card {
+    @temper.permit("role(\"owner\")")
+    pub fn hold(cents: i64) -> Card fails { CardErr } {
+        if cents <= @N@ { fail CardErr.TooSmall }
+        Card { status: CardStatus.Held, cents }
+    }
+}
+"##
 
 /// Think of a request that some client makes.
 fn Sim.wish(mut m: Sim) {

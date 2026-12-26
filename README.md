@@ -151,25 +151,37 @@ Each word works as a call and after a dot: `append(xs, x)` is `xs.append(x)`. `l
 
 `fixtures/counter.blood`, `fixtures/order.blood` and `fixtures/caller.blood` are whole automatons in this form. It is read into the same automaton as Quint is, and checked and served alike.
 
-```
-app counter {
-    roles: ["owner"]
+```blood
+@temper.app("counter", roles: ["owner"])
 
-    record Counter {
-        status CounterStatus { Active, Locked }
-        value: int
-        move create() from FirstMove -> Active { set value = 0 }
-        move add(by: int) from [Active] {
-            guard by > 0 else "Add at least one."
-            set value = self.value + by
-        }
-        invariant not_negative "The value is never negative." { self.value >= 0 }
+@derive(temper.Entity)
+@temper.permit_read("person")
+pub struct Counter {
+    pub status: CounterStatus,
+    pub value: i64 where 0..=1_000_000,
+}
+
+pub enum CounterStatus { Active, Locked }
+pub enum CounterErr { NotActive, NonPositive, Overflow }
+
+@derive(temper.Transitions)
+impl Counter {
+    @temper.permit("person")
+    pub fn create() -> Counter {
+        Counter { status: CounterStatus.Active, value: 0 }
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit person on Counter read *
-        permit person on Counter move [create, add]
+
+    @temper.action
+    @temper.permit("person")
+    pub fn add(mut self, by: i64 where 1..=1_000) fails { CounterErr } {
+        if self.status != CounterStatus.Active { fail CounterErr.NotActive }
+        if self.value + by > 1_000_000 { fail CounterErr.Overflow }
+        self.value += by
+    }
+
+    @temper.invariant("The value is never negative.")
+    pub fn not_negative(self) -> bool {
+        self.value >= 0
     }
 }
 ```
@@ -180,13 +192,13 @@ app counter {
 
 A statement may also ask what was done before, in the way Dogwood adds the past to Cedar. A statement without such a clause means what it always did, and its automaton keeps its bundle hash.
 
-```
-policy {
-    permit person on Refund move [ask, agree]
-    permit agent on Refund move [pay] when temporal once(agree, same_record, within 10m)
-    forbid agent on Refund move [pay] when temporal count(Refund.pay, same_caller, within 5m) >= 5
-    forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3
-}
+```blood
+@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+
+@temper.action
+@temper.permit("agent", when_temporal: "once(agree, same_record, within 10m)")
+@temper.forbid("agent", when_temporal: "count(Refund.pay, same_caller, within 5m) >= 5")
+pub fn pay(mut self) fails { RefundErr } { ... }
 ```
 
 | In Blood | In Quint | Holds if |

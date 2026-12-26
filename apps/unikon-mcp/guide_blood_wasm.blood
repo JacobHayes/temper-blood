@@ -9,36 +9,53 @@ A module is a function that an app runs when its own moves can't say something: 
 ## An app with a module
 
 ```blood quotes
-app quotes {
-    summary: "A price for printing, worked out by a module."
-    roles: ["owner"]
-    module price { source_hash: "@price.blood", form: Pure }
+@temper.app("quotes", summary: "A price for printing, worked out by a module.", roles: ["owner"])
+@temper.module(name: "price", source_hash: "@price.blood", form: Pure)
 
-    record Quote {
-        status QuoteStatus { Asked, Priced, Failed }
-        pages: int
-        cents: int
-        move ask(pages: int) from FirstMove -> Asked {
-            guard pages >= 1 && pages <= 1000 else "From 1 to 1,000 pages."
-            set pages = pages
-            set cents = 0
-            run price { pages: pages } on { applied: priced, failed: failed }
-        }
-        move priced(cents: int) from [Asked] -> Priced {
-            guard cents > 0 else "A price is above zero."
-            set cents = cents
-        }
-        move failed() from [Asked] -> Failed {}
-        invariant priced_above_zero "A quote that is priced costs something." { self.status != Priced || self.cents > 0 }
+@derive(temper.Entity)
+@temper.permit_read("person")
+pub struct Quote {
+    pub status: QuoteStatus,
+    pub pages: i64,
+    pub cents: i64,
+}
+
+pub enum QuoteStatus { Asked, Priced, Failed }
+pub enum QuoteErr { BadPages, NotAsked, BadPrice }
+
+@derive(temper.Transitions)
+impl Quote {
+    @temper.action(on_enter: run_price)
+    @temper.permit("person")
+    pub fn ask(pages: i64) -> Quote fails { QuoteErr } {
+        if pages < 1 || pages > 1000 { fail QuoteErr.BadPages }
+        Quote { status: QuoteStatus.Asked, pages, cents: 0 }
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit person on Quote read *
-        permit person on Quote move [ask]
-        permit app on Quote move [priced, failed]
+    @temper.effect(module: "price", on_ok: priced, on_err: failed)
+    pub fn run_price(q: Quote) {
+        { pages: q.pages }
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn priced(mut self, cents: i64) fails { QuoteErr } {
+        if self.status != QuoteStatus.Asked { fail QuoteErr.NotAsked }
+        if cents <= 0 { fail QuoteErr.BadPrice }
+        self.cents = cents
+        self.status = QuoteStatus.Priced
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn failed(mut self) fails { QuoteErr } {
+        if self.status != QuoteStatus.Asked { fail QuoteErr.NotAsked }
+        self.status = QuoteStatus.Failed
+    }
+
+    @temper.invariant("A quote that is priced costs something.")
+    pub fn priced_above_zero(self) -> bool {
+        self.status != QuoteStatus.Priced || self.cents > 0
     }
 }
 ```

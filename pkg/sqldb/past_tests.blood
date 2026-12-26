@@ -6,37 +6,72 @@ priv const MINUTES: i64 = 60_000
 
 /// Agents approve deals: at most 5 in 5 minutes each, never one that a person has frozen since, and to close one
 /// they need a person's word on it, that nothing came after.
-priv const DEALS: str = """
-app deals {
-    roles: ["owner"]
-    record Deal {
-        status { Open, Approved, Closed }
-        size: i64
-        move open() from FirstMove -> Open { set size = 1 }
-        move approve() from [Open] -> Approved { }
-        move reopen() from [Approved] -> Open { }
-        move freeze() from [Open, Approved] { }
-        move thaw() from [Open, Approved] { }
-        move agree() from [Open, Approved] { }
-        move close() from [Open, Approved] -> Closed { }
+priv const DEALS: str = r##"
+@temper.app("deals", roles: ["owner"])
+@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+
+@derive(temper.Entity)
+@temper.permit_read("role(\"owner\")")
+pub struct Deal {
+    pub status: DealStatus,
+    pub size: i64,
+}
+
+pub enum DealStatus { Open, Approved, Closed }
+pub enum DealErr { InvalidState }
+
+@derive(temper.Transitions)
+impl Deal {
+    @temper.permit("person || agent")
+    pub fn open() -> Deal {
+        Deal { status: DealStatus.Open, size: 1 }
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("owner") on Deal read *
-        permit person on Deal move [open, reopen, freeze, thaw, agree]
-        permit agent on Deal move [open, approve]
-        permit agent on Deal move [close] when temporal once(agree, same_record, within 10m) and previous(agree, same_record)
-        forbid agent on Deal move [approve] when temporal count(Deal.approve, same_caller, within 5m) >= 5
-        forbid agent on Deal move [approve] when temporal since(freeze, thaw, same_record)
-        forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3
+
+    @temper.action
+    @temper.permit("agent")
+    @temper.forbid("agent", when_temporal: "count(Deal.approve, same_caller, within 5m) >= 5")
+    @temper.forbid("agent", when_temporal: "since(freeze, thaw, same_record)")
+    pub fn approve(mut self) fails { DealErr } {
+        if self.status != DealStatus.Open { fail DealErr.InvalidState }
+        self.status = DealStatus.Approved
+    }
+
+    @temper.action
+    @temper.permit("person")
+    pub fn reopen(mut self) fails { DealErr } {
+        if self.status != DealStatus.Approved { fail DealErr.InvalidState }
+        self.status = DealStatus.Open
+    }
+
+    @temper.action
+    @temper.permit("person")
+    pub fn freeze(mut self) fails { DealErr } {
+        if self.status != DealStatus.Open && self.status != DealStatus.Approved { fail DealErr.InvalidState }
+    }
+
+    @temper.action
+    @temper.permit("person")
+    pub fn thaw(mut self) fails { DealErr } {
+        if self.status != DealStatus.Open && self.status != DealStatus.Approved { fail DealErr.InvalidState }
+    }
+
+    @temper.action
+    @temper.permit("person")
+    pub fn agree(mut self) fails { DealErr } {
+        if self.status != DealStatus.Open && self.status != DealStatus.Approved { fail DealErr.InvalidState }
+    }
+
+    @temper.action
+    @temper.permit("agent", when_temporal: "once(agree, same_record, within 10m) and previous(agree, same_record)")
+    pub fn close(mut self) fails { DealErr } {
+        if self.status != DealStatus.Open && self.status != DealStatus.Approved { fail DealErr.InvalidState }
+        self.status = DealStatus.Closed
     }
 }
-"""
+"##
 
 priv fn deals(name: str = "deals", version: u64 = 1) -> temper_ir.AppIr needs { std.test.Asserts } {
-    match move temper_parse.parse_spec(DEALS.replace("app deals", "app $name"), version) {
+    match move temper_parse.parse_spec(DEALS.replace("@temper.app(\"deals\"", "@temper.app(\"$name\""), version) {
         .Ok(app) => app,
         .Err(why) => { std.test.fail_msg("${why.line}:${why.col}: ${why.message}"); temper_ir.AppIr.new("none", "", 0) },
     }
