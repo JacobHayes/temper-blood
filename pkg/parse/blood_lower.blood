@@ -2064,6 +2064,97 @@ priv fn bl_lower_inputs_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -
     }
 }
 
+priv fn bl_lower_egress_inputs(
+    mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos,
+) -> (Vec<temper_ir.FieldAssign>, Vec<temper_ir.ConfigParam>) fails { ParseError } {
+    match e {
+        .RecordLit(fields) | .StructLit { fields, .. } => {
+            let out: Vec<temper_ir.FieldAssign> = []
+            let extract: Vec<temper_ir.ConfigParam> = []
+            for f in fields {
+                if f.name == "extract" {
+                    if !extract.is_empty() { fail wrong(pos, "duplicate `extract` in `temper.call_egress`") }
+                    extract = bl_lower_extract_expr(f.value, pos)?
+                    continue
+                }
+                out.push(temper_ir.FieldAssign { field: f.name.clone(), expr: bl_lower_expr(mut l, f.value, env, pos)? })
+            }
+            (out, extract)
+        },
+        _ => fail wrong(pos, "expected record literal `{ k: v, ... }` for inputs"),
+    }
+}
+
+priv fn bl_lower_extract_expr(e: BExpr, pos: Pos) -> Vec<temper_ir.ConfigParam> fails { ParseError } {
+    match e {
+        .RecordLit(fields) | .StructLit { fields, .. } => {
+            let out: Vec<temper_ir.ConfigParam> = []
+            for f in fields {
+                let .StrLit(spec) = f.value else {
+                    fail wrong(pos, "`extract` entry `${f.name}` must be a JSON path string literal")
+                }
+                out.push(temper_ir.ConfigParam { name: f.name.clone(), value: spec.clone() })
+            }
+            bl_validate_extract_spec(out, pos)?
+            out
+        },
+        _ => fail wrong(pos, "`extract` must be a record literal `{ output_field: \"path1 | path2\" }`"),
+    }
+}
+
+priv fn bl_validate_extract_spec(extract: Vec<temper_ir.ConfigParam>, pos: Pos) fails { ParseError } {
+    for p in extract {
+        if p.name.is_empty() { fail wrong(pos, "`extract` field name cannot be empty") }
+        let alts = p.value.split("|")
+        let valid_alts: u64 = 0
+        for raw in alts {
+            let alt = raw.trim()
+            if alt.is_empty() {
+                fail wrong(pos, "`extract` path for `${p.name}` has an empty `|` alternative")
+            }
+            if !bl_is_valid_json_path(alt) {
+                fail wrong(pos, "invalid `extract` JSON path `$alt` for `${p.name}`")
+            }
+            valid_alts += 1
+        }
+        if valid_alts == 0 {
+            fail wrong(pos, "`extract` path for `${p.name}` cannot be empty")
+        }
+    }
+}
+
+priv fn bl_is_valid_json_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    let i: u64 = 0
+    let steps: u64 = 0
+    let expect_field = false
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '.' {
+            if steps == 0 || expect_field { return false }
+            expect_field = true
+            i += 1
+        } else if b == '[' {
+            if expect_field { return false }
+            i += 1
+            let start = i
+            while i < path.len() && path.byte(i) >= '0' && path.byte(i) <= '9' { i += 1 }
+            if i == start || i >= path.len() || path.byte(i) != ']' { return false }
+            i += 1
+            steps += 1
+        } else {
+            let start = i
+            while i < path.len() && path.byte(i) != '.' && path.byte(i) != '[' && path.byte(i) != ']' { i += 1 }
+            if i == start || (i < path.len() && path.byte(i) == ']') { return false }
+            let seg = path[start..i].trim()
+            if seg.is_empty() || seg.len() != i - start { return false }
+            expect_field = false
+            steps += 1
+        }
+    }
+    steps > 0 && !expect_field
+}
+
 priv fn bl_split_pos_and_named(args: Vec<BExpr>) -> (Vec<BExpr>, Map<str, BExpr>) {
     let positional: Vec<BExpr> = []
     let named = Map.new<str, BExpr>()
@@ -2245,11 +2336,28 @@ priv fn bl_try_lower_temper_stmt(
         "call_egress" => {
             if pos_args.is_empty() { fail wrong(pos, "`temper.call_egress` requires an egress name") }
             let .Some(egress) = bl_expr_as_name(pos_args[0]) else { fail wrong(pos, "`temper.call_egress` expects an egress name") }
-            let inputs = if pos_args.len() >= 2 { bl_lower_inputs_expr(mut l, pos_args[1], env, pos)? }
-                else if (try named.get("inputs")) is .Ok(ie) { bl_lower_inputs_expr(mut l, ie, env, pos)? }
-                else { [] }
+            let raw_inputs_expr: Option<BExpr> = if pos_args.len() >= 2 { .Some(pos_args[1].clone()) }
+                else if (try named.get("inputs")) is .Ok(ie) { .Some(ie.clone()) }
+                else { .None }
+            let (inputs, inline_extract): (Vec<temper_ir.FieldAssign>, Vec<temper_ir.ConfigParam>) = match raw_inputs_expr {
+                .Some(ie) => bl_lower_egress_inputs(mut l, ie, env, pos)?,
+                .None => ([], []),
+            }
+            if (try named.get("headers")) is .Ok(he) {
+                if inputs.any({ a => a.field == "headers" }) {
+                    fail wrong(pos, "duplicate `headers` in `temper.call_egress`")
+                }
+                inputs.push(temper_ir.FieldAssign { field: "headers", expr: bl_lower_expr(mut l, he, env, pos)? })
+            }
+            let extract = inline_extract
+            if (try named.get("extract")) is .Ok(ee) {
+                if !extract.is_empty() {
+                    fail wrong(pos, "duplicate `extract` in `temper.call_egress`")
+                }
+                extract = bl_lower_extract_expr(ee, pos)?
+            }
             let paths = bl_extract_paths(named, mut callback_moves, pos)?
-            follow.push(.CallEgress { egress, inputs, paths })
+            follow.push(.CallEgress { egress, inputs, paths, extract })
             true
         },
         "run_module" => {
@@ -2533,6 +2641,14 @@ priv fn bl_lower_action_follow(
 
         let explicit_mod: Option<str> = match battr_named(eattr, "module") { .Some(v) => bval_as_name(v), .None => .None }
         let explicit_egress: Option<str> = match battr_named(eattr, "egress") { .Some(v) => bval_as_name(v), .None => .None }
+        let eff_extract: Vec<temper_ir.ConfigParam> = match battr_named(eattr, "extract") {
+            .Some(v) => {
+                let parsed = bl_extract_params(v, eattr.pos)?
+                bl_validate_extract_spec(parsed, eattr.pos)?
+                parsed
+            },
+            .None => [],
+        }
 
         let eff_entity_param: Option<str> = if eff.params.is_empty() { .None } else { .Some(eff.params[0].name.clone()) }
         let eff_env = BExprEnv { entity_param: eff_entity_param, ..env.clone() }
@@ -2541,11 +2657,11 @@ priv fn bl_lower_action_follow(
         if explicit_mod is .Some(mod_name) {
             follow.push(.RunModule { mod_name, inputs: eff_inputs, paths })
         } else if explicit_egress is .Some(egress) {
-            follow.push(.CallEgress { egress, inputs: eff_inputs, paths })
+            follow.push(.CallEgress { egress, inputs: eff_inputs, paths, extract: eff_extract })
         } else if l.modules.any({ md => md.name == eff_name }) {
             follow.push(.RunModule { mod_name: eff_name.clone(), inputs: eff_inputs, paths })
         } else if l.egresses.any({ eg => eg.name == eff_name }) {
-            follow.push(.CallEgress { egress: eff_name.clone(), inputs: eff_inputs, paths })
+            follow.push(.CallEgress { egress: eff_name.clone(), inputs: eff_inputs, paths, extract: eff_extract })
         } else {
             // Synthesize an EgressDecl from HTTP URL in the @temper.effect body (for verbatim temperB specs!)
             let (scheme, host, port, path_prefix) = bl_parse_http_url(extracted_url ?? "https://localhost/")
@@ -2563,7 +2679,7 @@ priv fn bl_lower_action_follow(
                 secrets: [],
                 params: [],
             })
-            follow.push(.CallEgress { egress: eff_name, inputs: eff_inputs, paths })
+            follow.push(.CallEgress { egress: eff_name, inputs: eff_inputs, paths, extract: eff_extract })
         }
     }
 

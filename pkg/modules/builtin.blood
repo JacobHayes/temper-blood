@@ -32,7 +32,8 @@ pub fn sign_builtin(module: str, req: WireRequest, keys: Map<str, str>) -> Signe
     if names.is_empty() || (keys.lookup(names[0]) ?? "").is_empty() {
         fail .NotConfigured { module: module.clone(), why: "signing needs a key, and the first one is missing or empty" }
     }
-    let headers = [h.clone() for h in req.headers if !std.text.eq_ignore_ascii_case(h.name, TEMPER_SIGNATURE)]
+    let key_headers: Vec<str> = ["X-Key-${name.replace("_", "-")}" for name in names]
+    let headers = [h.clone() for h in req.headers if !std.text.eq_ignore_ascii_case(h.name, TEMPER_SIGNATURE) && !key_headers.any({ kh => std.text.eq_ignore_ascii_case(h.name, kh) })]
     for name in names { headers.push(Header { name: "X-Key-${name.replace("_", "-")}", value: keys.lookup(name) ?? "" }) }
     let tag = std.crypto.hmac_sha256(std.bytes.of_str(keys.lookup(names[0]) ?? ""), std.bytes.of_str(signed_text(req)))
     headers.push(Header { name: TEMPER_SIGNATURE, value: "sha256=${std.enc.hex_str(tag)}" })
@@ -68,8 +69,14 @@ pub fn sign_by_params(module: str, req: WireRequest, keys: Map<str, str>, params
         // Anyone can sign with an empty key.
         if key.is_empty() || !(parts[0] is "header" | "hmac" | "prefix") { fail .NotConfigured { module: module.clone(), why: "the parameter `$name` needs the automaton's own module" } }
         if parts[0] == "prefix" { continue }
+        let target_header = params.lookup(name) ?? ""
+        if ["Host", "Connection", "Content-Length", "Transfer-Encoding"].any({ own => std.text.eq_ignore_ascii_case(target_header, own) }) {
+            fail .ExecutionFailed { module: module.clone(), why: "the parameter `$name` names a framing header that no request may override" }
+        }
+        // Never let a per-request header conflict with or shadow an auth header injected from secrets.
+        headers = [h.clone() for h in headers if !std.text.eq_ignore_ascii_case(h.name, target_header)]
         let said: str = if parts[0] == "header" { key } else { std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(req.body))) }
-        headers.push(Header { name: params.lookup(name) ?? "", value: "${params.lookup("prefix_$key_name") ?? ""}$said" })
+        headers.push(Header { name: target_header, value: "${params.lookup("prefix_$key_name") ?? ""}$said" })
     }
     let signed = SignedRequest { method: req.method.clone(), path: req.path.clone(), headers, body: req.body.clone() }
     if !is_sendable(signed) { fail .ExecutionFailed { module: module.clone(), why: "the request or a key has a character that no request may carry" } }

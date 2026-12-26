@@ -381,12 +381,16 @@ priv fn follow_digest(f: FollowOn, exprs: Vec<str>) -> str {
             put_assigns(mut c, inputs, exprs)
             put_paths(mut c, paths)
         },
-        .CallEgress { egress, inputs, paths } => {
+        .CallEgress { egress, inputs, paths, extract } => {
             // Canonical tag kept as "call_outside" for backward bundle_hash compatibility.
             put_str(mut c, "call_outside")
             put_str(mut c, egress)
             put_assigns(mut c, inputs, exprs)
             put_paths(mut c, paths)
+            if !extract.is_empty() {
+                put_str(mut c, "extract")
+                put_params(mut c, extract)
+            }
         },
         .RunModule { mod_name, inputs, paths } => {
             put_str(mut c, "run_module")

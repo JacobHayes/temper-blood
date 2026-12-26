@@ -448,7 +448,7 @@ fn Here.write(here: Here, rec: temper_ir.RecordIr, work: Work, made: Made, is_ne
                 for each in here.app.imports { if each.alias == alias { other = each.app.clone() } }
                 Parcel { kind: "send_to_app", target: other, record: target_record.clone(), id: target_id.clone(), move_name: move_name.clone(), inputs: fields_json(inputs), paths: paths.clone() }
             },
-            .CallEgress { egress, inputs, paths } => Parcel { kind: "call_outside", target: egress.clone(), inputs: fields_json(inputs), paths: paths.clone() },
+            .CallEgress { egress, inputs, paths, extract } => Parcel { kind: "call_outside", target: egress.clone(), inputs: egress_inputs_json(inputs, extract), paths: paths.clone() },
             .RunModule { mod_name, inputs, paths } => Parcel { kind: "run_module", target: mod_name.clone(), inputs: fields_json(inputs), paths: paths.clone() },
             // `run_all` changes the grant itself, with what follows from that.
             .ChangeGrant { .. } => continue,
@@ -460,6 +460,14 @@ fn Here.write(here: Here, rec: temper_ir.RecordIr, work: Work, made: Made, is_ne
 }
 
 // ---- One move and all it sets off in this automaton
+
+priv fn egress_inputs_json(inputs: [temper_ir.FieldVal], extract: [temper_ir.ConfigParam]) -> str {
+    if extract.is_empty() { return fields_json(inputs) }
+    let members: Vec<(str, str)> = [(f.name.clone(), value_json(f.value)) for f in inputs if f.name != "extract"]
+    let ext_members: Vec<(str, str)> = [(p.name.clone(), std.json.encode(p.value)) for p in extract]
+    members.push(("extract", object(ext_members)))
+    object(members)
+}
 
 /// A message from one record to another of the same automaton. `from` is the move that sent it, and `n` its place
 /// among that move's effects.

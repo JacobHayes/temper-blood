@@ -441,3 +441,31 @@ test "a server's answer is read whole or not at all" {
 }
 
 priv fn canned(port: u16, n: u64) -> RunnerConfig { .Http { host: "127.0.0.1", port, path: "/$n", timeout_ms: 5_000, max_output_bytes: 65_536 } }
+
+
+test "sign_by_params and sign_builtin strip conflicting per-request auth headers and reject framing targets" {
+    let keys: Map<str, str> = Map.new()
+    keys.insert("token", "real_secret_token")
+    let spoofed = WireRequest {
+        method: "POST",
+        path: "/v1/run",
+        headers: [
+            Header { name: "authorization", value: "Bearer SPOOFED" },
+            Header { name: "X-Key-token", value: "SPOOFED_KEY" },
+            Header { name: "X-Tensorlake-Sandbox-Id", value: "sbx_1" },
+        ],
+        body: "{}",
+    }
+    let signed = sign_by_params("auth", spoofed, keys, told([("header_token", "Authorization"), ("prefix_token", "Bearer ")]))?
+    assert signed.headers.filter({ h => std.text.eq_ignore_ascii_case(h.name, "Authorization") }) == [Header { name: "Authorization", value: "Bearer real_secret_token" }]
+    assert signed.headers.contains(Header { name: "X-Tensorlake-Sandbox-Id", value: "sbx_1" })
+
+    // Framing / hop-by-hop targets are rejected.
+    for bad_hdr in ["Host", "Connection", "Content-Length", "Transfer-Encoding"] {
+        assert error_in(try sign_by_params("auth", spoofed, keys, told([("header_token", bad_hdr.clone())]))) is .ExecutionFailed { .. }
+    }
+
+    // sign_builtin strips conflicting X-Key-* header.
+    let built = sign_builtin("auth", spoofed, keys)?
+    assert built.headers.filter({ h => std.text.eq_ignore_ascii_case(h.name, "X-Key-token") }) == [Header { name: "X-Key-token", value: "real_secret_token" }]
+}

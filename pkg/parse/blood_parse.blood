@@ -177,6 +177,21 @@ priv fn bp_attr_val_inner(mut p: BParser) -> BAttrVal fails { ParseError } {
         },
         .LBracket => {
             let _ = p.bump()
+            if (p.peek().kind is .Ident(_) | .Str(_)) && p.peek_at(1).kind == .Colon {
+                let entries: Vec<(str, BAttrVal)> = []
+                while !p.is_eof() && p.peek().kind != .RBracket {
+                    let k = match p.peek().kind {
+                        .Str(s) => { let s2 = s.clone(); let _ = p.bump(); s2 },
+                        _ => p.expect_ident()?,
+                    }
+                    let _ = p.expect(.Colon)?
+                    let v = bp_attr_val(mut p)?
+                    entries.push((k, v))
+                    if !p.eat(.Comma) { break }
+                }
+                let _ = p.expect(.RBracket)?
+                return .Map(entries)
+            }
             let items: Vec<BAttrVal> = []
             while !p.is_eof() && p.peek().kind != .RBracket {
                 items.push(bp_attr_val(mut p)?)

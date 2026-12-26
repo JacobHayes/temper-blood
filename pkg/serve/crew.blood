@@ -190,15 +190,24 @@ priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_
     })?
 }
 
+/// Maximum UTF-8 bytes of a scrubbed non-2xx error body preview passed to `failed` moves.
+priv const ERROR_BODY_MAX: u64 = 1_024
+
 /// Have the request signed if its egress wants that, send it, and say what came of it.
 priv fn make_call(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
     let (request, until_ms) = signed_request(runner, call, end_ms) catch { Unsigned { outcome, why } => return ended(call, outcome, "{}", .Some(why)) }
     let answer = send_through(call, request, until_ms) catch { e => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")) }
     // Any other status is the egress's word that it did not do what was asked.
-    if answer.status < 200 || answer.status >= 300 { return ended(call, .Failed, "{}", .None) }
-    let members = answer_members(answer.body)
+    if answer.status < 200 || answer.status >= 300 {
+        return ended(call, .Failed, error_answer(answer, call, request), .None)
+    }
+    let raw_members = if is_event_stream(answer) { sse_members(answer.body) } else { answer_members(answer.body) }
     // An egress that sends back what it got sends back its secret, and what it says goes into a record.
-    if temper_modules.holds_key(members, call.keys) { return ended(call, .Applied, "{}", .Some("its answer repeats a key, so nothing of it was kept")) }
+    if temper_modules.holds_key(raw_members, call.keys) { return ended(call, .Applied, "{}", .Some("its answer repeats a key, so nothing of it was kept")) }
+    let members = apply_extract(raw_members, call.extract)
+    if !call.extract.is_empty() && temper_modules.holds_key(members, call.keys) {
+        return ended(call, .Applied, "{}", .Some("its answer repeats a key, so nothing of it was kept"))
+    }
     ended(call, .Applied, members, .None)
 }
 
@@ -207,11 +216,193 @@ priv fn ended(call: Outbound, outcome: Outcome, answer: str, why: Option<str>) -
     .Settled { app: call.app.clone(), effect: call.effect.clone(), outcome, answer: answer.clone(), trouble }
 }
 
+/// A non-2xx response payload (`http_status` + scrubbed, truncated `error_body`) for `failed` moves.
+priv fn error_answer(answer: temper_remote.HttpResponse, call: Outbound, request: temper_modules.WireRequest) -> str {
+    let secrets: Vec<str> = []
+    for name in call.keys.keys_view() {
+        if call.keys.lookup(name) is .Some(key) && !key.is_empty() { secrets.push(key) }
+    }
+    let whole = secrets.len()
+    for h in request.headers {
+        for word in h.value.split(" ") {
+            if word.len() < SECRET_WORD_LEN || call.request.headers.any({ own => own.value.contains(word) }) { continue }
+            for i in 0..whole {
+                if secrets[i] != word && secrets[i].contains(word) { secrets.push(word.clone()) }
+            }
+        }
+    }
+    let secret_map: Map<str, str> = Map.new()
+    for i in 0..secrets.len() { secret_map.insert("$i", secrets[i].clone()) }
+    let scrubbed = std.text.from_utf8_lossy(answer.body)
+    for s in secrets { scrubbed = scrubbed.replace(s, "[redacted]") }
+    if temper_modules.holds_key(scrubbed, secret_map) { scrubbed = "" }
+    let preview = utf8_preview(scrubbed, ERROR_BODY_MAX)
+    let out = object([("http_status", "${answer.status}"), ("error_body", std.json.encode(preview))])
+    if temper_modules.holds_key(out, secret_map) {
+        return object([("http_status", "${answer.status}"), ("error_body", "\"\"")])
+    }
+    out
+}
+
+priv fn utf8_preview(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let end = max_bytes
+    while end > 0 && (text.byte(end) & 0xC0) == 0x80 { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn is_event_stream(answer: temper_remote.HttpResponse) -> bool {
+    let .Some(ct) = answer.header("Content-Type") else { return false }
+    std.text.eq_ignore_ascii_case(ct.split(";")[0].trim(), "text/event-stream")
+}
+
 /// An answer's body, if it is the JSON object a move can take its inputs from.
 priv fn answer_members(body: Vec<u8>) -> str {
     let text = std.text.from_utf8_slice(body.view_of()) catch { std.Malformed { .. } => return "{}" }
     let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return "{}" }
     if doc.root().is_object() { doc.root().encode() } else { "{}" }
+}
+
+/// Parse an SSE (`text/event-stream`) response body by merging all JSON-object `data:` frames in order.
+/// Later frames overwrite earlier top-level keys.
+priv fn sse_members(body: Vec<u8>) -> str {
+    let text = std.text.from_utf8_slice(body.view_of()) catch { std.Malformed { .. } => return "{}" }
+    let merged: Vec<(str, str)> = []
+    let event_data: Vec<str> = []
+    for raw_line in text.split("
+") {
+        let line = if raw_line.ends_with("
+") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if line.is_empty() {
+            flush_sse_event(event_data, mut merged)
+            event_data = []
+            continue
+        }
+        if line.starts_with("data:") {
+            let rest = line[5..]
+            let payload = if rest.starts_with(" ") { rest[1..].clone() } else { rest.clone() }
+            event_data.push(payload)
+        }
+    }
+    flush_sse_event(event_data, mut merged)
+    object(merged)
+}
+
+priv fn flush_sse_event(data_lines: Vec<str>, mut merged: Vec<(str, str)>) {
+    if data_lines.is_empty() { return }
+    let joined = std.text.join(data_lines, "
+").trim()
+    if merge_json_object(joined, mut merged) { return }
+    if data_lines.len() > 1 {
+        for line in data_lines {
+            let _ = merge_json_object(line.trim(), mut merged)
+        }
+    }
+}
+
+priv fn merge_json_object(payload: str, mut merged: Vec<(str, str)>) -> bool {
+    if payload.is_empty() { return false }
+    let doc = std.json.Doc.parse(payload) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    let fields = root.fields()
+    while fields.next(root) is .Some(member) {
+        set_member(mut merged, member.key_str(), member.value.encode())
+    }
+    true
+}
+
+priv fn set_member(mut members: Vec<(str, str)>, key: str, value_json: str) {
+    for i in 0..members.len() {
+        if members[i].0 == key {
+            members[i] = (key.clone(), value_json.clone())
+            return
+        }
+    }
+    members.push((key.clone(), value_json.clone()))
+}
+
+/// Apply `extract` mappings (`output_name -> "path1 | path2 | ..."`) to a JSON object response.
+/// Existing top-level members are preserved; each extracted name is set to the first non-null,
+/// non-empty-string match among its `|` fallback paths.
+priv fn apply_extract(members_json: str, extract: Vec<temper_ir.ConfigParam>) -> str {
+    if extract.is_empty() { return members_json.clone() }
+    let doc = std.json.Doc.parse(members_json) catch { std.json.Bad { .. } => return members_json.clone() }
+    let root = doc.root()
+    if !root.is_object() { return members_json.clone() }
+    let out = members_of(root)
+    for spec in extract {
+        for raw_alt in spec.value.split("|") {
+            let alt = raw_alt.trim()
+            if alt.is_empty() { continue }
+            if eval_json_path(root, alt) is .Some(val_json) {
+                set_member(mut out, spec.name.clone(), val_json)
+                break
+            }
+        }
+    }
+    object(out)
+}
+
+priv enum JsonPathStep { Field(str), Index(u64) }
+
+priv fn parse_json_path(path: str) -> Option<Vec<JsonPathStep>> {
+    if path.is_empty() { return .None }
+    let out: Vec<JsonPathStep> = []
+    let i: u64 = 0
+    let expect_field = false
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '.' {
+            if out.is_empty() || expect_field { return .None }
+            expect_field = true
+            i += 1
+        } else if b == '[' {
+            if expect_field { return .None }
+            i += 1
+            let start = i
+            while i < path.len() && path.byte(i) >= '0' && path.byte(i) <= '9' { i += 1 }
+            if i == start || i >= path.len() || path.byte(i) != ']' { return .None }
+            let idx = (try std.num.parse_u64(path[start..i])).ok()?
+            out.push(.Index(idx))
+            i += 1
+        } else {
+            let start = i
+            while i < path.len() && path.byte(i) != '.' && path.byte(i) != '[' && path.byte(i) != ']' { i += 1 }
+            if i == start || (i < path.len() && path.byte(i) == ']') { return .None }
+            let seg = path[start..i].clone()
+            out.push(.Field(seg))
+            expect_field = false
+        }
+    }
+    if out.is_empty() || expect_field { return .None }
+    .Some(out)
+}
+
+/// Evaluate a simple dot + `[index]` JSON path on `root`, returning encoded JSON if non-null and non-empty.
+priv fn eval_json_path(root: std.json.DocNode, path: str) -> Option<str> {
+    let steps = parse_json_path(path)?
+    eval_json_steps(root, steps, 0)
+}
+
+priv fn eval_json_steps(node: std.json.DocNode, steps: Vec<JsonPathStep>, at: u64) -> Option<str> {
+    if at >= steps.len() {
+        if node.is_null() { return .None }
+        if node.as_str() is .Some(s) && s.is_empty() { return .None }
+        return .Some(node.encode())
+    }
+    match steps[at] {
+        .Field(name) => {
+            if !node.is_object() { return .None }
+            let next = node.get(name)?
+            eval_json_steps(next, steps, at + 1)
+        },
+        .Index(idx) => {
+            if !node.is_array() { return .None }
+            let next = node.at(idx)?
+            eval_json_steps(next, steps, at + 1)
+        },
+    }
 }
 
 // ---- Waiting for a worker

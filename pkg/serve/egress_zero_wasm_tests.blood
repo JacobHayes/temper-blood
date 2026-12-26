@@ -1,0 +1,502 @@
+/// Zero-WASM (`RunnerConfig.Disabled`) `CallEgress` enhancements:
+/// - `Authorization: Bearer <secret>` via `@temper.egress` `params` (with and without explicit `signer`)
+/// - Per-request `headers` with CRLF / hop-by-hop / auth-spoof security enforcement
+/// - `Content-Type: text/event-stream` SSE frame merging & secret scrubbing
+/// - Nested JSON path + `|` fallback extraction (`extract`)
+/// - Non-2xx `http_status` + scrubbed `error_body` passed to `failed` moves (with 0-arg compatibility)
+namespace temper_serve
+
+const TL_SECRET: str = "tl_live_secret_98765"
+
+const TENSORLAKE_APP: str = r#"
+@temper.app(name: "tl_demo", roles: ["owner"])
+@temper.secret("tl_api_key")
+@temper.egress(
+    name: "tl_control",
+    scheme: "https",
+    host: "api.tensorlake.ai",
+    port: 443,
+    path_prefix: "/sandboxes/v2",
+    deadline_ms: 10000,
+    secrets: ["tl_api_key"],
+    params: [header_tl_api_key: "Authorization", prefix_tl_api_key: "Bearer "],
+)
+@temper.egress(
+    name: "tl_sandbox",
+    scheme: "https",
+    host: "sandbox.tensorlake.ai",
+    port: 443,
+    path_prefix: "/api/v1",
+    deadline_ms: 10000,
+    secrets: ["tl_api_key"],
+    params: { header_tl_api_key: "Authorization", prefix_tl_api_key: "Bearer " },
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Sandbox moves [create, created, copy, copied, reconcile, reconciled, reconcile_nonzero, delete, delete_gone, delete_failed, mark_failed]")
+@temper.statement("permit role(owner) on Sandbox read *")
+
+pub enum SandboxStage {
+    Creating,
+    Ready,
+    Copying,
+    Copied,
+    Reconciling,
+    Reconciled,
+    Deleting,
+    Deleted,
+    Failed,
+}
+
+@derive(temper.Entity)
+pub struct Sandbox {
+    pub stage: SandboxStage,
+    pub sandbox_id: String,
+    pub sandbox_url: String,
+    pub last_line: String,
+    pub last_exit_code: i64,
+    pub last_http_status: i64,
+    pub last_error: String,
+}
+
+@derive(temper.Transitions)
+impl Sandbox {
+    @temper.action
+    pub fn create(name: String) -> Sandbox {
+        if name == "" { fail "name required" }
+        temper.call_egress("tl_control", {
+            method: "POST",
+            path: "/sandboxes",
+            body: "{\"name\":\"pg\"}",
+        }, extract: {
+            sandbox_id: "sandbox_id | id",
+            sandbox_url: "sandbox_url | ingress_endpoint",
+        }, applied: ["created"], failed: ["mark_failed"])
+        Sandbox {
+            stage: SandboxStage.Creating,
+            sandbox_id: "",
+            sandbox_url: "",
+            last_line: "",
+            last_exit_code: -1,
+            last_http_status: 0,
+            last_error: "",
+        }
+    }
+
+    @temper.action
+    pub fn created(mut self, sandbox_id: String, sandbox_url: String, ctx: temper.Context) {
+        if self.stage != SandboxStage.Creating || !ctx.by_effect_answer() { fail "no" }
+        self.stage = SandboxStage.Ready
+        self.sandbox_id = sandbox_id
+        self.sandbox_url = sandbox_url
+    }
+
+    @temper.action
+    pub fn copy(mut self) {
+        if self.stage != SandboxStage.Ready { fail "not ready" }
+        temper.call_egress("tl_control", {
+            method: "POST",
+            path: format("/sandboxes/{}/copy?times=1", self.sandbox_id),
+            body: "",
+        }, extract: {
+            sandbox_id: "sandboxes[0].sandbox_id | sandboxes[0].id | sandbox_id | id",
+            sandbox_url: "sandboxes[0].sandbox_url | sandbox_url | ingress_endpoint",
+        }, applied: ["copied"], failed: ["mark_failed"])
+        self.stage = SandboxStage.Copying
+    }
+
+    @temper.action
+    pub fn copied(mut self, sandbox_id: String, sandbox_url: String, ctx: temper.Context) {
+        if self.stage != SandboxStage.Copying || !ctx.by_effect_answer() { fail "no" }
+        self.stage = SandboxStage.Copied
+        self.sandbox_id = sandbox_id
+        self.sandbox_url = sandbox_url
+    }
+
+    @temper.action
+    pub fn reconcile(mut self) {
+        if self.stage != SandboxStage.Copied && self.stage != SandboxStage.Ready { fail "cannot reconcile" }
+        temper.call_egress("tl_sandbox", {
+            method: "POST",
+            path: "/processes/run",
+            headers: {
+                "X-Tensorlake-Sandbox-Id": self.sandbox_id,
+                "Authorization": "Bearer SPOOFED_TOKEN",
+                "Host": "evil.example.com",
+            },
+            body: "{\"command\":\"/usr/local/bin/pgd\"}",
+        }, applied: ["reconciled", "reconcile_nonzero"], failed: ["mark_failed"])
+        self.stage = SandboxStage.Reconciling
+    }
+
+    @temper.action
+    pub fn reconciled(mut self, exit_code: i64, line: Option<String>, ctx: temper.Context) {
+        if self.stage != SandboxStage.Reconciling || !ctx.by_effect_answer() { fail "no" }
+        if exit_code != 0 { fail "non-zero exit code" }
+        self.stage = SandboxStage.Reconciled
+        self.last_exit_code = exit_code
+        self.last_line = line ?? ""
+    }
+
+    @temper.action
+    pub fn reconcile_nonzero(mut self, exit_code: i64, line: Option<String>, ctx: temper.Context) {
+        if self.stage != SandboxStage.Reconciling || !ctx.by_effect_answer() { fail "no" }
+        self.stage = SandboxStage.Failed
+        self.last_exit_code = exit_code
+        self.last_line = line ?? ""
+    }
+
+    @temper.action
+    pub fn delete(mut self) {
+        if self.stage != SandboxStage.Reconciled && self.stage != SandboxStage.Ready && self.stage != SandboxStage.Failed { fail "cannot delete" }
+        temper.call_egress("tl_control", {
+            method: "DELETE",
+            path: format("/sandboxes/{}", self.sandbox_id),
+            body: "",
+        }, applied: ["delete_gone"], failed: ["delete_gone", "delete_failed"])
+        self.stage = SandboxStage.Deleting
+    }
+
+    @temper.action
+    pub fn delete_gone(mut self, http_status: Option<i64>, error_body: Option<String>, ctx: temper.Context) {
+        if self.stage != SandboxStage.Deleting || !ctx.by_effect_answer() { fail "no" }
+        if http_status != None && http_status != Some(404) { fail "not gone" }
+        self.stage = SandboxStage.Deleted
+        self.last_http_status = http_status ?? 200
+        self.last_error = error_body ?? ""
+    }
+
+    @temper.action
+    pub fn delete_failed(mut self, http_status: i64, error_body: Option<String>, ctx: temper.Context) {
+        if self.stage != SandboxStage.Deleting || !ctx.by_effect_answer() { fail "no" }
+        self.stage = SandboxStage.Failed
+        self.last_http_status = http_status
+        self.last_error = error_body ?? ""
+    }
+
+    @temper.action
+    pub fn mark_failed(mut self, ctx: temper.Context) {
+        if !ctx.by_effect_answer() { fail "no" }
+        self.stage = SandboxStage.Failed
+    }
+}
+"#
+
+priv fn tl_outbound_for(edges: Edges, target: str, inputs: str) -> Result<Outbound, CannotCall> needs { std.test.Asserts } {
+    let res = temper_admit.admit_spec(TENSORLAKE_APP, 1, temper_admit.AdmitConfig.default())
+    let .Ok(a) = res else {
+        std.test.fail_msg("TENSORLAKE_APP not admitted: ${std.text.show(res)}")
+        return .Err(CannotCall { why: "not admitted" })
+    }
+    let effect = temper_sqldb.Effect {
+        record: "Sandbox", id: "s1", seq: 1, n: 0, kind: .CallEgress, target: target.clone(),
+        target_record: "", target_id: "", move_name: "", inputs: inputs.clone(),
+        paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
+    }
+    try outbound(a.app, edges.overrides, edges.vault, effect)
+}
+
+test "zero-WASM egress params Bearer auth and per-request header security invariants" {
+    let edges = Edges.none()
+    edges.vault.insert("tl_api_key", TL_SECRET.clone())
+    edges.overrides.insert("tl_sandbox", Origin { scheme: "http", host: "127.0.0.1", port: 9090 })
+
+    // 1. Per-request X-Tensorlake-Sandbox-Id is preserved; Host, Connection, Content-Length, Transfer-Encoding,
+    //    and spoofed Authorization (any case) are stripped before real Bearer auth is injected.
+    let ask = "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Tensorlake-Sandbox-Id\":\"sbx_42\",\"authorization\":\"Bearer EVIL\",\"Host\":\"evil.com\",\"Connection\":\"keep-alive\",\"Content-Length\":\"999\",\"Transfer-Encoding\":\"chunked\"},\"body\":\"{}\"}"
+    let .Ok(call) = tl_outbound_for(edges, "tl_sandbox", ask) else { std.test.fail_msg("expected outbound"); return }
+    assert call.signer.is_none()
+    let shown = shown_call(call)
+    assert has(shown, [
+        "POST http://127.0.0.1:9090/api/v1/processes/run",
+        "\nHost: 127.0.0.1:9090\n",
+        "\nX-Tensorlake-Sandbox-Id: sbx_42\n",
+        "\nAuthorization: Bearer tl_live_secret_98765\n",
+    ])
+    assert !shown.contains("EVIL") && !shown.contains("evil.com") && !shown.contains("X-Key-")
+    assert !shown.contains("Connection:") && !shown.contains("Content-Length:") && !shown.contains("Transfer-Encoding:")
+
+    // 2. CRLF injection and invalid header names/values are rejected outright.
+    for bad_ask in [
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Tensorlake-Sandbox-Id\":\"sbx\\r\\nX-Injected: yes\"}}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Tensorlake-Sandbox-Id\":\"sbx\\nX-Injected: yes\"}}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Bad\\r\\nName\":\"v\"}}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"Bad Name\":\"v\"}}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Null\":\"a\\u0000b\"}}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":\"not-an-object\"}",
+        "{\"method\":\"POST\",\"path\":\"/processes/run\",\"headers\":{\"X-Num\":123}}",
+    ] {
+        assert tl_outbound_for(edges, "tl_sandbox", bad_ask).is_err()
+    }
+}
+
+test "SSE parsing merges JSON data frames in order and ignores non-JSON or comments" {
+    let body = bytes(": keepalive\r\nevent: log\r\ndata: {\"line\":\"step 1\",\"exit_code\":1}\r\n\r\ndata: not-json\r\n\r\ndata: {\"line\":\"step 2\"}\r\n\r\ndata: {\"exit_code\":0}\r\n\r\n")
+    let merged = sse_members(body)
+    assert merged == "{\"line\":\"step 2\",\"exit_code\":0}"
+
+    // Also handles consecutive data: lines without a blank line separator.
+    let compact = bytes("data: {\"line\":\"ok\"}\ndata: {\"exit_code\":0}\n")
+    assert sse_members(compact) == "{\"line\":\"ok\",\"exit_code\":0}"
+}
+
+test "nested JSON path and pipe-fallback extraction handles arrays, aliases, nulls, and empties" {
+    let copy_resp = "{\"source_sandbox_id\":\"sbx_0\",\"sandboxes\":[{\"sandbox_id\":\"sbx_copy\",\"status\":\"running\",\"sandbox_url\":\"https://sbx_copy.sandbox.tensorlake.ai\"}]}"
+    let specs: Vec<temper_ir.ConfigParam> = [
+        temper_ir.ConfigParam { name: "sandbox_id", value: "sandboxes[0].sandbox_id | sandboxes[0].id | sandbox_id | id" },
+        temper_ir.ConfigParam { name: "status", value: "sandboxes[0].status | status" },
+        temper_ir.ConfigParam { name: "sandbox_url", value: "sandboxes[0].sandbox_url | sandbox_url | ingress_endpoint" },
+    ]
+    let extracted = apply_extract(copy_resp, specs)
+    assert has(extracted, [
+        "\"sandbox_id\":\"sbx_copy\"",
+        "\"status\":\"running\"",
+        "\"sandbox_url\":\"https://sbx_copy.sandbox.tensorlake.ai\"",
+    ])
+
+    // Fallback when sandbox_id is null or empty string and array is empty.
+    let alias_resp = "{\"sandboxes\":[],\"sandbox_id\":\"\",\"id\":\"sbx_alias\",\"sandbox_url\":null,\"ingress_endpoint\":\"https://sbx_alias.sandbox.tensorlake.ai\",\"size_bytes\":0}"
+    let specs2: Vec<temper_ir.ConfigParam> = [
+        temper_ir.ConfigParam { name: "sandbox_id", value: "sandboxes[0].sandbox_id | sandbox_id | id" },
+        temper_ir.ConfigParam { name: "sandbox_url", value: "sandbox_url | ingress_endpoint" },
+        temper_ir.ConfigParam { name: "size", value: "size_bytes" },
+    ]
+    let extracted2 = apply_extract(alias_resp, specs2)
+    assert has(extracted2, [
+        "\"sandbox_id\":\"sbx_alias\"",
+        "\"sandbox_url\":\"https://sbx_alias.sandbox.tensorlake.ai\"",
+        "\"size\":0",
+    ])
+}
+
+test "non-2xx error_answer scrubs raw and JSON-escaped secrets and truncates UTF-8 safely" {
+    let keys: Map<str, str> = Map.new()
+    keys.insert("tl_api_key", TL_SECRET.clone())
+    let effect = temper_sqldb.Effect {
+        record: "Sandbox", id: "s1", seq: 1, n: 0, kind: .CallEgress, target: "tl_control",
+        target_record: "", target_id: "", move_name: "", inputs: "{}",
+        paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
+    }
+    let req = temper_modules.WireRequest { method: "DELETE", path: "/sandboxes/s1", headers: [], body: "" }
+    let call = Outbound { app: "tl_demo", effect, site: "http://x", prefix: "", request: req.clone(), keys, signer: .None, deadline_ms: 1 }
+
+    // Raw secret in 404 body is scrubbed to [redacted].
+    let ans404 = error_answer(temper_remote.HttpResponse { status: 404, headers: [], body: bytes("gone for $TL_SECRET!") }, call, req)
+    assert has(ans404, ["\"http_status\":404", "[redacted]"]) && !ans404.contains(TL_SECRET)
+
+    // JSON-escaped secret in 500 body is caught by holds_key and blanked.
+    let escaped_body = bytes("{\"error\":\"\\u0074l_live_secret_98765\"}")
+    let ans500 = error_answer(temper_remote.HttpResponse { status: 500, headers: [], body: escaped_body }, call, req)
+    assert ans500 == "{\"http_status\":500,\"error_body\":\"\"}"
+
+    // Long multi-byte UTF-8 body is truncated without invalid UTF-8.
+    let long_utf8 = "é".repeat(700)
+    let ans502 = error_answer(temper_remote.HttpResponse { status: 502, headers: [], body: bytes(long_utf8) }, call, req)
+    assert has(ans502, ["\"http_status\":502"])
+    let doc = std.json.Doc.parse(ans502)?
+    assert doc.root().get("error_body") is .Some(eb) && (eb.as_str() ?? "").len() <= ERROR_BODY_MAX
+}
+
+/// Serve a scripted list of HTTP responses on `listener` and return every received request.
+priv fn serve_scripted(listener: std.os.Fd, replies: Vec<str>) -> Vec<Asked> needs { std.sys.Net, std.sys.Poll } {
+    let seen: Vec<Asked> = []
+    for reply in replies {
+        let .Some(fd) = next_caller(listener) else { break }
+        defer std.sys.Net.close_quiet(move fd)
+        let .Some(asked) = read_from(fd) else { break }
+        seen.push(asked)
+        let _ = (try send_text(fd, reply)).is_ok()
+    }
+    seen
+}
+
+priv fn http_reply(status: str, content_type: str, body: str) -> str {
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+test "end-to-end zero-WASM Tensorlake lifecycle: create, nested copy, SSE reconcile, and 404 idempotent delete" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-tl-2a")?
+        defer std.r#test.TempDir.close(move dir)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+
+        let edges = Edges.none()
+        edges.vault.insert("tl_api_key", TL_SECRET.clone())
+        edges.overrides.insert("tl_control", Origin { scheme: "http", host: "127.0.0.1", port })
+        edges.overrides.insert("tl_sandbox", Origin { scheme: "http", host: "127.0.0.1", port })
+
+        let replies: Vec<str> = [
+            // 1. s1 create -> uses alias fields `id` and `ingress_endpoint`
+            http_reply("200 OK", "application/json", "{\"id\":\"sbx_root\",\"status\":\"running\",\"ingress_endpoint\":\"https://sbx_root.sandbox.tensorlake.ai\"}"),
+            // 2. s1 copy -> nested `sandboxes[0]`
+            http_reply("200 OK", "application/json", "{\"source_sandbox_id\":\"sbx_root\",\"sandboxes\":[{\"sandbox_id\":\"sbx_fork\",\"status\":\"running\",\"sandbox_url\":\"https://sbx_fork.sandbox.tensorlake.ai\"}]}"),
+            // 3. s1 reconcile -> SSE exit_code 0
+            http_reply("200 OK", "text/event-stream; charset=utf-8", "data: {\"line\":\"reconciling pgd...\"}\n\ndata: {\"exit_code\":0}\n\n"),
+            // 4. s1 delete -> HTTP 404 with secret echoed in body -> idempotent Deleted + scrubbed error
+            http_reply("404 Not Found", "application/json", "{\"error\":\"sandbox not found (token $TL_SECRET)\"}"),
+            // 5. s2 create -> Ready
+            http_reply("200 OK", "application/json", "{\"sandbox_id\":\"sbx_2\",\"sandbox_url\":\"https://sbx_2.sandbox.tensorlake.ai\"}"),
+            // 6. s2 reconcile -> SSE non-zero exit_code 2 -> reconcile_nonzero -> Failed
+            http_reply("200 OK", "text/event-stream", "data: {\"line\":\"pgd error\"}\n\ndata: {\"exit_code\":2}\n\n"),
+            // 7. s3 create -> Ready
+            http_reply("200 OK", "application/json", "{\"sandbox_id\":\"sbx_3\",\"sandbox_url\":\"https://sbx_3.sandbox.tensorlake.ai\"}"),
+            // 8. s3 reconcile -> SSE echoing secret -> scrubbed to {}, falls back to mark_failed
+            http_reply("200 OK", "text/event-stream", "data: {\"line\":\"leak $TL_SECRET\"}\n\ndata: {\"exit_code\":0}\n\n"),
+        ]
+
+        let lines: Vec<Line> = [
+            Line { text: sent("POST /apps", "", TENSORLAKE_APP), want: "200 OK" },
+            // s1: create -> copy -> reconcile -> delete (404)
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/create", OWNER, "{\"name\":\"main\"}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/copy", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Copied\"" },
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Reconciled\"" },
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/delete", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Deleted\"" },
+            // s2: non-zero SSE exit_code
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s2/create", OWNER, "{\"name\":\"s2\"}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s2/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Failed\"" },
+            // s3: SSE echoing secret is scrubbed
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s3/create", OWNER, "{\"name\":\"s3\"}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /apps/tl_demo/Sandbox/s3/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Failed\"" },
+        ]
+
+        let at = dir.join("node")?
+        let (heard_opt, seen) = scope {
+            let mock = fork { serve_scripted(listener, replies) }
+            // Zero WASM / Zero Node.js: RunnerConfig.Disabled!
+            let h: Option<Vec<str>> = try converse(at, move edges, temper_modules.RunnerConfig.Disabled, lines)
+            (h, std.tasks.Task.join_ok(move mock))
+        }
+        let .Some(heard) = heard_opt else { std.test.fail_msg("converse failed"); return }
+
+        // Verify every outbound HTTP request received by mock Tensorlake.
+        std.test.assert_eq("mock request count", seen.len(), 8)
+        for req in seen {
+            std.test.assert_eq("Bearer auth on ${req.target}", req.said("Authorization"), "Bearer $TL_SECRET")
+            assert req.said("Host") == "127.0.0.1:$port"
+        }
+        assert seen[0].method == "POST" && seen[0].target == "/sandboxes/v2/sandboxes"
+        assert seen[1].method == "POST" && seen[1].target == "/sandboxes/v2/sandboxes/sbx_root/copy?times=1"
+        assert seen[2].method == "POST" && seen[2].target == "/api/v1/processes/run"
+        assert seen[2].said("X-Tensorlake-Sandbox-Id") == "sbx_fork"
+        assert seen[3].method == "DELETE" && seen[3].target == "/sandboxes/v2/sandboxes/sbx_fork"
+
+        // Verify extracted fields, SSE fields, 404 idempotent delete, and secret scrubbing.
+        assert has(heard[2], ["\"sandbox_id\":\"sbx_root\"", "\"sandbox_url\":\"https://sbx_root.sandbox.tensorlake.ai\""])
+        assert has(heard[4], ["\"sandbox_id\":\"sbx_fork\"", "\"sandbox_url\":\"https://sbx_fork.sandbox.tensorlake.ai\""])
+        assert has(heard[6], ["\"stage\":\"Reconciled\"", "\"last_exit_code\":0", "\"last_line\":\"reconciling pgd...\""])
+        assert has(heard[8], ["\"stage\":\"Deleted\"", "\"last_http_status\":404", "[redacted]"])
+        assert has(heard[12], ["\"stage\":\"Failed\"", "\"last_exit_code\":2", "\"last_line\":\"pgd error\""])
+        assert has(heard[16], ["\"stage\":\"Failed\"", "\"last_line\":\"\""])
+
+        // Secret must NEVER appear in any client response!
+        for resp in heard {
+            assert !resp.contains(TL_SECRET)
+        }
+    }
+}
+
+
+test "explicit signer with params under RunnerConfig.Disabled sends Bearer auth and 0-arg on_err still settles on non-2xx" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let spec = r#"
+@temper.app(name: "explicit_signer_demo", roles: ["owner"])
+@temper.module(name: "bearer", source_hash: "", form: Signing)
+@temper.secret("tl_api_key")
+@temper.egress(
+    name: "tl_api",
+    scheme: "https",
+    host: "api.tensorlake.ai",
+    port: 443,
+    path_prefix: "/v2",
+    deadline_ms: 10000,
+    signer: "bearer",
+    secrets: ["tl_api_key"],
+    params: [header_tl_api_key: "Authorization", prefix_tl_api_key: "Bearer "],
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Job moves [start, done, failed]")
+@temper.statement("permit role(owner) on Job read *")
+
+pub enum JobStage { Running, Done, Failed }
+
+@derive(temper.Entity)
+pub struct Job {
+    pub stage: JobStage,
+    pub res: String,
+}
+
+@derive(temper.Transitions)
+impl Job {
+    @temper.action
+    pub fn start() -> Job {
+        temper.call_egress("tl_api", {
+            method: "POST",
+            path: "/run",
+            headers: { "Authorization": "Bearer SPOOFED", "X-Job": "j1" },
+            body: "{}",
+        }, applied: ["done"], failed: ["failed"])
+        Job { stage: JobStage.Running, res: "" }
+    }
+
+    @temper.action
+    pub fn done(mut self, res: String, ctx: temper.Context) {
+        if self.stage != JobStage.Running || !ctx.by_effect_answer() { fail "no" }
+        self.stage = JobStage.Done
+        self.res = res
+    }
+
+    @temper.action
+    pub fn failed(mut self, ctx: temper.Context) {
+        if self.stage != JobStage.Running || !ctx.by_effect_answer() { fail "no" }
+        self.stage = JobStage.Failed
+    }
+}
+"#
+        let dir = std.r#test.TempDir.with_prefix("temper-tl-signer")?
+        defer std.r#test.TempDir.close(move dir)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+
+        let edges = Edges.none()
+        edges.vault.insert("tl_api_key", TL_SECRET.clone())
+        edges.overrides.insert("tl_api", Origin { scheme: "http", host: "127.0.0.1", port })
+
+        let replies: Vec<str> = [
+            http_reply("200 OK", "application/json", "{\"res\":\"ok\"}"),
+            http_reply("503 Service Unavailable", "application/json", "{\"error\":\"upstream busy\"}"),
+        ]
+        let lines: Vec<Line> = [
+            Line { text: sent("POST /apps", "", spec), want: "200 OK" },
+            Line { text: sent("POST /apps/explicit_signer_demo/Job/j1/start", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/explicit_signer_demo/Job/j1", OWNER, ""), want: "\"stage\":\"Done\"" },
+            Line { text: sent("POST /apps/explicit_signer_demo/Job/j2/start", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /apps/explicit_signer_demo/Job/j2", OWNER, ""), want: "\"stage\":\"Failed\"" },
+        ]
+        let at = dir.join("node")?
+        let (heard_opt, seen) = scope {
+            let mock = fork { serve_scripted(listener, replies) }
+            let h: Option<Vec<str>> = try converse(at, move edges, temper_modules.RunnerConfig.Disabled, lines)
+            (h, std.tasks.Task.join_ok(move mock))
+        }
+        let .Some(heard) = heard_opt else { std.test.fail_msg("converse failed"); return }
+        std.test.assert_eq("explicit signer mock requests", seen.len(), 2)
+        for req in seen {
+            std.test.assert_eq("Bearer auth", req.said("Authorization"), "Bearer $TL_SECRET")
+            assert req.said("X-Job") == "j1"
+        }
+        assert has(heard[2], ["\"stage\":\"Done\"", "\"res\":\"ok\""])
+        assert has(heard[4], ["\"stage\":\"Failed\""])
+    }
+}
