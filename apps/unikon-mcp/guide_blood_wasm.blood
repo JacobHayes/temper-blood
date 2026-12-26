@@ -105,7 +105,7 @@ pub fn answer(envelope: [u8], mut room: [u8]) -> u64 {
 }
 ```
 
-Build it with Blood 0.0.20. `BLOOD_CC` names a clang that can build wasm32, and `BLOOD_WASM_LD` a wasm-ld:
+Build it with Blood 0.0.23. `BLOOD_CC` names a clang that can build wasm32, and `BLOOD_WASM_LD` a wasm-ld:
 
 ```sh
 blood build glue --target wasm32-unknown-unknown --emit cdylib --release -o price.wasm
@@ -142,7 +142,7 @@ Run the same inputs through both sides and compare the answers before you rely o
 
 Temper proves the app's rules around a module, and nothing about what is inside it. The module's answer counts as any value at all, and the rules must hold for all of them. That is often enough: put what must hold in a guard or an invariant.
 
-**Lean 4 is an extra, only where being wrong costs a lot** (money, safety, a ranking people care about). Neither Blood 0.0.20 nor Temper runs Lean, so it is a step you do yourself:
+**Lean 4 is an extra, only where being wrong costs a lot** (money, safety, a ranking people care about). Neither Blood 0.0.23 nor Temper runs Lean, so it is a step you do yourself:
 
 1. Keep the core a small pure function, such as `price_of`.
 2. Write the same function in Lean 4 and prove what matters there: that it never falls below zero, that more pages never cost less, that a replay ends the same.
