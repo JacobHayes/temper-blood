@@ -24,7 +24,7 @@ pub enum EmittedFollowOn {
         inputs: Vec<temper_ir.FieldVal>,
         paths: temper_ir.EffectPaths,
     },
-    CallOutside { destination: str, inputs: Vec<temper_ir.FieldVal>, paths: temper_ir.EffectPaths },
+    CallEgress { egress: str, inputs: Vec<temper_ir.FieldVal>, paths: temper_ir.EffectPaths },
     RunModule { mod_name: str, inputs: Vec<temper_ir.FieldVal>, paths: temper_ir.EffectPaths },
     /// Gives the user `holder` what is granted, up to `expiry_ms` if there is an end, or with `take` takes it back.
     ChangeGrant { take: bool, holder: str, what: temper_ir.Grantable, expiry_ms: Option<i64>, paths: temper_ir.EffectPaths },
@@ -286,8 +286,8 @@ priv fn emit_all(
                 inputs: assigned(pool, inputs, env, mut memo)?,
                 paths: paths.clone(),
             }),
-            .CallOutside { destination, inputs, paths } => out.push(.CallOutside {
-                destination: destination.clone(),
+            .CallEgress { egress, inputs, paths } => out.push(.CallEgress {
+                egress: egress.clone(),
                 inputs: assigned(pool, inputs, env, mut memo)?,
                 paths: paths.clone(),
             }),

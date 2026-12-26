@@ -6,13 +6,15 @@ priv fn describe(app: temper_ir.AppIr) -> str {
     let lines: Vec<str> = ["app ${app.name} v${app.version}"]
     for r in app.records { describe_record(app, r, mut lines) }
     for r in app.rules { lines.push(rule_line(app, r)) }
-    for d in app.doors { lines.push("door $d") }
+    for s in app.secrets { lines.push("secret $s") }
+    for e in app.egresses { lines.push("egress $e") }
+    for i in app.ingresses { lines.push("ingress $i") }
     lines.push("roles ${app.roles}, groups ${app.groups}, agent kinds ${app.agent_kinds}")
     for i in app.imports { lines.push("import $i") }
     for m in app.modules { lines.push("module $m") }
     for s in app.statements { lines.push("${s.decide} ${s.who} ${s.what} ${s.when}") }
     let text = std.text.join(lines, "\n")
-    for owner in ["FieldType", "BinaryOp", "UnaryOp", "RuleKind", "MarkIr", "DoorDecl", "ModuleForm", "Decide", "Who", "What", "When", "AppChangeKind", "Cause", "EachKind", "AppPart", "Option"] {
+    for owner in ["FieldType", "BinaryOp", "UnaryOp", "RuleKind", "MarkIr", "ModuleForm", "Decide", "Who", "What", "When", "AppChangeKind", "Cause", "EachKind", "AppPart", "Option"] {
         text = text.replace("$owner.", "")
     }
     text
@@ -77,7 +79,7 @@ priv fn follow_on_text(app: temper_ir.AppIr, f: temper_ir.FollowOn) -> str {
             "send $target_record ${expr_text(app, target_id_expr)} $move_name(${assigns_text(app, inputs)}) ${paths_text(paths)}",
         .SendToApp { alias, target_record, target_id_expr, move_name, inputs, paths } =>
             "send $alias.$target_record ${expr_text(app, target_id_expr)} $move_name(${assigns_text(app, inputs)}) ${paths_text(paths)}",
-        .CallOutside { destination, inputs, paths } => "call $destination(${assigns_text(app, inputs)}) ${paths_text(paths)}",
+        .CallEgress { egress, inputs, paths } => "call $egress(${assigns_text(app, inputs)}) ${paths_text(paths)}",
         .RunModule { mod_name, inputs, paths } => "run $mod_name(${assigns_text(app, inputs)}) ${paths_text(paths)}",
         .ChangeGrant { take, holder, what, expiry, paths } =>
             "${if take { "take" } else { "give" }} $what ${expr_text(app, holder)} until ${expr_text(app, expiry)} ${paths_text(paths)}",

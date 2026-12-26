@@ -1,6 +1,6 @@
 namespace temper_parse
 
-// What the automaton's module declares: imports, modules, doors and the policy.
+// What the automaton's module declares: imports, modules, secrets, egresses, ingresses and the policy.
 
 /// Refuses a setting the IR has no place for, unless it is left empty.
 priv fn unset(file: File, entries: [Entry], name: str) fails { ParseError } {
@@ -62,7 +62,7 @@ priv fn contract_type(file: File, module: Module, named: Option<NodeId>) -> Opti
 }
 
 priv fn module_form(file: File, id: NodeId) -> temper_ir.ModuleForm fails { ParseError } {
-    if arg_of(file, id, "CallingModule") is .Some(doors) { return .Calling(texts_at(file, doors)?) }
+    if arg_of(file, id, "CallingModule") is .Some(egresses) { return .Calling(texts_at(file, egresses)?) }
     match name_at(file, id, "a module's form")? {
         "PureModule" => .Pure,
         "SigningModule" => .Signing,
@@ -71,66 +71,125 @@ priv fn module_form(file: File, id: NodeId) -> temper_ir.ModuleForm fails { Pars
     }
 }
 
-// ---- Doors
+// ---- Secrets, egresses and ingresses
 
-/// The doors, which a module declares as `doors` or as `integrations`. The two names mean the same.
-priv fn door_nodes(file: File, module: Module) -> Vec<NodeId> fails { ParseError } {
+/// Unified integration nodes declared as `integrations` or legacy `doors`.
+priv fn integration_nodes(file: File, module: Module) -> Vec<NodeId> fails { ParseError } {
     let .Some(other) = decl_of(module, "integrations") else { return listed(file, module, "doors")? }
     if decl_of(module, "doors").is_some() { fail wrong(other.pos, "`integrations` is another name for `doors`, and a module declares only one of them") }
     listed(file, module, "integrations")?
 }
 
-/// Each kind of door also has a shorter name, which the automatons that declare `integrations` use.
-priv fn door_kind(name: str) -> str {
-    match name { "Secret" => "KeyDoor", "Destination" => "DestinationDoor", "Route" => "RouteDoor", _ => name.clone() }
+/// Normalize primary (`Secret`, `Egress`, `Ingress`) and legacy (`KeyDoor`, `Destination`, `DestinationDoor`,
+/// `Route`, `RouteDoor`) integration constructor names.
+priv fn integration_kind(name: str) -> str {
+    match name {
+        "Secret" | "KeyDoor" => "Secret",
+        "Egress" | "Destination" | "DestinationDoor" => "Egress",
+        "Ingress" | "Route" | "RouteDoor" => "Ingress",
+        _ => name.clone(),
+    }
 }
 
-priv fn lower_doors(file: File, module: Module, app: temper_ir.AppIr) -> Vec<temper_ir.DoorDecl> fails { ParseError } {
-    let nodes = door_nodes(file, module)?
-    let taken: Vec<str> = []
-    let doors: Vec<temper_ir.DoorDecl> = []
-    let key_doors: Vec<str> = []
-    for id in nodes {
-        let built = built_at(file, id, "a door")?
-        if door_kind(built.name) != "KeyDoor" { continue }
-        key_doors.push(text_at(file, need(file, built.arg, settings(file, built.arg, "`${built.name}`", ["name"])?, "name")?)?)
+/// Unwrap either a bare `{ .. }` record or a constructor matching `want` (e.g. `Secret({ .. })` / `KeyDoor({ .. })`).
+priv fn unwrap_boundary(file: File, id: NodeId, want: str, what: str) -> NodeId fails { ParseError } {
+    if shape(file, id) is .Record { .. } { return id }
+    let built = built_at(file, id, what)?
+    if integration_kind(built.name) != want { fail wrong(pos_of(file, id), "expected $what, not `${built.name}`") }
+    built.arg
+}
+
+/// Require a setting by its primary name or its deprecated legacy alias, rejecting specs that provide both.
+priv fn need_alias(file: File, at: NodeId, entries: [Entry], primary: str, legacy: str) -> NodeId fails { ParseError } {
+    match (setting(entries, primary), setting(entries, legacy)) {
+        (.Some(_), .Some(dup)) => fail wrong(pos_of(file, dup), "give `$primary` or `$legacy`, not both"),
+        (.Some(id), .None) | (.None, .Some(id)) => id,
+        (.None, .None) => fail wrong(pos_of(file, at), "this leaves out `$primary`"),
     }
-    for id in nodes {
-        let built = built_at(file, id, "a door")?
+}
+
+priv fn lower_boundary(file: File, module: Module, mut app: temper_ir.AppIr) fails { ParseError } {
+    let secret_nodes = listed(file, module, "secrets")?
+    let egress_nodes = listed(file, module, "egresses")?
+    let ingress_nodes = listed(file, module, "ingresses")?
+    let unified = integration_nodes(file, module)?
+
+    let taken_secrets: Vec<str> = []
+    let taken_egresses: Vec<str> = []
+    let taken_ingresses: Vec<str> = []
+
+    // First pass: gather all declared secret names so egresses and ingresses can reference them in any order.
+    let secret_names: Vec<str> = []
+    for id in secret_nodes {
+        let at = unwrap_boundary(file, id, "Secret", "a secret")?
+        let decl = secret_decl(file, at)?
+        claim(mut taken_secrets, decl.name, pos_of(file, id), "secret")?
+        secret_names.push(decl.name.clone())
+        app.secrets.push(decl)
+    }
+    for id in unified {
+        let built = built_at(file, id, "an integration")?
+        if integration_kind(built.name) != "Secret" { continue }
+        let decl = secret_decl(file, built.arg)?
+        claim(mut taken_secrets, decl.name, pos_of(file, id), "secret")?
+        secret_names.push(decl.name.clone())
+        app.secrets.push(decl)
+    }
+
+    // Second pass: lower egresses and ingresses from both split lists and unified `integrations`/`doors`.
+    for id in egress_nodes {
+        let at = unwrap_boundary(file, id, "Egress", "an egress")?
+        let decl = egress_decl(file, at, secret_names)?
+        claim(mut taken_egresses, decl.name, pos_of(file, id), "egress")?
+        app.egresses.push(decl)
+    }
+    for id in ingress_nodes {
+        let at = unwrap_boundary(file, id, "Ingress", "an ingress")?
+        let decl = ingress_decl(file, at, secret_names, app)?
+        claim(mut taken_ingresses, decl.name, pos_of(file, id), "ingress")?
+        app.ingresses.push(decl)
+    }
+    for id in unified {
+        let built = built_at(file, id, "an integration")?
         let at = built.arg
-        let door = match door_kind(built.name) {
-            "KeyDoor" => key_door(file, at)?,
-            "DestinationDoor" => destination_door(file, at, key_doors)?,
-            "RouteDoor" => route_door(file, at, key_doors, app)?,
-            _ => fail wrong(pos_of(file, id), "the door `${built.name}` isn't supported"),
+        match integration_kind(built.name) {
+            "Secret" => {},
+            "Egress" => {
+                let decl = egress_decl(file, at, secret_names)?
+                claim(mut taken_egresses, decl.name, pos_of(file, id), "egress")?
+                app.egresses.push(decl)
+            },
+            "Ingress" => {
+                let decl = ingress_decl(file, at, secret_names, app)?
+                claim(mut taken_ingresses, decl.name, pos_of(file, id), "ingress")?
+                app.ingresses.push(decl)
+            },
+            _ => fail wrong(pos_of(file, id), "the integration `${built.name}` isn't supported"),
         }
-        let name = match door { .KeyDoor { name } | .DestinationDoor { name, .. } | .RouteDoor { name, .. } => name.clone() }
-        claim(mut taken, name, pos_of(file, id), "door")?
-        doors.push(door)
     }
+
+    let known_egresses = [e.name.clone() for e in app.egresses]
     for m in app.modules {
         let .Calling(called) = m.form else { continue }
         for name in called {
-            let known = [n.clone() for n in taken if !key_doors.contains(n)]
-            if !known.contains(name) { fail wrong(module.pos, "the module `${m.name}` calls `$name`, which no door names") }
+            if !known_egresses.contains(name) { fail wrong(module.pos, "the module `${m.name}` calls `$name`, which no egress names") }
         }
     }
-    doors
 }
 
-priv fn key_door(file: File, at: NodeId) -> temper_ir.DoorDecl fails { ParseError } {
-    .KeyDoor { name: text_at(file, need(file, at, settings(file, at, "`KeyDoor`", ["name"])?, "name")?)? }
+priv fn secret_decl(file: File, at: NodeId) -> temper_ir.SecretDecl fails { ParseError } {
+    temper_ir.SecretDecl { name: text_at(file, need(file, at, settings(file, at, "`Secret`", ["name"])?, "name")?)? }
 }
 
-priv fn destination_door(file: File, at: NodeId, key_doors: Vec<str>) -> temper_ir.DoorDecl fails { ParseError } {
-    let entries = settings(file, at, "`DestinationDoor`", [
-        "name", "deadline", "honours_keys", "may_carry_personal_data", "keeps_keys_for", "status_query",
-        "at_most_once", "reach", "middleware", "params", "keys",
+priv fn egress_decl(file: File, at: NodeId, secret_names: Vec<str>) -> temper_ir.EgressDecl fails { ParseError } {
+    let entries = settings(file, at, "`Egress`", [
+        "name", "deadline", "idempotent", "honours_keys", "may_carry_personal_data", "keeps_keys_for", "status_query",
+        "at_most_once", "reach", "signer", "middleware", "params", "secrets", "keys",
     ])?
     for name in ["keeps_keys_for", "status_query"] { unset(file, entries, name)? }
     let reach_node = need(file, at, entries, "reach")?
     let .Some(endpoint) = arg_of(file, reach_node, "ReachEndpoint") else {
-        fail wrong(pos_of(file, reach_node), "a door reaches a `ReachEndpoint({ .. })`: nothing else is supported")
+        fail wrong(pos_of(file, reach_node), "an egress reaches a `ReachEndpoint({ .. })`: nothing else is supported")
     }
     let reach = settings(file, endpoint, "`ReachEndpoint`", ["scheme", "host", "port", "path_prefix", "streamed"])?
     unset(file, reach, "streamed")?
@@ -143,47 +202,47 @@ priv fn destination_door(file: File, at: NodeId, key_doors: Vec<str>) -> temper_
     let port_node = need(file, endpoint, reach, "port")?
     let port = whole_number(file, port_node) ?? 0
     if port < 1 || port > 65535 { fail wrong(pos_of(file, port_node), "a port is a number from 1 to 65535") }
-    let middleware: Option<str> = match option_at(file, need(file, at, entries, "middleware")?)? {
+    let signer: Option<str> = match option_at(file, need_alias(file, at, entries, "signer", "middleware")?)? {
         .Some(id) => .Some(text_at(file, id)?),
         .None => .None,
     }
-    .DestinationDoor {
+    temper_ir.EgressDecl {
         name: text_at(file, need(file, at, entries, "name")?)?,
         scheme: scheme.clone(),
         host: text_at(file, need(file, endpoint, reach, "host")?)?,
         port: port.to_u16(),
         path_prefix: text_at(file, need(file, endpoint, reach, "path_prefix")?)?,
         deadline_ms: duration_at(file, need(file, at, entries, "deadline")?)?.to_u64(),
-        honours_keys: bool_at(file, need(file, at, entries, "honours_keys")?)?,
+        idempotent: bool_at(file, need_alias(file, at, entries, "idempotent", "honours_keys")?)?,
         may_carry_personal_data: bool_at(file, need(file, at, entries, "may_carry_personal_data")?)?,
         at_most_once: bool_at(file, need(file, at, entries, "at_most_once")?)?,
-        middleware,
-        keys: keys_at(file, need(file, at, entries, "keys")?, key_doors)?,
-        params: params_of_door(file, entries)?,
+        signer,
+        secrets: secrets_at(file, need_alias(file, at, entries, "secrets", "keys")?, secret_names)?,
+        params: config_params_of(file, entries)?,
     }
 }
 
-/// What a door's `params` tell its middleware, each name once.
-priv fn params_of_door(file: File, entries: [Entry]) -> Vec<temper_ir.DoorParam> fails { ParseError } {
-    let params: Vec<temper_ir.DoorParam> = []
+/// Static cleartext parameters passed to a signer or verifier, each name once.
+priv fn config_params_of(file: File, entries: [Entry]) -> Vec<temper_ir.ConfigParam> fails { ParseError } {
+    let params: Vec<temper_ir.ConfigParam> = []
     let .Some(list) = setting(entries, "params") else { return params }
     let taken: Vec<str> = []
     for id in list_at(file, list)? {
-        let its = settings(file, id, "a door's parameter", ["name", "value"])?
+        let its = settings(file, id, "a parameter", ["name", "value"])?
         let name = text_at(file, need(file, id, its, "name")?)?
         claim(mut taken, name, pos_of(file, id), "parameter")?
-        params.push(temper_ir.DoorParam { name, value: text_at(file, need(file, id, its, "value")?)? })
+        params.push(temper_ir.ConfigParam { name, value: text_at(file, need(file, id, its, "value")?)? })
     }
     params
 }
 
-/// A `RouteDoor` runs one move, `target_move` of `target_record`, or picks one of `moves` by what the
+/// An `Ingress` runs one move, `target_move` of `target_record`, or picks one of `moves` by what the
 /// request says.
-priv fn route_door(
-    file: File, at: NodeId, key_doors: Vec<str>, app: temper_ir.AppIr,
-) -> temper_ir.DoorDecl fails { ParseError } {
-    let entries = settings(file, at, "`RouteDoor`", [
-        "name", "path", "middleware", "params", "keys", "event_id", "moves", "target_record", "target_move",
+priv fn ingress_decl(
+    file: File, at: NodeId, secret_names: Vec<str>, app: temper_ir.AppIr,
+) -> temper_ir.IngressDecl fails { ParseError } {
+    let entries = settings(file, at, "`Ingress`", [
+        "name", "path", "verifier", "middleware", "params", "secrets", "keys", "event_id", "moves", "target_record", "target_move",
     ])?
     let moves: Vec<temper_ir.RouteMove> = []
     if setting(entries, "moves") is .Some(list) { for id in list_at(file, list)? { moves.push(route_move(file, app, id)?) } }
@@ -195,19 +254,19 @@ priv fn route_door(
         target_move = move_at(file, record, need(file, at, entries, "target_move")?)?
     } else {
         for name in ["target_record", "target_move"] {
-            if setting(entries, name) is .Some(id) { fail wrong(pos_of(file, id), "a door with `moves` has no `$name`: each of them says its own") }
+            if setting(entries, name) is .Some(id) { fail wrong(pos_of(file, id), "an ingress with `moves` has no `$name`: each of them says its own") }
         }
     }
     let event_id: Option<temper_ir.RequestPart> = .None
     if setting(entries, "event_id") is .Some(id) && option_at(file, id)? is .Some(part) { event_id = .Some(part_at(file, part)?) }
-    .RouteDoor {
+    temper_ir.IngressDecl {
         name: text_at(file, need(file, at, entries, "name")?)?,
         path: text_at(file, need(file, at, entries, "path")?)?,
-        middleware: text_at(file, need(file, at, entries, "middleware")?)?,
-        keys: keys_at(file, need(file, at, entries, "keys")?, key_doors)?,
+        verifier: text_at(file, need_alias(file, at, entries, "verifier", "middleware")?)?,
+        secrets: secrets_at(file, need_alias(file, at, entries, "secrets", "keys")?, secret_names)?,
         target_record,
         target_move,
-        params: params_of_door(file, entries)?,
+        params: config_params_of(file, entries)?,
         event_id,
         moves,
     }
@@ -216,7 +275,7 @@ priv fn route_door(
 /// `{ when: [{ part: FromBody("/type"), is: "paid" }], move: "pay", id: FromBody("/id"), inputs: [{ field: "sum", part: FromBody("/sum") }] }`.
 /// `record` says whose move it is, where several records have one of that name.
 priv fn route_move(file: File, app: temper_ir.AppIr, id: NodeId) -> temper_ir.RouteMove fails { ParseError } {
-    let entries = settings(file, id, "a door's move", ["when", "record", "move", "id", "inputs"])?
+    let entries = settings(file, id, "an ingress move", ["when", "record", "move", "id", "inputs"])?
     let when: Vec<(temper_ir.RequestPart, str)> = []
     for w in list_at(file, need(file, id, entries, "when")?)? {
         let its = settings(file, w, "a condition", ["part", "is"])?
@@ -258,10 +317,10 @@ priv fn part_at(file: File, id: NodeId) -> temper_ir.RequestPart fails { ParseEr
     .Body(pointer)
 }
 
-priv fn keys_at(file: File, id: NodeId, key_doors: Vec<str>) -> Vec<str> fails { ParseError } {
-    let keys = texts_at(file, id)?
-    for k in keys { if !key_doors.contains(k) { fail wrong(pos_of(file, id), "no `KeyDoor` is named `$k`") } }
-    keys
+priv fn secrets_at(file: File, id: NodeId, secret_names: Vec<str>) -> Vec<str> fails { ParseError } {
+    let secrets = texts_at(file, id)?
+    for k in secrets { if !secret_names.contains(k) { fail wrong(pos_of(file, id), "no secret is named `$k`") } }
+    secrets
 }
 
 /// The record named by the text at `id`.

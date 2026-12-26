@@ -35,7 +35,7 @@ test "a timer fires once, whichever store finds it, and is gone if its move is r
         let _ = one.db.exec("INSERT INTO __timers VALUES ('Probe', 'p1', 'timer/poll_cycle', 'tick_check', 8000, '{}', NULL)")?
         let stray = one.agenda(10)?.timers
         assert came(one.fire_timer(stray[0], 9_000)?) == "not made: Probe p1: `tick_check` by timer was refused: `tick_check` starts from Idle, and this Probe is Halted"
-        assert one.agenda(10)? == Agenda { timers: [], kinds: [.CallOutside] }
+        assert one.agenda(10)? == Agenda { timers: [], kinds: [.CallEgress] }
     }
 }
 
@@ -55,13 +55,13 @@ test "one store claims an effect at a time, and its first answer is the one that
         let _ = one.fire_timer(one.agenda(1)?.timers[0], 6_000)?
 
         assert one.claim_outbox([.RunModule, .SendToApp], 9, 6_000, 500)?.is_empty()
-        let first = one.claim_outbox([.CallOutside], 9, 6_000, 500)?
-        assert [told_of(e) for e in first] == ["Probe p1 2.0 EffectKind.CallOutside target_health again=false"]
+        let first = one.claim_outbox([.CallEgress], 9, 6_000, 500)?
+        assert [told_of(e) for e in first] == ["Probe p1 2.0 EffectKind.CallEgress target_health again=false"]
         assert first[0].inputs == "{\"body\":\"\",\"method\":\"GET\",\"path\":\"/health\"}" || first[0].inputs == "{\"method\":\"GET\",\"path\":\"/health\",\"body\":\"\"}"
         assert first[0].paths.applied == ["check_ok"]
-        assert other.claim_outbox([.CallOutside], 9, 6_499, 500)?.is_empty()
-        let second = other.claim_outbox([.CallOutside], 9, 6_500, 500)?
-        assert [told_of(e) for e in second] == ["Probe p1 2.0 EffectKind.CallOutside target_health again=true"]
+        assert other.claim_outbox([.CallEgress], 9, 6_499, 500)?.is_empty()
+        let second = other.claim_outbox([.CallEgress], 9, 6_500, 500)?
+        assert [told_of(e) for e in second] == ["Probe p1 2.0 EffectKind.CallEgress target_health again=true"]
 
         let fine: Vec<(str, Vec<temper_ir.FieldVal>)> = [("check_ok", [input("score", .VInt(90)), input("cost", .VInt(2))])]
         // It is the other one's now, so what the first has to say about it is too old.
@@ -168,8 +168,8 @@ priv fn shared_story(config: pg.Config, app: temper_ir.AppIr) -> Vec<str> needs 
     let _ = one.apply_move("Probe", "p1", "create", create_probe(), owner(1_000), .None)?
     let due = other.agenda(10)?.timers
     said.push("${came(one.fire_timer(due[0], 6_000)?)}, ${came(other.fire_timer(due[0], 6_000)?)}")
-    let mine = one.claim_outbox([.CallOutside], 9, 6_000, 500)?
-    said.push("${told_of(mine[0])}, ${other.claim_outbox([.CallOutside], 9, 6_100, 500)?.len()}")
+    let mine = one.claim_outbox([.CallEgress], 9, 6_000, 500)?
+    said.push("${told_of(mine[0])}, ${other.claim_outbox([.CallEgress], 9, 6_100, 500)?.len()}")
     let waits = other.waiting("Probe", "p1")?
     said.push("${waits.timers.len()} ${waits.effects}")
     let ok: Vec<(str, Vec<temper_ir.FieldVal>)> = [("check_ok", [input("score", .VInt(90)), input("cost", .VInt(2))])]
@@ -179,7 +179,7 @@ priv fn shared_story(config: pg.Config, app: temper_ir.AppIr) -> Vec<str> needs 
 }
 
 priv fn shared_told(name: str) -> str {
-    "true false true false\ntrue true $name@2\nproved\ntrue false\n1 b1 true, 2 b2 true\n1\nmade, nothing\nProbe p1 2.0 EffectKind.CallOutside target_health again=false, 0\n1 1\nmade, nothing\n2 tick_check Checking, 3 check_ok Idle"
+    "true false true false\ntrue true $name@2\nproved\ntrue false\n1 b1 true, 2 b2 true\n1\nmade, nothing\nProbe p1 2.0 EffectKind.CallEgress target_health again=false, 0\n1 1\nmade, nothing\n2 tick_check Checking, 3 check_ok Idle"
 }
 
 test "two stores in Postgres share the work, and skip what the other has locked" {
@@ -188,17 +188,17 @@ test "two stores in Postgres share the work, and skip what the other has locked"
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         {
             let db = bsqlite.Database.open_rw(file)?
             defer db.close()
             let _ = db.exec("CREATE TABLE first (id INTEGER)")?
         }
         let (got, log) = scope {
-            let one = fork { be_postgres(door, file, [], 2) }
-            let other = fork { be_postgres(door, file, [], 2) }
+            let one = fork { be_postgres(listener, file, [], 2) }
+            let other = fork { be_postgres(listener, file, [], 2) }
             let got = match (try shared_story(config, app)) { .Ok(said) => std.text.join(said, "\n"), .Err(why) => std.text.show(why) }
             // One of the two still waits for its second client.
             if (try pg.connect(config)) is .Ok(last) { last.close() }
@@ -224,7 +224,7 @@ priv fn work_there(config: pg.Config, app: temper_ir.AppIr) -> (u64, u64) needs 
         let todo = s.agenda(5)?
         let due = [t.clone() for t in todo.timers if t.due_ms <= 6_000]
         for t in due { if s.fire_timer(t, 6_000)?.is_some() { fired += 1 } }
-        let mine = s.claim_outbox([.CallOutside], 3, 6_000, 60_000)?
+        let mine = s.claim_outbox([.CallEgress], 3, 6_000, 60_000)?
         claimed += mine.len()
         if due.is_empty() && mine.is_empty() { return (fired, claimed) }
     }
@@ -262,4 +262,10 @@ test "on a real Postgres no timer fires twice and no call is claimed twice" {
         assert sum == (60, 60)
         clear(config, app.name)?
     }
+}
+
+test "outbox kind_of accepts both call_egress and legacy call_outside" {
+    assert kind_of("call_egress")? == .CallEgress
+    assert kind_of("call_outside")? == .CallEgress
+    assert EffectKind.CallEgress.word() == "call_outside"
 }

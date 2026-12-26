@@ -642,7 +642,7 @@ theorem read_has_a_grant (app : AppIr) (record field : String) (ctx : Ctx) (hold
 /-- An app where the owner may ship an order once somebody approved it, and an agent never may. -/
 def shop (pool : ExprPool) : AppIr :=
   { name := "shop", summary := "", version := 1, records := [], roles := ["owner"], groups := [], agent_kinds := [],
-    imports := [], modules := [], doors := [], rules := [], exprs := pool,
+    imports := [], modules := [], secrets := [], egresses := [], ingresses := [], rules := [], exprs := pool,
     statements := [
       { decide := .Permit, who := .HasRole "owner", what := .MovesOf "Order" ["ship"], when := .Always,
         when_temporal := some (.Once none "approve" false false none) },

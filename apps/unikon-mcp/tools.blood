@@ -772,7 +772,7 @@ priv fn delete_app(t: Temper, token: str, args: std.json.DocNode) -> str needs {
 /// Seal the key that a route checks requests with. Which keys a route reads is in the app's own description.
 priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let app = app_named(args)?
-    let .Some(hook) = said(args, "hook")? else { fail bad_input("This call names no hook.", "Send hook: the name of a door route of the app.") }
+    let .Some(hook) = said(args, "hook")? else { fail bad_input("This call names no hook.", "Send hook: the name of an ingress of the app.") }
     let doc = doc_of(t.ask(Call { path: "/automatons/$app/openapi.json", token: token.clone() })?.body)?
     let mine: Vec<str> = []
     let hooks: Vec<str> = []
@@ -785,11 +785,11 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
                 if route == hook { mine.push(key); continue }
                 if !hooks.contains(route) { hooks.push(route.clone()) }
                 others.push((key, route))
-            } else if text_in(one, "destination") is .Some(door) { others.push((key, door)) }
+            } else if text_in(one, "destination") is .Some(egress) { others.push((key, egress)) }
         }
     }
-    if mine.is_empty() { fail stop("not_found", "$app has no hook $hook with a key.", if hooks.is_empty() { "None of its door routes has a key. Add one with evolve_app: door key k, and keys: [\"k\"] on the route." } else { "Its hooks are ${std.text.join(hooks, ", ")}." }) }
-    // A key that nothing else reads can change without breaking another door.
+    if mine.is_empty() { fail stop("not_found", "$app has no hook $hook with a key.", if hooks.is_empty() { "None of its ingresses has a secret. Add one with evolve_app: secret k, and secrets: [\"k\"] on the ingress." } else { "Its hooks are ${std.text.join(hooks, ", ")}." }) }
+    // A secret that nothing else reads can change without breaking another integration.
     let key = mine.find({ k => !others.any({ o => o.0 == k }) }) ?? mine[0].clone()
     let shared = [o.1.clone() for o in others if o.0 == key]
     let given = said(args, "secret")?
@@ -806,7 +806,7 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
         ("app", quoted(app)), ("hook", quoted(hook)), ("path", quoted("/hooks/$app/$hook")), ("key", quoted(key)),
         ("version", member_of(doc_of(reply.body)?.root(), "version")), ("replaced", "$replaced"),
     ]
-    if !shared.is_empty() { members.push(("also_read_by", array([quoted(door) for door in shared]))) }
+    if !shared.is_empty() { members.push(("also_read_by", array([quoted(name) for name in shared]))) }
     if given.is_none() { members.push(("secret", quoted(secret))) }
     members.push(("next", quoted("${if given.is_none() { "Give the other service this secret now: it is sealed and is not shown again. " } else { "The secret is sealed. " }}The service sends its requests as POST to path, at the address where Temper is reached.")))
     object(members)

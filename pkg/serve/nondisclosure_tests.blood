@@ -1,5 +1,5 @@
 /// A key that this node holds is nowhere to be found in what it answers, logs or stores, whatever goes wrong around it:
-/// a door or a module that repeats the key, breaks off, is slow or says no, and requests that prove nothing.
+/// an egress or a module that repeats the secret, breaks off, is slow or says no, and requests that prove nothing.
 ///
 /// Every key of these nodes is the same text, which nothing else has in it.
 namespace temper_serve
@@ -31,14 +31,14 @@ priv fn assert_files_kept(dir: str, app: str) needs { std.sys.Fs, std.test.Asser
     assert read >= 2
 }
 
-/// What a door does with a request. `KEY` stands for the key that came with it.
+/// What an egress does with a request. `KEY` stands for the key that came with it.
 priv enum Doing { Says { status: str, body: str }, Writes(str), HangsUp, Waits }
 
 /// Answer one request after the other as told, and give back how many of them had the key in them.
-priv fn keep_rogue(door: std.os.Fd, all: Vec<Doing>) -> u64 needs { std.sys.Net, std.sys.Poll } {
+priv fn keep_rogue(listener: std.os.Fd, all: Vec<Doing>) -> u64 needs { std.sys.Net, std.sys.Poll } {
     let had: u64 = 0
     for doing in all {
-        let .Some(fd) = next_caller(door) else { break }
+        let .Some(fd) = next_caller(listener) else { break }
         defer std.sys.Net.close_quiet(move fd)
         let .Some(asked) = read_from(fd) else { continue }
         if asked.said("authorization") == "Bearer $CANARY" { had += 1 }
@@ -73,14 +73,14 @@ priv fn ask_all(id: str) -> Vec<Line> {
     lines
 }
 
-/// A node's vault, where every key an order's doors use is the one to look for.
+/// A node's vault, where every secret an order's egresses use is the one to look for.
 priv fn canaries() -> Edges {
     let edges = Edges.none()
     for name in ["shop_key", "hook_key"] { edges.vault.insert(name.clone(), CANARY.clone()) }
     edges
 }
 
-/// Open an order and have it placed, and wait until the shop's door is done with it.
+/// Open an order and have it placed, and wait until the shop's egress is done with it.
 priv fn place_order(id: str, stage: str) -> Vec<Line> {
     [
         Line { text: sent("POST /apps/orders/Order/$id/open", OWNER, "{\"word\":\"kelp\"}") },
@@ -90,13 +90,13 @@ priv fn place_order(id: str, stage: str) -> Vec<Line> {
     ]
 }
 
-test "a door that repeats its key, breaks off, is slow or says no gives it to nobody" {
+test "an egress that repeats its secret, breaks off, is slow or says no gives it to nobody" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?.replace("deadline: seconds(10)", "deadline: seconds(3)")
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
         let all: Vec<(Doing, str)> = [
             (.Says { status: "200 OK", body: "{\"receipt\":\"r-1\"}" }, "Placed")
             (.Says { status: "200 OK", body: "{\"receipt\":\"KEY\"}" }, "Broken")
@@ -122,12 +122,12 @@ test "a door that repeats its key, breaks off, is slow or says no gives it to no
             lines.append_cloned(ask_all("o$i"))
         }
         let edges = canaries()
-        edges.overrides.insert("shop", Origin { scheme: "http", host: "localhost", port: std.sys.Net.local_port(door)? })
+        edges.overrides.insert("shop", Origin { scheme: "http", host: "localhost", port: std.sys.Net.local_port(listener)? })
         let at = dir.join("one")?
         let n = all.len()
         for (doing, _) in move all { doings.push(doing) }
         let (told, had) = scope {
-            let shop = fork { keep_rogue(door, doings) }
+            let shop = fork { keep_rogue(listener, doings) }
             let heard: Option<Vec<str>> = try converse(at, move edges, wasm_runner(dir.path()), lines)
             (heard, std.tasks.Task.join_ok(move shop))
         }
@@ -151,7 +151,7 @@ test "a module that repeats its key, or fails with it, gives it to nobody" {
         let rogues: Vec<(str, Vec<u8>, Vec<u8>)> = [
             // The key in a path that may be asked for, and one that is believed but tells its key.
             ("path", key_guest("shop_key", with_path, "\",\"headers\":[],\"body\":\"\"}", "reply"), key_guest("hook_key", "{\"ok\":true,\"reason\":\"\",\"inputs_json\":\"{\\\"id\\\":\\\"o1\\\",\\\"payer\\\":\\\"", "\\\"}\"}", "reply"))
-            // One that leaves the door, and a refusal that tells the key.
+            // One that leaves the egress, and a refusal that tells the secret.
             ("away", key_guest("shop_key", "{\"method\":\"POST\",\"path\":\"/", "\",\"headers\":[],\"body\":\"\"}", "reply"), key_guest("hook_key", "{\"ok\":false,\"reason\":\"not ", "\",\"inputs_json\":\"{}\"}", "reply"))
             // Nothing but the key, and an outcome that is none.
             ("bare", key_guest("shop_key", "", "", "reply"), key_guest("hook_key", "{\"ok\":\"", "\"}", "reply"))
@@ -339,9 +339,9 @@ test "a key that a node was given by its paths is in no answer, error, log or da
 
 /// A port that nobody listens on.
 priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
-    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-    defer std.sys.Net.close_quiet(move door)
-    std.sys.Net.local_port(door)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
 }
 
 /// A module whose answer is a key between two texts. `end` is how it goes on from there.

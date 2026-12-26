@@ -417,7 +417,7 @@ priv fn write_key(mut e: Engine, status: u64, app: str, handle: str, version: st
     ask_plain(mut e, status, "POST /apps/$app/vault/$handle", "$headers$said", key)
 }
 
-test "a key that is written counts at once at every door and hook, and is gone once it is taken away" {
+test "a secret that is written counts at once at every egress and ingress, and is gone once it is taken away" {
     let source = provide { std.sys.Host } { watchloop()? }
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
@@ -448,7 +448,7 @@ test "a key that is written counts at once at every door and hook, and is gone o
         for key in ["", "two\nlines", "gr\u{fc}n"] { assert has(write_key(mut a, 400, "inbox", "spare", "0", OWNER, key), ["\"code\":\"bad_key\""]) }
         assert has(write_key(mut a, 400, "inbox", "no.name", "0", OWNER, "k"), ["\"code\":\"bad_handle\""])
 
-        // A door sends the one that is there when the call is made.
+        // An egress sends the one that is there when the call is made.
         for (version, key) in [("0", "one"), ("1", "two")] {
             let _ = write_key(mut b, 200, "watchloop", "probe_token", version, OWNER, key)
             assert make(mut a, probe("p$version"), "create", "", CREATE).status == 200

@@ -1,6 +1,6 @@
 /// The server from the outside: whole engines that share a database and run real Quint automatons, the HTTP
 /// bytes and routes, and one server over real sockets. In most of these the test moves the clock and
-/// plays the doors. `scripts/demo_watchloop.sh` does the same with processes and `kill -9`.
+/// plays the egresses. `scripts/demo_watchloop.sh` does the same with processes and `kill -9`.
 namespace temper_serve
 
 /// Where the nodes of a test keep their databases, in memory.
@@ -369,7 +369,7 @@ test "a changed event breaks the chain, and a changed automaton is not run" {
     }
 }
 
-// ---- Doors
+// ---- Egresses
 
 /// Where a call goes and what it says, its headers and the keys its module gets among it.
 priv fn shown_call(call: Outbound) -> str {
@@ -381,11 +381,11 @@ priv fn shown_call(call: Outbound) -> str {
     std.text.join(lines, "\n")
 }
 
-/// The request `watchloop`'s door gets for these inputs, or why there is none.
+/// The request `watchloop`'s egress gets for these inputs, or why there is none.
 priv fn request_for(source: str, edges: Edges, inputs: str) -> str needs { std.test.Asserts } {
     let .Ok(a) = temper_admit.admit_quint(source, 1, temper_admit.AdmitConfig.default()) else { std.test.fail_msg("not admitted"); return "" }
     let effect = temper_sqldb.Effect {
-        record: "Probe", id: "p", seq: 1, n: 0, kind: .CallOutside, target: "target_health", target_record: "", target_id: "", move_name: "", inputs: inputs.clone(), paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
+        record: "Probe", id: "p", seq: 1, n: 0, kind: .CallEgress, target: "target_health", target_record: "", target_id: "", move_name: "", inputs: inputs.clone(), paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
     let made = try outbound(a.app, edges.overrides, edges.vault, effect)
     match made {
@@ -394,11 +394,11 @@ priv fn request_for(source: str, edges: Edges, inputs: str) -> str needs { std.t
     }
 }
 
-test "a door's request carries its key and stays on its path" {
+test "an egress's request carries its secret and stays on its path" {
     let source = provide { std.sys.Host } { watchloop()? }
     let edges = Edges.none()
     let ask = "{\"method\":\"POST\",\"path\":\"/health\",\"body\":\"{}\"}"
-    assert request_for(source, edges, ask) == "cannot: the door `target_health` needs the key `probe_token`, which this node does not have"
+    assert request_for(source, edges, ask) == "cannot: the egress `target_health` needs the secret `probe_token`, which this node does not have"
     edges.vault.insert("probe_token", "s3cret")
     edges.vault.insert("other", "never sent")
     // Where the automaton itself says, by name and with TLS.
@@ -407,8 +407,8 @@ test "a door's request carries its key and stays on its path" {
     let sent = request_for(source, edges, ask)
     assert sent.starts_with("POST http://localhost:81/health\nHost: localhost:81\n") && sent.ends_with("\n{}")
     // The key goes to the module that signs, and it is not in the request yet.
-    assert has(sent, ["\ndoor_auth gets probe_token: s3cret\n", "\nIdempotency-Key: "]) && !sent.contains("never sent") && !sent.contains("X-Key")
-    let bare = request_for(edited(source, "middleware: Some(\"door_auth\")", "middleware: None"), edges, ask)
+    assert has(sent, ["\ntarget_signer gets probe_token: s3cret\n", "\nIdempotency-Key: "]) && !sent.contains("never sent") && !sent.contains("X-Key")
+    let bare = request_for(edited(source, "signer: Some(\"target_signer\")", "signer: None"), edges, ask)
     assert has(bare, ["\nX-Key-probe-token: s3cret\n"]) && !bare.contains("gets")
     for path in ["health", "/../admin", "/%2e%2e/admin", "/a b", "/a\\r\\nX: y", "/a#b"] {
         assert request_for(source, edges, "{\"method\":\"GET\",\"path\":\"$path\",\"body\":\"\"}").starts_with("cannot: ")
@@ -416,13 +416,13 @@ test "a door's request carries its key and stays on its path" {
     assert request_for(source, edges, "{\"method\":\"GET / HTTP/1.1\\r\\n\",\"path\":\"/\"}").starts_with("cannot: ")
 }
 
-test "a path stays under its door's prefix, whoever wrote it" {
+test "a path stays under its egress's prefix, whoever wrote it" {
     for path in ["/v1", "/v1/", "/v1/a?b=c", "/v1?a"] { assert stays_under(path, "/v1") }
     for path in ["/v10", "/v2", "/", "v1", "/v1/../v2", "/v1/%2e%2E/v2", "/v1/a%2F..%2Fb", "/v1/a b", "/v1/a#b", "/v1/\r\n"] { assert !stays_under(path, "/v1") }
     assert stays_under("/a", "") && !stays_under("a", "")
 }
 
-test "a door's address" {
+test "an egress's address" {
     assert Origin.parse("http://127.0.0.1:18080") == .Some(Origin { scheme: "http", host: "127.0.0.1", port: 18_080 })
     assert Origin.parse("https://a.example/") == .Some(Origin { scheme: "https", host: "a.example", port: 443 })
     for wrong in ["", "127.0.0.1:80", "ftp://h", "http://", "http://h:0", "http://h:65536", "http://h:x", "http://h/path", "http://h:1:2"] {
@@ -526,11 +526,11 @@ priv fn more_args(args: Vec<str>, more: Vec<str>) -> Vec<str> {
 }
 
 test "serve's flags" {
-    let given: Vec<str> = ["--node", "n1", "--port", "18001", "--sql-dir", "/s", "--door-override", "t=http://127.0.0.1:1", "--vault-key", "k=a=b"]
+    let given: Vec<str> = ["--node", "n1", "--port", "18001", "--sql-dir", "/s", "--egress-override", "t=http://127.0.0.1:1", "--vault-key", "k=a=b"]
     let s = read_flags(given)?
     assert s.node == "n1" && s.port == 18_001 && s.sql_dir == "/s" && s.postgres_url.is_empty()
     assert s.edges.overrides.lookup("t") == .Some(Origin { scheme: "http", host: "127.0.0.1", port: 1 }) && s.edges.vault.lookup("k") == .Some("a=b")
-    let all_wrong: Vec<Vec<str>> = [["--port", "x"], ["--port", "65536"], ["--lease-ms", "1500"], ["--nod", "n"], ["--node", ""], ["--door-override", "t"], ["--door-override", "t=h:1"], ["--vault-key", "k=se\r\ncret"], ["--vault-key", "secret"], ["--s3-bucket", "b"], ["--postgres-url", "postgres://h/d"], ["--module-runner-url", "http://10.0.0.1:9/run"], ["--module-runner-url", "https://127.0.0.1:9/run"], ["--module-runner-url", "http://127.0.0.1:9"], ["--egress-override", "t=ftp://h"]]
+    let all_wrong: Vec<Vec<str>> = [["--port", "x"], ["--port", "65536"], ["--lease-ms", "1500"], ["--nod", "n"], ["--node", ""], ["--egress-override", "t"], ["--egress-override", "t=h:1"], ["--door-override", "t"], ["--vault-key", "k=se\r\ncret"], ["--vault-key", "secret"], ["--s3-bucket", "b"], ["--postgres-url", "postgres://h/d"], ["--module-runner-url", "http://10.0.0.1:9/run"], ["--module-runner-url", "https://127.0.0.1:9/run"], ["--module-runner-url", "http://127.0.0.1:9"], ["--egress-override", "t=ftp://h"]]
     for wrong in all_wrong {
         let read = try read_flags(more_args(given, wrong))
         match read {
@@ -550,6 +550,7 @@ test "a node has one database, one runner, and an egress by either name" {
     let base: Vec<str> = ["--node", "n", "--port", "1"]
     let s = read_flags(more_args(base, ["--data", "/d", "--egress-override", "t=https://a.example"]))?
     assert s.sql_dir == "/d/sql" && s.edges.overrides.lookup("t") == .Some(Origin { scheme: "https", host: "a.example", port: 443 })
+    assert read_flags(more_args(base, ["--data", "/d", "--door-override", "t=https://a.example"]))?.edges.overrides.lookup("t") == .Some(Origin { scheme: "https", host: "a.example", port: 443 })
     assert read_flags(more_args(base, ["--data", "/d", "--sql-dir", "/s"]))?.sql_dir == "/s"
     // --store is another name for --data, and says nothing where the database has one already.
     for (args, dir) in [("--store /o", "/o/sql"), ("--data /d --store /o", "/d/sql"), ("--store /o --sql-dir /s", "/s"), ("--store /o --postgres-url postgres://h/d", "")] {
@@ -595,11 +596,11 @@ priv fn send_text(client: std.os.Fd, text: str) needs { std.sys.Net } fails { st
     let _ = std.sys.Net.send_from(client, b, 0)?
 }
 
-/// Let the server turn until its calls have ended, and give back what it asked of the door.
-priv fn play_door(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, door: std.os.Fd, reply: str) -> str needs { Outside } fails { std.sys.IoError } {
+/// Let the server turn until its calls have ended, and give back what it asked of the egress.
+priv fn play_egress(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd, reply: str) -> str needs { Outside } fails { std.sys.IoError } {
     let caller = loop {
         s.turn(jobs, done, 1)?
-        break std.sys.Net.accept_nonblocking(door) catch { e => { if would_block(e) { continue } else { fail e } } }
+        break std.sys.Net.accept_nonblocking(listener) catch { e => { if would_block(e) { continue } else { fail e } } }
     }
     defer std.sys.Net.close_quiet(move caller)
     std.sys.Net.set_nonblocking(caller, true)?
@@ -608,15 +609,15 @@ priv fn play_door(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.C
     asked
 }
 
-test "over real sockets, clients are answered and doors are called" {
+test "over real sockets, clients are answered and egresses are called" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-serve")?
         defer std.r#test.TempDir.close(move dir)?
-        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
-        defer std.sys.Net.close_quiet(move door)
-        std.sys.Net.set_nonblocking(door, true)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
         let edges = Edges.none()
-        edges.overrides.insert("target_health", Origin { scheme: "http", host: "127.0.0.1", port: std.sys.Net.local_port(door)? })
+        edges.overrides.insert("target_health", Origin { scheme: "http", host: "127.0.0.1", port: std.sys.Net.local_port(listener)? })
         edges.vault.insert("probe_token", "s3cret")
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, move edges)?
         let server = Server.open(move engine, 0)?
@@ -634,7 +635,7 @@ test "over real sockets, clients are answered and doors are called" {
         let source = edited(watchloop()?, "WaitFor(seconds(5))", "WaitFor(millis(200))")
         let ended = scope {
             let crew = fork { do_jobs(jobs, done, bell, temper_modules.RunnerConfig.Disabled) }
-            let heard = try talk_over_sockets(mut server, jobs, done, client, door, source)
+            let heard = try talk_over_sockets(mut server, jobs, done, client, listener, source)
             jobs.close()
             std.tasks.Task.join_ok(move crew)
             heard
@@ -650,8 +651,8 @@ test "over real sockets, clients are answered and doors are called" {
     }
 }
 
-/// What the client and the door heard, in turn.
-priv fn talk_over_sockets(mut server: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, door: std.os.Fd, source: str) -> Vec<str> needs { Outside } fails { std.sys.IoError } {
+/// What the client and the egress heard, in turn.
+priv fn talk_over_sockets(mut server: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, listener: std.os.Fd, source: str) -> Vec<str> needs { Outside } fails { std.sys.IoError } {
     let heard: Vec<str> = []
     send_text(client, "POST /apps HTTP/1.1\r\nContent-Length: ${source.len()}\r\n\r\n$source")?
     heard.push(hear(mut server, jobs, done, client, "}\n")?)
@@ -660,10 +661,10 @@ priv fn talk_over_sockets(mut server: Server, jobs: std.sync.Channel<Order>, don
     send_text(client, "${create}GET /apps/watchloop/sheet HTTP/1.1\r\n\r\n")?
     heard.push(hear(mut server, jobs, done, client, "Advisories")?)
 
-    heard.push(play_door(mut server, jobs, done, door, "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"score\":98,\"cost\":2} ")?)
-    // A door that breaks off after the request, and one that says no.
-    let _ = play_door(mut server, jobs, done, door, "")?
-    let _ = play_door(mut server, jobs, done, door, "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n")?
+    heard.push(play_egress(mut server, jobs, done, listener, "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"score\":98,\"cost\":2} ")?)
+    // An egress that breaks off after the request, and one that says no.
+    let _ = play_egress(mut server, jobs, done, listener, "")?
+    let _ = play_egress(mut server, jobs, done, listener, "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n")?
     for _ in 0..50 { server.turn(jobs, done, TICK_MS)? }
     send_text(client, "GET /apps/watchloop/Probe/p HTTP/1.1\r\nX-Caller-Person: rita\r\n\r\n")?
     heard.push(hear(mut server, jobs, done, client, "}\n")?)

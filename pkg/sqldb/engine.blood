@@ -397,7 +397,7 @@ fn Here.arm(here: Here, rec: temper_ir.RecordIr, id: str, name: str, fires: str,
 /// message that its record turned away.
 priv struct Parcel {
     priv kind: str,
-    /// The door, the module or the automaton it goes to.
+    /// The egress, the module or the automaton it goes to.
     priv target: str = "",
     priv record: str = "",
     priv id: str = "",
@@ -448,7 +448,7 @@ fn Here.write(here: Here, rec: temper_ir.RecordIr, work: Work, made: Made, is_ne
                 for each in here.app.imports { if each.alias == alias { other = each.app.clone() } }
                 Parcel { kind: "send_to_app", target: other, record: target_record.clone(), id: target_id.clone(), move_name: move_name.clone(), inputs: fields_json(inputs), paths: paths.clone() }
             },
-            .CallOutside { destination, inputs, paths } => Parcel { kind: "call_outside", target: destination.clone(), inputs: fields_json(inputs), paths: paths.clone() },
+            .CallEgress { egress, inputs, paths } => Parcel { kind: "call_outside", target: egress.clone(), inputs: fields_json(inputs), paths: paths.clone() },
             .RunModule { mod_name, inputs, paths } => Parcel { kind: "run_module", target: mod_name.clone(), inputs: fields_json(inputs), paths: paths.clone() },
             // `run_all` changes the grant itself, with what follows from that.
             .ChangeGrant { .. } => continue,

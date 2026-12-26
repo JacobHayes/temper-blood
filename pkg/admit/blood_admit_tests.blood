@@ -68,17 +68,17 @@ test "pure-Blood spec with missing guard fails unbounded SMT proof with countere
     }
 }
 
-test "a Blood spec has doors, routes, modules and lists as a Quint one does" {
+test "a Blood spec has secrets, egresses, ingresses, modules and lists as a Quint one does" {
     provide { std.sys.Host } {
         let app = match move admit_quint(std.sys.Fs.read_text("fixtures/caller.blood")?, 1, AdmitConfig.default()) {
             .Ok(a) => a.app.clone(),
             .Err(e) => { std.test.fail_msg("caller.blood not admitted: ${std.text.show(e)}"); return },
         }
-        assert [m.name.clone() for m in app.modules] == ["door_auth", "hook_auth", "tidy"]
-        assert app.doors.len() == 3 && app.doors[0] is .KeyDoor { name } && name == "api_token"
-        assert app.doors[1] is .DestinationDoor { host, port, path_prefix, deadline_ms, keys, .. } && host == "127.0.0.1" && port == 18_080 && path_prefix == "/v1" && deadline_ms == 2_000 && keys == ["api_token"]
-        assert app.doors[2] is .RouteDoor { path, target_record, target_move, .. } && path == "/inbox" && target_record == "Ask" && target_move == "hear"
+        assert [m.name.clone() for m in app.modules] == ["target_signer", "hook_auth", "tidy"]
+        assert app.secrets.len() == 1 && app.secrets[0].name == "api_token"
+        assert app.egresses.len() == 1 && app.egresses[0].host == "127.0.0.1" && app.egresses[0].port == 18_080 && app.egresses[0].path_prefix == "/v1" && app.egresses[0].deadline_ms == 2_000 && app.egresses[0].secrets == ["api_token"]
+        assert app.ingresses.len() == 1 && app.ingresses[0].path == "/inbox" && app.ingresses[0].target_record == "Ask" && app.ingresses[0].target_move == "hear"
         let .Some(send) = app.records[0].find_move("send") else { std.test.fail_msg("there is no send"); return }
-        assert send.follow.len() == 1 && send.follow[0] is .CallOutside { destination, paths, .. } && destination == "target" && paths.applied == ["answered"] && paths.unknown == ["failed"]
+        assert send.follow.len() == 1 && send.follow[0] is .CallEgress { egress, paths, .. } && egress == "target" && paths.applied == ["answered"] && paths.unknown == ["failed"]
     }
 }

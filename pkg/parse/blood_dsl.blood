@@ -233,8 +233,15 @@ priv fn bs_parse_app(source: str, version: u64) -> temper_ir.AppIr fails { Parse
             let rec = bs_parse_record(mut p)?
             claim(mut taken_records, rec.name, rec_pos, "record")?
             app.records.push(rec)
+        } else if p.eat_word("secret") {
+            app.secrets.push(temper_ir.SecretDecl { name: p.expect_ident()? })
+        } else if p.eat_word("egress") {
+            app.egresses.push(bs_parse_egress(mut p)?)
+        } else if p.eat_word("ingress") {
+            app.ingresses.push(bs_parse_ingress(mut p)?)
         } else if p.eat_word("door") {
-            app.doors.push(bs_parse_door(mut p)?)
+            // Deprecated legacy syntax kept for backward compatibility with persisted specs.
+            bs_parse_legacy_door(mut p, mut app)?
         } else if p.eat_word("module") {
             app.modules.push(bs_parse_module(mut p)?)
         } else if p.eat_word("import") {
@@ -772,7 +779,7 @@ priv fn bs_parse_move(mut p: BsParser, rec: temper_ir.RecordIr) -> temper_ir.Mov
             let dest = p.expect_ident()?
             let finputs = if p.at_sign("{") { bs_parse_assign_block(mut p, env)? } else { [] }
             let paths = if p.eat_word("on") { bs_parse_effect_paths(mut p)? } else { temper_ir.EffectPaths.none() }
-            follow.push(.CallOutside { destination: dest, inputs: finputs, paths })
+            follow.push(.CallEgress { egress: dest, inputs: finputs, paths })
         } else if p.eat_word("run") {
             let mod_name = p.expect_ident()?
             let finputs = if p.at_sign("{") { bs_parse_assign_block(mut p, env)? } else { [] }
@@ -822,40 +829,50 @@ priv fn bs_parse_effect_paths(mut p: BsParser) -> temper_ir.EffectPaths fails { 
     paths
 }
 
-// ---- Doors, modules, imports, policies
+// ---- Secrets, egresses, ingresses, modules, imports, policies
 
-priv fn bs_parse_door(mut p: BsParser) -> temper_ir.DoorDecl fails { ParseError } {
+/// Deprecated legacy `door key` / `door route` / `door [destination]` syntax for backward compatibility.
+priv fn bs_parse_legacy_door(mut p: BsParser, mut app: temper_ir.AppIr) fails { ParseError } {
     if p.eat_word("key") {
-        let name = p.expect_ident()?
-        return .KeyDoor { name }
+        app.secrets.push(temper_ir.SecretDecl { name: p.expect_ident()? })
+        return
     }
     if p.eat_word("route") {
-        let name = p.expect_ident()?
-        p.expect_sign("{")?
-        let path: str = "/$name"
-        let middleware: str = ""
-        let keys: Vec<str> = []
-        let target_record: str = ""
-        let target_move: str = ""
-        let params: Vec<temper_ir.DoorParam> = []
-        while !p.at_sign("}") && p.peek().kind != .End {
-            let k = p.expect_ident()?
-            p.expect_sign(":")?
-            match k {
-                "path" => path = p.expect_text()?,
-                "middleware" => middleware = p.expect_text()?,
-                "keys" => keys = bs_parse_str_list(mut p)?,
-                "params" => params = bs_parse_params(mut p)?,
-                "record" | "target_record" => target_record = p.expect_ident()?,
-                "move" | "target_move" => target_move = p.expect_ident()?,
-                _ => fail wrong(p.peek().pos, "unknown route door field `$k`"),
-            }
-            p.skip_sep()
-        }
-        p.expect_sign("}")?
-        return .RouteDoor { name, path, middleware, keys, target_record, target_move, params }
+        app.ingresses.push(bs_parse_ingress(mut p)?)
+        return
     }
     let _ = p.eat_word("destination")
+    app.egresses.push(bs_parse_egress(mut p)?)
+}
+
+priv fn bs_parse_ingress(mut p: BsParser) -> temper_ir.IngressDecl fails { ParseError } {
+    let name = p.expect_ident()?
+    p.expect_sign("{")?
+    let path: str = "/$name"
+    let verifier: str = ""
+    let secrets: Vec<str> = []
+    let target_record: str = ""
+    let target_move: str = ""
+    let params: Vec<temper_ir.ConfigParam> = []
+    while !p.at_sign("}") && p.peek().kind != .End {
+        let k = p.expect_ident()?
+        p.expect_sign(":")?
+        match k {
+            "path" => path = p.expect_text()?,
+            "verifier" | "middleware" => verifier = p.expect_text()?,
+            "secrets" | "keys" => secrets = bs_parse_str_list(mut p)?,
+            "params" => params = bs_parse_params(mut p)?,
+            "record" | "target_record" => target_record = p.expect_ident()?,
+            "move" | "target_move" => target_move = p.expect_ident()?,
+            _ => fail wrong(p.peek().pos, "unknown ingress field `$k`"),
+        }
+        p.skip_sep()
+    }
+    p.expect_sign("}")?
+    temper_ir.IngressDecl { name, path, verifier, secrets, target_record, target_move, params }
+}
+
+priv fn bs_parse_egress(mut p: BsParser) -> temper_ir.EgressDecl fails { ParseError } {
     let name = p.expect_ident()?
     p.expect_sign("{")?
     let scheme: str = "https"
@@ -863,12 +880,12 @@ priv fn bs_parse_door(mut p: BsParser) -> temper_ir.DoorDecl fails { ParseError 
     let port: u16 = 443
     let path_prefix: str = "/"
     let deadline_ms: u64 = 5_000
-    let honours_keys = true
+    let idempotent = true
     let may_carry_personal_data = false
     let at_most_once = false
-    let middleware: Option<str> = .None
-    let keys: Vec<str> = []
-    let params: Vec<temper_ir.DoorParam> = []
+    let signer: Option<str> = .None
+    let secrets: Vec<str> = []
+    let params: Vec<temper_ir.ConfigParam> = []
     while !p.at_sign("}") && p.peek().kind != .End {
         let pos = p.peek().pos
         let k = p.expect_ident()?
@@ -886,32 +903,32 @@ priv fn bs_parse_door(mut p: BsParser) -> temper_ir.DoorDecl fails { ParseError 
             },
             "path_prefix" => path_prefix = p.expect_text()?,
             "deadline_ms" => deadline_ms = p.expect_u64()?,
-            "honours_keys" => honours_keys = bs_parse_flag(mut p)?,
+            "idempotent" | "honours_keys" => idempotent = bs_parse_flag(mut p)?,
             "may_carry_personal_data" => may_carry_personal_data = bs_parse_flag(mut p)?,
             "at_most_once" => at_most_once = bs_parse_flag(mut p)?,
-            "middleware" => middleware = .Some(p.expect_text()?),
-            "keys" => keys = bs_parse_str_list(mut p)?,
+            "signer" | "middleware" => signer = .Some(p.expect_text()?),
+            "secrets" | "keys" => secrets = bs_parse_str_list(mut p)?,
             "params" => params = bs_parse_params(mut p)?,
-            _ => fail wrong(p.peek().pos, "unknown destination door field `$k`"),
+            _ => fail wrong(p.peek().pos, "unknown egress field `$k`"),
         }
         p.skip_sep()
     }
     p.expect_sign("}")?
-    if host.is_empty() { fail wrong(p.peek().pos, "the door `$name` needs a `host`") }
-    .DestinationDoor { name, scheme, host, port, path_prefix, deadline_ms, honours_keys, may_carry_personal_data, at_most_once, middleware, keys, params }
+    if host.is_empty() { fail wrong(p.peek().pos, "the egress `$name` needs a `host`") }
+    temper_ir.EgressDecl { name, scheme, host, port, path_prefix, deadline_ms, idempotent, may_carry_personal_data, at_most_once, signer, secrets, params }
 }
 
-/// `{ header: "X-Sig", digest: "hex" }`, what a door tells its middleware in the clear.
-priv fn bs_parse_params(mut p: BsParser) -> Vec<temper_ir.DoorParam> fails { ParseError } {
+/// `{ header: "X-Sig", digest: "hex" }`, cleartext configuration passed to a signer or verifier.
+priv fn bs_parse_params(mut p: BsParser) -> Vec<temper_ir.ConfigParam> fails { ParseError } {
     p.expect_sign("{")?
-    let params: Vec<temper_ir.DoorParam> = []
+    let params: Vec<temper_ir.ConfigParam> = []
     let taken: Vec<str> = []
     while !p.at_sign("}") && p.peek().kind != .End {
         let pos = p.peek().pos
         let name = p.expect_ident()?
         claim(mut taken, name, pos, "parameter")?
         p.expect_sign(":")?
-        params.push(temper_ir.DoorParam { name, value: p.expect_text()? })
+        params.push(temper_ir.ConfigParam { name, value: p.expect_text()? })
         p.skip_sep()
     }
     p.expect_sign("}")?

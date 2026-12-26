@@ -113,7 +113,7 @@ priv fn said(d: temper_policy.Decision) -> str { match d { .Allow => "Allow", .D
 pub fn policy(turn: i64, exprs: temper_ir.ExprPool) -> str {
     let app = temper_ir.AppIr {
         name: "app", summary: "", version: 1, records: [record("a"), record("b")], roles: [], groups: [], agent_kinds: [], imports: [],
-        modules: [], doors: [], statements: statements(turn, 1_000, 2 + roll(turn, 1, 16)), rules: [], exprs: exprs.clone(),
+        modules: [], secrets: [], egresses: [], ingresses: [], statements: statements(turn, 1_000, 2 + roll(turn, 1, 16)), rules: [], exprs: exprs.clone(),
     }
     let live = statements(turn, 3_000, roll(turn, 2, 3))
     let ctx = temper_ir.Ctx {

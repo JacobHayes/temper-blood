@@ -92,11 +92,11 @@ const NED = token({ sub: "ned", roles: ["scribe"] });
 /** Kim's one token, which says of no role. */
 const KIM = token({ sub: "kim" });
 
-// ---- A door, which remembers the key that each call came with
+// ---- An egress target, which remembers the secret that each call came with
 
-const doorKeys = [];
-const door = http.createServer((req, res) => {
-  doorKeys.push(req.headers["x-key-probe-token"] ?? "");
+const egressKeys = [];
+const egressServer = http.createServer((req, res) => {
+  egressKeys.push(req.headers["x-key-probe-token"] ?? "");
   res.end(JSON.stringify({ score: 98, cost: 0 }));
 });
 
@@ -217,34 +217,34 @@ async function run({ way, tag, at, api, other }) {
 
   // ---- 4. Keys
   const canaries = [`CANARY-${tag}-one-${crypto.randomBytes(8).toString("hex")}`, `CANARY-${tag}-two-${crypto.randomBytes(8).toString("hex")}`];
-  await check(say("a key is written by its version, is what the door gets from then on, and is told to nobody"), async () => {
+  await check(say("a secret is written by its version, is what the egress gets from then on, and is told to nobody"), async () => {
     wants(await ask(`${A}/automatons`, { method: "POST", token: RITA, body: fixture("watchloop", watch).replaceAll("WaitFor(seconds(5))", "WaitFor(millis(300))") }), 200);
     await until("the watchloop is known", async () => (await ask(at(watch, "/tdata/$metadata"), { token: RITA })).status === 200);
     const key = (version, body, { method = "POST", by = RITA } = {}) => ask(at(watch, "/vault/probe_token"), { method, token: by, body, headers: version === null ? {} : { "x-temper-vault-version": String(version) } });
     wants(await key(7, canaries[0], { by: KIM }), 403, "not_allowed");
     assert.equal(wants(await key(0, canaries[0]), 200).version, 1);
     wants(await ask(at(watch, "/tdata/Probe('p')/App.create"), { method: "POST", token: RITA, body: { title: "api", budget: 100_000, max_retries: 2 } }), 200);
-    await until("a call with the first key", async () => doorKeys.includes(canaries[0]));
+    await until("a call with the first key", async () => egressKeys.includes(canaries[0]));
     assert.equal(wants(await key(0, canaries[1]), 409, "stale_version").current, 1);
     wants(await key(null, canaries[1]), 400);
     assert.equal(wants(await key(1, canaries[1]), 200).version, 2);
-    await until("a call with the second key", async () => doorKeys.includes(canaries[1]));
-    const from = doorKeys.length;
-    await until("more calls", async () => doorKeys.length > from + 1);
-    assert.ok(!doorKeys.slice(from + 1).includes(canaries[0]), "the first key went out again");
+    await until("a call with the second key", async () => egressKeys.includes(canaries[1]));
+    const from = egressKeys.length;
+    await until("more calls", async () => egressKeys.length > from + 1);
+    assert.ok(!egressKeys.slice(from + 1).includes(canaries[0]), "the first key went out again");
     const listed = wants(await ask(at(watch, "/vault"), { token: RITA }), 200);
     assert.deepEqual(listed.keys.map((k) => Object.keys(k).join()), ["handle,version,updated_at"]);
     wants(await ask(at(watch, "/vault"), { token: KIM }), 403, "not_allowed");
     assert.equal(wants(await key(2, undefined, { method: "DELETE" }), 200).version, 3);
     await sleep(700);
-    const gone = doorKeys.length;
+    const gone = egressKeys.length;
     await sleep(900);
-    assert.ok(!doorKeys.slice(gone).some((k) => k.includes("CANARY")), "a key that is gone went out");
+    assert.ok(!egressKeys.slice(gone).some((k) => k.includes("CANARY")), "a key that is gone went out");
     for (const rest of ["/openapi", "/sheet", "/versions", "/grants", "/webhooks", "/policies/temporal", "/tdata/$events?set=Probe", "/tdata/Probe('p')/$history"]) {
       const target = way === "node" && rest === "/openapi" ? "/openapi.json" : rest;
       wants(await ask(at(watch, target), { token: RITA }), 200);
     }
-    return `${doorKeys.length} calls at the door`;
+    return `${egressKeys.length} calls at the egress`;
   });
 
   // ---- 5 and 6. Versions, and another one like it
@@ -307,10 +307,10 @@ async function run({ way, tag, at, api, other }) {
 }
 
 try {
-  await new Promise((done) => door.listen(0, "127.0.0.1", done));
+  await new Promise((done) => egressServer.listen(0, "127.0.0.1", done));
   const env = { TEMPER_JWT_SECRET: SECRET, TEMPER_JWT_AUDIENCE: "records", TEMPER_VAULT_MASTER_KEY: MASTER, ...(PG_URL ? { TEMPER_PG_URL: PG_URL } : {}) };
   for (const [name, port] of [["a", portA], ["b", portB]]) {
-    start(name, BIN, ["serve", "--node", name, "--port", String(port), ...(PG_URL ? [] : ["--sql-dir", path.join(DIR, "sql")]), "--door-override", `target_health=http://127.0.0.1:${door.address().port}`], env);
+    start(name, BIN, ["serve", "--node", name, "--port", String(port), ...(PG_URL ? [] : ["--sql-dir", path.join(DIR, "sql")]), "--egress-override", `target_health=http://127.0.0.1:${egressServer.address().port}`], env);
     await until(`node ${name}`, async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok);
   }
   start("gateway", GATEWAY, ["serve", "--temper", B, "--issuer", GATE, "--listen", `127.0.0.1:${portGate}`, "--dynamic"]);
@@ -342,8 +342,8 @@ try {
 } finally {
   for (const { child } of running) child.kill("SIGTERM");
   await Promise.all(running.map((one) => Promise.race([one.over, sleep(5_000).then(() => one.child.kill("SIGKILL"))])));
-  door.closeAllConnections();
-  door.close();
+  egressServer.closeAllConnections();
+  egressServer.close();
   if (failed) for (const { name } of running) console.log(`---- ${name}\n${fs.readFileSync(path.join(DIR, `${name}.log`), "utf8").slice(-1_500)}`);
   fs.rmSync(DIR, { recursive: true, force: true });
 }

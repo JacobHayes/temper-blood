@@ -22,7 +22,7 @@ temper-blood: runs automatons written in Blood or Quint
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
       do the work it left. Each node needs a name of its own, and all of them the same overrides, keys,
-      modules and tokens. --egress-override (or --door-override) and --vault-key may be given more than once.
+      modules and tokens. --egress-override and --vault-key may be given more than once.
 
       --postgres-url postgres://<user>[:<password>]@<host>[:<port>]/<database>[?sslmode=disable] keeps them
       in Postgres, in a schema app_<name> for each automaton. Others on this machine can read a flag, so a
@@ -129,10 +129,11 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
                 s.port = (number ?? 0).to_u16()
                 has_port = true
             },
-            "--door-override" | "--egress-override" => {
-                let .Some((door, address)) = name_and_value(value) else { fail BadArgs { why: "$flag should be <destination>=http[s]://<host>:<port>" } }
-                let .Some(origin) = Origin.parse(address) else { fail BadArgs { why: "$flag $door should lead to http[s]://<host>:<port>" } }
-                s.edges.overrides.insert(door, origin)
+            // `--door-override` is kept as a deprecated alias for backward CLI compatibility.
+            "--egress-override" | "--door-override" => {
+                let .Some((egress, address)) = name_and_value(value) else { fail BadArgs { why: "$flag should be <egress>=http[s]://<host>:<port>" } }
+                let .Some(origin) = Origin.parse(address) else { fail BadArgs { why: "$flag $egress should lead to http[s]://<host>:<port>" } }
+                s.edges.overrides.insert(egress, origin)
             },
             "--vault-key" => {
                 let .Some((key, secret)) = name_and_value(value) else { fail BadArgs { why: "--vault-key should be <key>=<value>" } }

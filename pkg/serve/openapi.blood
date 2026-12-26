@@ -26,18 +26,18 @@ pub fn api_document(app: temper_ir.AppIr, digest: str) -> str {
     ])
 }
 
-/// Every key the automaton declares, once for each door that reads it.
+/// Every secret the automaton declares, once for each ingress or egress that reads it.
+/// Wire keys (`handle`, `route`, `path`, `destination`) are preserved for OpenAPI consumers.
 priv fn vault_entries(app: temper_ir.AppIr) -> Vec<str> {
     let entries: Vec<str> = []
-    for d in app.doors {
-        let .KeyDoor { name: key } = d else { continue }
+    for s in app.secrets {
+        let key = s.name
         let before = entries.len()
-        for reader in app.doors {
-            match reader {
-                .RouteDoor { name, path, keys, .. } if keys.contains(key) => entries.push(object([("handle", quoted(key)), ("route", quoted(name)), ("path", quoted(path))])),
-                .DestinationDoor { name, keys, .. } if keys.contains(key) => entries.push(object([("handle", quoted(key)), ("destination", quoted(name))])),
-                _ => {},
-            }
+        for i in app.ingresses {
+            if i.secrets.contains(key) { entries.push(object([("handle", quoted(key)), ("route", quoted(i.name)), ("path", quoted(i.path))])) }
+        }
+        for e in app.egresses {
+            if e.secrets.contains(key) { entries.push(object([("handle", quoted(key)), ("destination", quoted(e.name))])) }
         }
         if entries.len() == before { entries.push(object([("handle", quoted(key))])) }
     }

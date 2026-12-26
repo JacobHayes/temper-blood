@@ -31,7 +31,9 @@ module notes {
   pure val roles: List[str] = ["owner", "scribe", "judge"]
   pure val groups: List[str] = ["lefts", "rights", "others"]
   pure val modules: List[ModuleDecl] = []
-  pure val doors: List[DoorDecl] = []
+  pure val secrets: List[SecretDecl] = []
+  pure val egresses: List[EgressDecl] = []
+  pure val ingresses: List[IngressDecl] = []
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },

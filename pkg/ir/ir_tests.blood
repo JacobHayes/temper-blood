@@ -177,7 +177,7 @@ priv fn automaton_app() -> AppIr {
                 inputs: [assign("job", own_id)],
                 paths: paths("sent", "retry"),
             }
-            .CallOutside { destination: "api", inputs: [], paths: paths("answered", "retry") }
+            .CallEgress { egress: "api", inputs: [], paths: paths("answered", "retry") }
             .RunModule { mod_name: "score", inputs: [], paths: paths("scored", "retry") }
         ],
     }
@@ -217,26 +217,28 @@ priv fn automaton_app() -> AppIr {
         ModuleDecl { name: "score", source_hash: "aa11", form: .Pure }
         ModuleDecl { name: "sign", source_hash: "bb22", form: .Calling(["api"]) }
     ]
-    app.doors = [
-        .KeyDoor { name: "api_key" }
-        .DestinationDoor {
+    app.secrets = [SecretDecl { name: "api_key" }]
+    app.egresses = [
+        EgressDecl {
             name: "api",
             scheme: "https",
             host: "api.example.com",
             port: 443,
             path_prefix: "/v1",
             deadline_ms: 30000,
-            honours_keys: true,
+            idempotent: true,
             may_carry_personal_data: false,
             at_most_once: false,
-            middleware: .Some("sign"),
-            keys: ["api_key"],
+            signer: .Some("sign"),
+            secrets: ["api_key"],
         }
-        .RouteDoor {
+    ]
+    app.ingresses = [
+        IngressDecl {
             name: "answers",
             path: "/answers",
-            middleware: "sign",
-            keys: ["api_key"],
+            verifier: "sign",
+            secrets: ["api_key"],
             target_record: "Job",
             target_move: "retry",
         }
@@ -596,7 +598,7 @@ test "what a statement asks about the past, and each thing it says, has a digest
     assert_all_differ(base, edits)
 }
 
-test "any change to an automaton's follow-ons, timers, doors, modules and imports changes the digest" {
+test "any change to an automaton's follow-ons, timers, secrets, egresses, ingresses, modules and imports changes the digest" {
     let base = automaton_app()
     let edits: Vec<Edit> = []
     edit(mut edits, "group", base) { mut a => a.groups.clear() }
@@ -617,7 +619,7 @@ test "any change to an automaton's follow-ons, timers, doors, modules and import
     edit(mut edits, "module signs", base) { mut a => a.modules[0].form = .Signing }
     edit(mut edits, "module verifies", base) { mut a => a.modules[0].form = .Verifying }
     edit(mut edits, "module reach", base) { mut a => a.modules[1].form = .Calling([]) }
-    edit(mut edits, "key door", base) { mut a => a.doors[0] = .KeyDoor { name: "other_key" } }
+    edit(mut edits, "secret", base) { mut a => a.secrets[0] = SecretDecl { name: "other_key" } }
     edit(mut edits, "follow-on order", base) { mut a => a.records[0].moves[0].follow.reverse() }
     assert_all_differ(base, edits)
 }
@@ -658,10 +660,10 @@ test "every follow-on, and each thing it says, has a digest of its own" {
         .SendToApp { alias: "x", target_record: "x", target_id_expr: id, move_name: "y", inputs: [], paths: none.clone() }
         .SendToApp { alias: "x", target_record: "x", target_id_expr: id, move_name: "x", inputs: given.clone(), paths: none.clone() }
         .SendToApp { alias: "x", target_record: "x", target_id_expr: id, move_name: "x", inputs: [], paths: sent.clone() }
-        .CallOutside { destination: "x", inputs: [], paths: none.clone() }
-        .CallOutside { destination: "y", inputs: [], paths: none.clone() }
-        .CallOutside { destination: "x", inputs: given.clone(), paths: none.clone() }
-        .CallOutside { destination: "x", inputs: [], paths: sent.clone() }
+        .CallEgress { egress: "x", inputs: [], paths: none.clone() }
+        .CallEgress { egress: "y", inputs: [], paths: none.clone() }
+        .CallEgress { egress: "x", inputs: given.clone(), paths: none.clone() }
+        .CallEgress { egress: "x", inputs: [], paths: sent.clone() }
         .RunModule { mod_name: "x", inputs: [], paths: none.clone() }
         .RunModule { mod_name: "y", inputs: [], paths: none.clone() }
         .RunModule { mod_name: "x", inputs: given.clone(), paths: none.clone() }
@@ -799,63 +801,67 @@ test "every type, stored value, mark and rule has a digest of its own" {
     assert_all_differ(base, edits)
 }
 
-priv fn api_door(host: str, port: u16, scheme: str, prefix: str, deadline_ms: u64, name: str, key: str) -> DoorDecl {
-    .DestinationDoor {
+priv fn api_egress(host: str, port: u16, scheme: str, prefix: str, deadline_ms: u64, name: str, secret: str) -> EgressDecl {
+    EgressDecl {
         name: name.clone(), scheme: scheme.clone(), host: host.clone(), port, path_prefix: prefix.clone(), deadline_ms,
-        honours_keys: false, may_carry_personal_data: false, at_most_once: false,
-        middleware: .Some("x"), keys: [key.clone()],
+        idempotent: false, may_carry_personal_data: false, at_most_once: false,
+        signer: .Some("x"), secrets: [secret.clone()],
     }
 }
 
-priv fn route_door(name: str, path: str, middleware: str, key: str, record: str, target_move: str) -> DoorDecl {
-    .RouteDoor {
-        name: name.clone(), path: path.clone(), middleware: middleware.clone(), keys: [key.clone()],
+priv fn hook_ingress(name: str, path: str, verifier: str, secret: str, record: str, target_move: str) -> IngressDecl {
+    IngressDecl {
+        name: name.clone(), path: path.clone(), verifier: verifier.clone(), secrets: [secret.clone()],
         target_record: record.clone(), target_move: target_move.clone(),
     }
 }
 
-test "every door, and each thing it says, has a digest of its own" {
+test "every secret, egress and ingress, and each thing it says, has a digest of its own" {
     let base = automaton_app()
-    let doors: Vec<DoorDecl> = [
-        .KeyDoor { name: "x" }, .KeyDoor { name: "y" }
-        api_door("x", 1, "x", "x", 1, "x", "x")
-        api_door("y", 1, "x", "x", 1, "x", "x")
-        api_door("x", 2, "x", "x", 1, "x", "x")
-        api_door("x", 1, "y", "x", 1, "x", "x")
-        api_door("x", 1, "x", "y", 1, "x", "x")
-        api_door("x", 1, "x", "x", 2, "x", "x")
-        api_door("x", 1, "x", "x", 1, "y", "x")
-        api_door("x", 1, "x", "x", 1, "x", "y")
-        .DestinationDoor {
+    let secrets: Vec<SecretDecl> = [SecretDecl { name: "x" }, SecretDecl { name: "y" }]
+    let egresses: Vec<EgressDecl> = [
+        api_egress("x", 1, "x", "x", 1, "x", "x")
+        api_egress("y", 1, "x", "x", 1, "x", "x")
+        api_egress("x", 2, "x", "x", 1, "x", "x")
+        api_egress("x", 1, "y", "x", 1, "x", "x")
+        api_egress("x", 1, "x", "y", 1, "x", "x")
+        api_egress("x", 1, "x", "x", 2, "x", "x")
+        api_egress("x", 1, "x", "x", 1, "y", "x")
+        api_egress("x", 1, "x", "x", 1, "x", "y")
+        EgressDecl {
             name: "x", scheme: "x", host: "x", port: 1, path_prefix: "x", deadline_ms: 1,
-            honours_keys: false, may_carry_personal_data: false, at_most_once: false,
-            middleware: .None, keys: ["x"],
+            idempotent: false, may_carry_personal_data: false, at_most_once: false,
+            signer: .None, secrets: ["x"],
         }
-        .DestinationDoor {
+        EgressDecl {
             name: "x", scheme: "x", host: "x", port: 1, path_prefix: "x", deadline_ms: 1,
-            honours_keys: true, may_carry_personal_data: false, at_most_once: false,
-            middleware: .Some("x"), keys: ["x"],
+            idempotent: true, may_carry_personal_data: false, at_most_once: false,
+            signer: .Some("x"), secrets: ["x"],
         }
-        .DestinationDoor {
+        EgressDecl {
             name: "x", scheme: "x", host: "x", port: 1, path_prefix: "x", deadline_ms: 1,
-            honours_keys: false, may_carry_personal_data: true, at_most_once: false,
-            middleware: .Some("x"), keys: ["x"],
+            idempotent: false, may_carry_personal_data: true, at_most_once: false,
+            signer: .Some("x"), secrets: ["x"],
         }
-        .DestinationDoor {
+        EgressDecl {
             name: "x", scheme: "x", host: "x", port: 1, path_prefix: "x", deadline_ms: 1,
-            honours_keys: false, may_carry_personal_data: false, at_most_once: true,
-            middleware: .Some("x"), keys: ["x"],
+            idempotent: false, may_carry_personal_data: false, at_most_once: true,
+            signer: .Some("x"), secrets: ["x"],
         }
-        route_door("x", "x", "x", "x", "x", "x")
-        route_door("y", "x", "x", "x", "x", "x")
-        route_door("x", "y", "x", "x", "x", "x")
-        route_door("x", "x", "y", "x", "x", "x")
-        route_door("x", "x", "x", "y", "x", "x")
-        route_door("x", "x", "x", "x", "y", "x")
-        route_door("x", "x", "x", "x", "x", "y")
+    ]
+    let ingresses: Vec<IngressDecl> = [
+        hook_ingress("x", "x", "x", "x", "x", "x")
+        hook_ingress("y", "x", "x", "x", "x", "x")
+        hook_ingress("x", "y", "x", "x", "x", "x")
+        hook_ingress("x", "x", "y", "x", "x", "x")
+        hook_ingress("x", "x", "x", "y", "x", "x")
+        hook_ingress("x", "x", "x", "x", "y", "x")
+        hook_ingress("x", "x", "x", "x", "x", "y")
     ]
     let edits: Vec<Edit> = []
-    for d in doors { edit(mut edits, "$d", base) { mut a => a.doors = [d.clone()] } }
+    for s in secrets { edit(mut edits, "$s", base) { mut a => a.secrets = [s.clone()]; a.egresses = []; a.ingresses = [] } }
+    for e in egresses { edit(mut edits, "$e", base) { mut a => a.secrets = []; a.egresses = [e.clone()]; a.ingresses = [] } }
+    for i in ingresses { edit(mut edits, "$i", base) { mut a => a.secrets = []; a.egresses = []; a.ingresses = [i.clone()] } }
     let forms: Vec<ModuleForm> = [.Signing, .Verifying, .Calling([]), .Calling(["x"]), .Calling(["y"])]
     for f in forms { edit(mut edits, "$f", base) { mut a => a.modules[0].form = f.clone() } }
     assert_all_differ(base, edits)

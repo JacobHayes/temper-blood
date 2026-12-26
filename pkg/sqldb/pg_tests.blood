@@ -248,14 +248,14 @@ priv fn Fake.serve(mut f: Fake, fd: std.os.Fd) needs { std.sys.Fs, std.sys.Net }
 }
 
 /// Serve `visits` clients, one after the other, and give back every statement they sent. Another of these on
-/// the same door and file is another connection of the same server.
-priv fn be_postgres(door: std.os.Fd, path: str, faults: Vec<Fault>, visits: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Net, std.sys.Random } {
+/// the same listener and file is another connection of the same server.
+priv fn be_postgres(listener: std.os.Fd, path: str, faults: Vec<Fault>, visits: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Net, std.sys.Random } {
     let key = std.crypto.SipKey.random() catch { why => return ["no random key: ${std.text.show(why)}"] }
     let db = bsqlite.Database.open_rw_with_key(path, key) catch { why => return ["no database: ${std.text.show(why)}"] }
     db.set_busy_timeout(std.time.millis(BUSY_WAIT_MS.to_i64()))
     let f = Fake { db: move db, faults: faults.clone(), log: [] }
     for _ in 0..visits {
-        let got = try std.sys.Net.accept(door)
+        let got = try std.sys.Net.accept(listener)
         if move got is .Ok(fd) {
             f.serve(fd)
             f.roll_back()
@@ -271,8 +271,8 @@ priv fn be_postgres(door: std.os.Fd, path: str, faults: Vec<Fault>, visits: u64)
 
 priv fn listening() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? }
 
-priv fn config_of(door: std.os.Fd) -> pg.Config needs { std.sys.Net } fails { std.sys.IoError } {
-    pg.Config { host: "127.0.0.1", port: std.sys.Net.local_port(door)?, user: "temper", database: "apps", sslmode: .Disable }
+priv fn config_of(listener: std.os.Fd) -> pg.Config needs { std.sys.Net } fails { std.sys.IoError } {
+    pg.Config { host: "127.0.0.1", port: std.sys.Net.local_port(listener)?, user: "temper", database: "apps", sslmode: .Disable }
 }
 
 priv bundle Dial = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
@@ -302,11 +302,11 @@ test "a move locks its record, and keeps the row, the event and the answer in on
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let (receipt, log) = scope {
-            let server = fork { be_postgres(door, file, [], 1) }
+            let server = fork { be_postgres(listener, file, [], 1) }
             let got = try {
                 let s = dial(config, app)?
                 defer s.close()
@@ -351,11 +351,11 @@ test "a second move updates the row, and a refused one is rolled back before it 
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let (got, log) = scope {
-            let server = fork { be_postgres(door, file, [], 1) }
+            let server = fork { be_postgres(listener, file, [], 1) }
             let got = try {
                 let s = dial(config, app)?
                 defer s.close()
@@ -426,11 +426,11 @@ test "a timer's move takes its timer, and over the budget all is rolled back" {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let (got, log) = scope {
-            let server = fork { be_postgres(door, file, [], 1) }
+            let server = fork { be_postgres(listener, file, [], 1) }
             let got = try probe_story(config, app)
             (got, std.tasks.Task.join_ok(move server))
         }
@@ -451,11 +451,11 @@ test "a room and its lobby are locked and written in one transaction" {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let (got, log) = scope {
-            let server = fork { be_postgres(door, file, [], 1) }
+            let server = fork { be_postgres(listener, file, [], 1) }
             let got = try room_story(config, app)
             (got, std.tasks.Task.join_ok(move server))
         }
@@ -481,11 +481,11 @@ priv fn plan_despite(faults: Vec<Fault>) -> (str, Vec<str>) needs { Dial, std.sy
     let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
     defer dir.close_quiet()
     let file = "${dir.path()}/server.db"
-    let door = listening()?
-    defer std.sys.Net.close_quiet(move door)
-    let config = config_of(door)?
+    let listener = listening()?
+    defer std.sys.Net.close_quiet(move listener)
+    let config = config_of(listener)?
     scope {
-        let server = fork { be_postgres(door, file, faults, 1) }
+        let server = fork { be_postgres(listener, file, faults, 1) }
         let got = try {
             let s = dial(config, app)?
             defer s.close()
@@ -524,12 +524,12 @@ test "a connection that breaks in a commit is an error, and the key settles it o
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         // The first `COMMIT` keeps the tables, so the fault waits for a move's.
         let (got, log) = scope {
-            let server = fork { be_postgres(door, file, [Fault { on: "INSERT INTO \"app_blood_temper\".\"__idempotency\"", code: "" }], 2) }
+            let server = fork { be_postgres(listener, file, [Fault { on: "INSERT INTO \"app_blood_temper\".\"__idempotency\"", code: "" }], 2) }
             let got = try {
                 let said: Vec<str> = []
                 {
@@ -558,13 +558,13 @@ test "a server that stops answering is given up on, and the store says so" {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         // Silent in the middle of a move, at its commit, and while the tables are made.
         for on in ["INSERT INTO \"app_blood_temper\".\"Wave\"", "SELECT pg_notify", "SELECT \"id\", \"phase\""] {
             let (got, took) = scope {
-                let server = fork { be_postgres(door, file, [Fault { on: on.clone(), code: SILENCE }], 1) }
+                let server = fork { be_postgres(listener, file, [Fault { on: on.clone(), code: SILENCE }], 1) }
                 let clock = std.sys.Clock.now()
                 let got = try {
                     let s = dial(config, app, 200)?
@@ -644,9 +644,9 @@ test "a store in Postgres lists, replays, upgrades and proves its history as one
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
-        let door = listening()?
-        defer std.sys.Net.close_quiet(move door)
-        let config = config_of(door)?
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
         let text = source("fixtures/bloody_temper.qnt")?
         {
             // A file that is there already can take both servers at once.
@@ -656,8 +656,8 @@ test "a store in Postgres lists, replays, upgrades and proves its history as one
         }
         let (got, log) = scope {
             // Two of its connections are open at once, and either server may get the one that says the most.
-            let one = fork { be_postgres(door, file, [], 1) }
-            let other = fork { be_postgres(door, file, [], 1) }
+            let one = fork { be_postgres(listener, file, [], 1) }
+            let other = fork { be_postgres(listener, file, [], 1) }
             let got = match (try story(config, text)) { .Ok(said) => said.clone(), .Err(why) => [std.text.show(why)].to_vec() }
             let log = std.tasks.Task.join_ok(move one)
             log.append_move(std.tasks.Task.join_ok(move other))

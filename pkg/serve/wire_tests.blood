@@ -47,11 +47,13 @@ module inbox {
   pure val roles: List[str] = ["owner"]
   pure val groups: List[str] = ["staff"]
   pure val modules: List[ModuleDecl] = [{ name: "check", source_hash: "dd44", form: VerifyingModule, input: "", answer: "" }]
-  pure val doors: List[DoorDecl] = [
-    KeyDoor({ name: "probe_token" }),
-    KeyDoor({ name: "spare" }),
-    RouteDoor({ name: "carrier", path: "/carrier/v1", middleware: "check", keys: ["probe_token"], target_record: "Parcel", target_move: "arrived" }),
-    RouteDoor({ name: "keyless", path: "/keyless", middleware: "check", keys: ["spare"], target_record: "Parcel", target_move: "arrived" }),
+  pure val secrets: List[SecretDecl] = [
+    { name: "probe_token" },
+    { name: "spare" },
+  ]
+  pure val ingresses: List[IngressDecl] = [
+    { name: "carrier", path: "/carrier/v1", verifier: "check", secrets: ["probe_token"], target_record: "Parcel", target_move: "arrived" },
+    { name: "keyless", path: "/keyless", verifier: "check", secrets: ["spare"], target_record: "Parcel", target_move: "arrived" },
   ]
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
@@ -450,7 +452,7 @@ test "a write needs the node's own token, or a caller's where there is a secret"
     // A policy can let anyone make a move, so without a token of its own the node leaves it to that.
     let secret = Gate { jwt_secret: .Some("k") }
     assert passes(secret, "POST", "/apps/w/Probe/p/go", "") && !passes(secret, "POST", "/apps", "") && !passes(secret, "POST", "/%61pps", "") && passes(secret, "POST", "/apps", jwt)
-    // Whoever knocks at a door signs the body.
+    // Whoever knocks at an ingress signs the body.
     for gate in [Gate { token: .Some("t") }, Gate { jwt_secret: .Some("k") }] { assert passes(gate, "POST", "/hooks/w/r", "") }
 }
 
@@ -495,7 +497,7 @@ test "a vault file is read if only its owner can, and nobody hears its keys" {
 /// The headers a carrier sends with this body.
 priv fn signed(key: str, body: str) -> str { "X-Signature-256: sha256=${std.enc.hex_str(std.crypto.hmac_sha256(bytes(key), bytes(body)))}" }
 
-test "a signed hook makes its door's move, and no other does" {
+test "a signed hook makes its ingress's move, and no other does" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
         let a = engine("a")?
@@ -529,7 +531,7 @@ test "a signed hook makes its door's move, and no other does" {
         assert has(look_as_staff(mut a, "x"), ["\"place\":\"Held\"", "\"by\":\"van\""])
         assert has(a.ask(parcel("x"), .Events { caller: Caller { groups: ["staff"] } }).body, ["\"principal\":\"hook:carrier\"", "\"chain_valid\":true"])
 
-        // By its door's path, with the record named by the event. The same event again changes nothing.
+        // By its ingress's path, with the record named by the event. The same event again changes nothing.
         let bare = "{\"by\":\"bike\"}"
         for duplicate in ["false", "true"] {
             let answer = web(mut a, gate, sent("POST /hooks/inbox/carrier/v1", "${signed("s3cret", bare)}\r\nX-Event-Id: y", bare))
@@ -606,7 +608,7 @@ test "a retired automaton's calls are dropped, and those on the way out are not 
         let calls = a.take_calls()
         assert calls.len() == 1
         assert a.retire("watchloop", Caller {}).status == 403 && a.retire("watchloop", owner()).status == 200
-        // The door answers after all.
+        // The egress answers after all.
         a.settle("watchloop", calls[0].effect, .Applied, "{\"score\":98,\"cost\":2}")
         pass(mut a, 60_000)
         assert a.take_calls().is_empty() && a.take_troubles().is_empty() && a.health().automatons.is_empty()

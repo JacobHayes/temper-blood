@@ -84,8 +84,8 @@ module probe_record {
   pure def tick_check_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = {
     next: { ...t, phase: Checking },
     follow: [
-      CallOutside({
-        destination: "target_health",
+      CallEgress({
+        egress: "target_health",
         request: { method: "GET", path: "/health", body: "" },
         paths: probe_paths,
       }),
@@ -179,23 +179,25 @@ module watchloop {
   import probe_record as probe_record
 
   pure val modules: List[ModuleDecl] = [
-    { name: "door_auth", source_hash: "a7c91e04b51288f0", form: SigningModule },
+    { name: "target_signer", source_hash: "a7c91e04b51288f0", form: SigningModule },
   ]
-  pure val doors: List[DoorDecl] = [
-    KeyDoor({ name: "probe_token" }),
-    DestinationDoor({
+  pure val secrets: List[SecretDecl] = [
+    { name: "probe_token" },
+  ]
+  pure val egresses: List[EgressDecl] = [
+    {
       name: "target_health",
       deadline: seconds(10),
-      honours_keys: true,
+      idempotent: true,
       may_carry_personal_data: false,
       keeps_keys_for: None,
       status_query: None,
       at_most_once: false,
       reach: ReachEndpoint({ scheme: SecureHttp, host: "status.example.com", port: 443, path_prefix: "/", streamed: None }),
-      middleware: Some("door_auth"),
+      signer: Some("target_signer"),
       params: [],
-      keys: ["probe_token"],
-    }),
+      secrets: ["probe_token"],
+    },
   ]
   pure val roles: List[str] = ["owner"]
   pure val statements: List[Statement] = [

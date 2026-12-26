@@ -60,7 +60,7 @@ test "shows.qnt has the digest of the same automaton built by hand" {
     }
 }
 
-test "watchloop.qnt keeps its timers, its door and both sides of its follow-ons" {
+test "watchloop.qnt keeps its timers, its egress and both sides of its follow-ons" {
     provide { std.sys.Host } {
         let app = read_fixture("watchloop")?
         let .Some(probe) = app.find_record("Probe") else { std.test.fail_msg("no Probe"); return }
@@ -72,7 +72,9 @@ test "watchloop.qnt keeps its timers, its door and both sides of its follow-ons"
         assert then_f[0] is .CancelTimer { .. }
         let .ArmTimer { delay_ms, .. } = else_f[0] else { std.test.fail_msg("no timer armed"); return }
         assert delay_ms == 5000
-        let .DestinationDoor { deadline_ms, port, .. } = app.doors[1] else { std.test.fail_msg("no destination"); return }
+        let egress = app.egresses[0]
+        let deadline_ms = egress.deadline_ms
+        let port = egress.port
         assert deadline_ms == 10000
         assert port == 443
     }
@@ -192,15 +194,15 @@ module desk {
     { name: "sign", source_hash: "cc33", form: SigningModule, input: "", answer: "" },
     { name: "check", source_hash: "dd44", form: VerifyingModule, input: "", answer: "" },
   ]
-  pure val doors: List[DoorDecl] = [
-    DestinationDoor({
-      name: "api", deadline: minutes(1), honours_keys: false, may_carry_personal_data: true, at_most_once: true,
+  pure val integrations: List[IntegrationDecl] = [
+    Egress({
+      name: "api", deadline: minutes(1), idempotent: false, may_carry_personal_data: true, at_most_once: true,
       reach: ReachEndpoint({ scheme: PlainHttp, host: "api.example.com", port: 80, path_prefix: "/v1/" }),
-      middleware: None, keys: ["api_key"],
+      signer: None, secrets: ["api_key"],
     }),
-    KeyDoor({ name: "api_key" }),
-    RouteDoor({
-      name: "answers", path: "/answers", middleware: "check", keys: ["api_key"],
+    Secret({ name: "api_key" }),
+    Ingress({
+      name: "answers", path: "/answers", verifier: "check", secrets: ["api_key"],
       target_record: "Ticket", target_move: "nudge",
     }),
   ]
@@ -306,7 +308,7 @@ module lamp_record {
     next: { ...t, level: i.level },
     follow: [
       ArmTimer({ timer: "dim", input: DoSet({ level: 0 }) }),
-      CallOutside({ destination: "hub", request: { level: i.level }, paths: tell_paths }),
+      CallEgress({ egress: "hub", request: { level: i.level }, paths: tell_paths }),
     ],
   }
   val not_negative: bool = rule(every(lamp_record_rows, l => l.level + 0 >= 0), "No lamp is below zero.")
@@ -314,14 +316,16 @@ module lamp_record {
 module lamps {
   import temper.* from "./temper"
   import lamp_record as lamp_record
-  pure val doors: List[DoorDecl] = [
-    KeyDoor({ name: "hub_key" }),
-    DestinationDoor({
-      name: "hub", deadline: seconds(10), honours_keys: true, may_carry_personal_data: false,
+  pure val secrets: List[SecretDecl] = [
+    { name: "hub_key" },
+  ]
+  pure val egresses: List[EgressDecl] = [
+    {
+      name: "hub", deadline: seconds(10), idempotent: true, may_carry_personal_data: false,
       keeps_keys_for: None, status_query: None, at_most_once: false,
       reach: ReachEndpoint({ scheme: SecureHttp, host: "hub.example.com", port: 443, path_prefix: "/", streamed: None }),
-      middleware: None, params: [], keys: ["hub_key"],
-    }),
+      signer: None, params: [], secrets: ["hub_key"],
+    },
   ]
   pure val roles: List[str] = ["owner"]
   pure val statements: List[Statement] = [
@@ -375,7 +379,7 @@ test "names nothing declares are refused" {
     assert_refused(LAMP, "require(i.level >=", "require(i.size >=", "i.size", "this move's input has no field `size`")
     assert_refused(LAMP, "Statuses([Off, Lit])", "Statuses([Off, Dim])", "Dim]", "`Lamp` has no status `Dim`")
     assert_refused(LAMP, "phase: Phase, level: int }", "phase: Phase, level: number }", "number", "unknown type `number`")
-    assert_refused(LAMP, "phase: Phase, level: int }", "phase: Phase, level: DoorId }", "DoorId", "unknown type `DoorId`")
+    assert_refused(LAMP, "phase: Phase, level: int }", "phase: Phase, level: BogusId }", "BogusId", "unknown type `BogusId`")
     assert_refused(LAMP, "{ ...t, level: i.level }", "{ ...t, size: i.level }", "size: i.level", "`Lamp` has no field `size`")
     assert_refused(LAMP, "Indexed(\"level\")", "Indexed(\"size\")", "\"size\"", "`Lamp` has no field `size`")
     assert_refused(LAMP, "fires: \"set\"", "fires: \"sets\"", "\"sets\"", "`Lamp` has no move `sets`")
@@ -385,14 +389,14 @@ test "names nothing declares are refused" {
     assert_refused(LAMP, "DoSet({ level: 0 })", "DoMake(Nothing)", "DoMake", "the timer `dim` fires `set`, not `make`")
     assert_refused(LAMP, "DoSet({ level: 0 })", "DoSet({ level: 0, size: 1 })", "size: 1", "the move `set` takes no `size`")
     assert_refused(LAMP, "DoSet({ level: 0 })", "DoSet(Nothing)", "DoSet", "the move `set` needs `level`")
-    assert_refused(LAMP, "destination: \"hub\"", "destination: \"hubs\"", "\"hubs\"", "no `DestinationDoor` is named `hubs`")
+    assert_refused(LAMP, "egress: \"hub\"", "egress: \"hubs\"", "\"hubs\"", "no egress is named `hubs`")
     assert_refused(LAMP, "paths: tell_paths", "paths: say_paths", "say_paths", "no `Paths` value is named `say_paths`")
     assert_refused(LAMP, "lamp_record_rows, l", "lamp_rows, l", "lamp_rows", "no record's rows are named `lamp_rows`")
     assert_refused(LAMP, "HasRole(\"owner\")", "HasRole(\"admin\")", "\"admin\"", "`roles` doesn't list `admin`")
     assert_refused(LAMP, "record: \"Lamp\", moves", "record: \"Light\", moves", "\"Light\"", "the automaton has no record `Light`")
     assert_refused(LAMP, "moves: [\"make\"]", "moves: [\"made\"]", "\"made\"", "`Lamp` has no move `made`")
     assert_refused(LAMP, "when: Always", "when: WhenHolds(\"mine\")", "\"mine\"", "`Lamp` has no predicate `mine`")
-    assert_refused(LAMP, "keys: [\"hub_key\"]", "keys: [\"key\"]", "[\"key\"]", "no `KeyDoor` is named `key`")
+    assert_refused(LAMP, "secrets: [\"hub_key\"]", "secrets: [\"key\"]", "[\"key\"]", "no secret is named `key`")
     assert_refused(LAMP, "import lamp_record as lamp_record", "", "lamps {", "`lamps` doesn't import `lamp_record`")
     assert_refused(LAMP, "import lamp_record as lamp_record", "import lamp", "lamp\n", "no module is named `lamp`")
 }
@@ -407,31 +411,59 @@ test "a timer that doesn't wait a set time is refused, never dropped" {
     assert_refused(LAMP, timer, "WaitFor(hours(9223372036854775807))", "hours", "too long")
 }
 
-test "a door's settings the IR can't hold are refused, never dropped" {
+test "an egress's settings the IR can't hold are refused, never dropped" {
     assert_refused(LAMP, "keeps_keys_for: None", "keeps_keys_for: Some(hours(1))", "Some(hours(1))", "`keeps_keys_for` isn't supported")
     assert_refused(LAMP, "status_query: None", "status_query: Some(\"/status\")", "Some(\"/status\")", "`status_query` isn't supported")
     assert_refused(LAMP, "streamed: None", "streamed: Some(1)", "Some(1)", "`streamed` isn't supported")
     assert_refused(LAMP, "params: []", "params: [{ name: \"header\" }]", "{ name: \"header\" }", "this leaves out `value`")
-    assert_refused(LAMP, "middleware: None", "retries: 3, middleware: None", "retries: 3", "no setting `retries`")
-    assert_refused(LAMP, "honours_keys: true, ", "", "{\n      name: \"hub\"", "this leaves out `honours_keys`")
+    assert_refused(LAMP, "signer: None", "retries: 3, signer: None", "retries: 3", "no setting `retries`")
+    assert_refused(LAMP, "idempotent: true, ", "", "{\n      name: \"hub\"", "this leaves out `idempotent`")
     assert_refused(LAMP, "port: 443", "port: 70000", "70000", "a port is a number from 1 to 65535")
     assert_refused(LAMP, "ReachEndpoint(", "ReachService(", "ReachService", "nothing else is supported")
 }
 
-test "`integrations` is `doors` by another name" {
-    provide { std.sys.Host } {
-        let watchloop = std.sys.Fs.read_text("fixtures/watchloop.qnt")?
-        for source in [LAMP.clone(), DESK.clone(), watchloop] {
-            let other = source.replace("pure val doors: List[DoorDecl]", "pure val integrations: List[IntegrationDecl]")
-            assert other != source
-            let (one, two) = (parsed(source), parsed(other))
-            assert !two.doors.is_empty() && describe(two) == describe(one)
-            assert temper_ir.bundle_hash(two) == temper_ir.bundle_hash(one)
-        }
-    }
-    // Neither is dropped for the other.
+test "legacy Quint and Blood boundary aliases parse to the same IR and digest" {
+    let legacy_desk = DESK
+        .replace("pure val integrations: List[IntegrationDecl]", "pure val doors: List[DoorDecl]")
+        .replace("Egress({", "DestinationDoor({")
+        .replace("Secret({", "KeyDoor({")
+        .replace("Ingress({", "RouteDoor({")
+        .replace("idempotent:", "honours_keys:")
+        .replace("signer:", "middleware:")
+        .replace("verifier:", "middleware:")
+        .replace("secrets:", "keys:")
+    let (modern_desk, old_desk) = (parsed(DESK), parsed(legacy_desk))
+    assert !modern_desk.egresses.is_empty() && describe(old_desk) == describe(modern_desk)
+    assert temper_ir.bundle_hash(old_desk) == temper_ir.bundle_hash(modern_desk)
+
+    let legacy_lamp = LAMP
+        .replace("CallEgress({ egress:", "CallOutside({ destination:")
+        .replace("idempotent:", "honours_keys:")
+        .replace("signer:", "middleware:")
+        .replace("params: [], secrets:", "params: [], keys:")
+    let (modern_lamp, old_lamp) = (parsed(LAMP), parsed(legacy_lamp))
+    assert describe(old_lamp) == describe(modern_lamp)
+    assert temper_ir.bundle_hash(old_lamp) == temper_ir.bundle_hash(modern_lamp)
+
+    // Declaring both `integrations` and legacy `doors` is still refused.
     let roles = "  pure val roles"
-    assert_refused(LAMP, roles, "  pure val integrations: List[DoorDecl] = []\n$roles", "integrations:", "`integrations` is another name for `doors`")
+    assert_refused(DESK, roles, "  pure val doors: List[DoorDecl] = []\n$roles", "integrations:", "`integrations` is another name for `doors`")
+
+    // Blood DSL legacy aliases parse to the exact same IR and digest.
+    provide { std.sys.Host } {
+        let modern_blood = std.sys.Fs.read_text("fixtures/caller.blood")?
+        let legacy_blood = modern_blood
+            .replace("secret api_token", "door key api_token")
+            .replace("egress target {", "door target {")
+            .replace("ingress inbox {", "door route inbox {")
+            .replace("idempotent: true", "honours_keys: true")
+            .replace("signer: \"target_signer\"", "middleware: \"target_signer\"")
+            .replace("verifier: \"hook_auth\"", "middleware: \"hook_auth\"")
+            .replace("secrets: [\"api_token\"]", "keys: [\"api_token\"]")
+        let (a, b) = (parse_spec(modern_blood, 1)?, parse_spec(legacy_blood, 1)?)
+        assert describe(a) == describe(b)
+        assert temper_ir.bundle_hash(a) == temper_ir.bundle_hash(b)
+    }
 }
 
 test "what a module can't declare is refused, never dropped" {

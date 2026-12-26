@@ -2,7 +2,7 @@
 /// the engine.
 ///
 /// The loop runs in one thread. It waits for the network at most `TICK_MS`, so timers fire whether or not
-/// anyone is connected. What has to wait for a door or a module goes to the workers in `crew.blood`.
+/// anyone is connected. What has to wait for an egress or a module goes to the workers in `crew.blood`.
 namespace temper_serve
 
 /// How long a request to a hook may wait until its signature is checked.
@@ -1064,7 +1064,7 @@ priv fn Server.sweep(mut s: Server) needs { std.sys.Clock, std.sys.Net } {
     }
 }
 
-// ---- Doors and modules ----
+// ---- Egresses and modules ----
 
 /// Give the workers what records have asked for.
 priv fn Server.reach_out(mut s: Server, jobs: std.sync.Channel<Order>) needs { Outside } {

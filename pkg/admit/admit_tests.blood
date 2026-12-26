@@ -128,12 +128,12 @@ test "a third failed check that forgets the flag breaks halted_flag_matches" {
     }
 }
 
-test "a door checked by a module the automaton lacks is refused" {
+test "an egress signed by a module the automaton lacks is refused" {
     provide { std.sys.Host } {
-        let source = changed(fixture("watchloop")?, "    { name: \"door_auth\", source_hash: \"a7c91e04b51288f0\", form: SigningModule },\n", "")
+        let source = changed(fixture("watchloop")?, "    { name: \"target_signer\", source_hash: \"a7c91e04b51288f0\", form: SigningModule },\n", "")
         let refused = admit_quint(source, 1, AdmitConfig.default())
         let .Err(.PolicyIssues(issues)) = refused else { std.test.fail_msg("not refused for its policy"); return }
-        assert [i.code.clone() for i in issues] == ["UndeclaredMiddleware"]
+        assert [i.code.clone() for i in issues] == ["UndeclaredSigner"]
     }
 }
 

@@ -8,9 +8,9 @@
 /// holds one.
 namespace temper_serve
 
-/// How many requests through doors, how many modules, and how many notices to webhooks one node has under way
-/// at most. Each has its own share of the workers, so that slow doors never keep a request from being checked. A module
-/// that calls doors waits for them as a caller does, and has a share apart from other modules.
+/// How many egress requests, how many modules, and how many notices to webhooks one node has under way
+/// at most. Each has its own share of the workers, so that slow egresses never keep a request from being checked. A module
+/// that calls egresses waits for them as a caller does, and has a share apart from other modules.
 priv const CALLERS: u64 = 16
 priv const RUNNERS: u64 = 4
 priv const ASKERS: u64 = 16
@@ -149,7 +149,7 @@ priv fn run_ended(run: ModuleRun, made: Result<temper_modules.PureOutcome, tempe
     .Settled { app: run.app.clone(), effect: run.effect.clone(), outcome, answer, trouble }
 }
 
-/// The runner with no more time than `ms`, nor than it is set to and `more_ms` that a module may wait for doors.
+/// The runner with no more time than `ms`, nor than it is set to and `more_ms` that a module may wait for egresses.
 priv fn within(runner: temper_modules.RunnerConfig, ms: u64, more_ms: u64 = 0) -> temper_modules.RunnerConfig {
     match runner {
         .Disabled => .Disabled,
@@ -161,7 +161,7 @@ priv fn within(runner: temper_modules.RunnerConfig, ms: u64, more_ms: u64 = 0) -
 /// Why a request was not sent.
 priv struct Unsigned { outcome: Outcome, why: str }
 
-/// The request of a call as its door wants it, signed with the door's keys if it has a signer, and until when it may take.
+/// The request of a call as its egress wants it, signed with the egress's secrets if it has a signer, and until when it may take.
 /// The time that its signer's build took is not the call's.
 priv fn signed_request(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> (temper_modules.WireRequest, u64) needs { Abroad } fails { Unsigned } {
     let .Some(signer) = call.signer else { return (call.request.clone(), end_ms) }
@@ -169,8 +169,8 @@ priv fn signed_request(runner: temper_modules.RunnerConfig, call: Outbound, end_
     let until_ms = end_ms + took
     let random = std.sys.Random.bytes(32) catch { e => fail Unsigned { outcome: .Failed, why: "this node has no random bytes to sign with: $e" } }
     let signed = temper_modules.run_signing(within(runner, left_ms(until_ms)), signer.decl, call.request, call.keys, signer.params, random) catch { e => fail Unsigned { outcome: .Failed, why: e.message() } }
-    // The path is the module's now, and a module may not lead a key out of its door.
-    if !stays_under(signed.path, call.prefix) { fail Unsigned { outcome: .Refused, why: "the module `${signer.decl.name}` gave a path the door does not allow" } }
+    // The path is the module's now, and a module may not lead a secret out of its egress.
+    if !stays_under(signed.path, call.prefix) { fail Unsigned { outcome: .Refused, why: "the module `${signer.decl.name}` gave a path the egress does not allow" } }
     (temper_modules.WireRequest { method: signed.method, path: signed.path, headers: signed.headers, body: signed.body, body_base64: signed.body_base64 }, until_ms)
 }
 
@@ -182,7 +182,7 @@ priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_
     temper_remote.send_http(temper_remote.HttpRequest {
         method: request.method.clone(),
         url: "${call.site}${request.path}",
-        // The host is the door's and the connection is this server's, whatever a module says of them.
+        // The host is the egress's and the connection is this server's, whatever a module says of them.
         headers: [temper_remote.Header { name: h.name.clone(), value: h.value.clone() } for h in request.headers if !is_header(h.name, "Host") && !is_header(h.name, "Connection")],
         body,
         timeout_ms: time,
@@ -190,14 +190,14 @@ priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_
     })?
 }
 
-/// Have the request signed if its door wants that, send it, and say what came of it.
+/// Have the request signed if its egress wants that, send it, and say what came of it.
 priv fn make_call(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
     let (request, until_ms) = signed_request(runner, call, end_ms) catch { Unsigned { outcome, why } => return ended(call, outcome, "{}", .Some(why)) }
     let answer = send_through(call, request, until_ms) catch { e => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")) }
-    // Any other status is the door's word that it did not do what was asked.
+    // Any other status is the egress's word that it did not do what was asked.
     if answer.status < 200 || answer.status >= 300 { return ended(call, .Failed, "{}", .None) }
     let members = answer_members(answer.body)
-    // A door that sends back what it got sends back its key, and what it says goes into a record.
+    // An egress that sends back what it got sends back its secret, and what it says goes into a record.
     if temper_modules.holds_key(members, call.keys) { return ended(call, .Applied, "{}", .Some("its answer repeats a key, so nothing of it was kept")) }
     ended(call, .Applied, members, .None)
 }

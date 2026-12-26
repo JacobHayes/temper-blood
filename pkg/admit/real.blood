@@ -132,7 +132,7 @@ priv fn owed_after(owed: Vec<str>, done: temper_step.StepOutcome) -> Vec<str> {
             .Intent { move_name, .. } => add_owed(mut all, "intent/$move_name"),
             .ArmTimer { fires, .. } => add_owed(mut all, "timer/$fires"),
             .CancelTimer { .. } => {},
-            .SendToRecord { paths, .. } | .SendToApp { paths, .. } | .CallOutside { paths, .. } | .RunModule { paths, .. } | .ChangeGrant { paths, .. } => {
+            .SendToRecord { paths, .. } | .SendToApp { paths, .. } | .CallEgress { paths, .. } | .RunModule { paths, .. } | .ChangeGrant { paths, .. } => {
                 for names in [paths.applied.clone(), paths.failed.clone(), paths.unknown.clone(), paths.refused.clone()] {
                     for name in names { add_owed(mut all, "answer/$name") }
                 }

@@ -216,7 +216,7 @@ pub fn call(move input: temper.Input) -> Option<temper.Answer> needs { temper.De
 "#
 
 /// Answers the first destination, and says that the other's answer was too long. What it was asked has to be right.
-priv const DOORS: str = "require('http').createServer((q, a) => { let body = ''; q.on('data', (d) => { body += d }).on('end', () => {
+priv const EGRESS_SERVER: str = "require('http').createServer((q, a) => { let body = ''; q.on('data', (d) => { body += d }).on('end', () => {
     const { destination, ...rest } = JSON.parse(body)
     if (JSON.stringify(rest) !== JSON.stringify({ method: 'PUT', path: 'a\"b', headers: [['x-a', '1']], body: 'AP8=' })) return a.writeHead(400).end()
     a.end(JSON.stringify(destination === 'mint' ? { Answered: { status: 200, headers: [['a', 'b']], body: 'AAEC' } } : { TooLarge: { status: 200, bytes: 99 } })) }) })
@@ -234,8 +234,8 @@ test "what is generated around a typed module compiles, and it runs" {
         let decl = forecast(FORECAST)
         keep_source(at, decl, FORECAST)?
         build_module(compiler, at, decl)?
-        let (doors, port) = start(["-e", DOORS])?
-        defer std.sys.PipeChild.abort(move doors)
+        let (egress_srv, port) = start(["-e", EGRESS_SERVER])?
+        defer std.sys.PipeChild.abort(move egress_srv)
         let bridge = EgressBridge { url: "http://127.0.0.1:$port/", nonce: "n" }
         let said = run_calling(processes(at), decl, weather_of("Oslo"), bridge)?.output_json
         assert said == "{\"text\":\"Oslo 5 Input_sky.Rain { 0: 7 } Input_near.Some { 0: sea } 1 tue mon=-3 last=-4\",\"kept\":[{\"n\":203},{\"n\":99}]}"

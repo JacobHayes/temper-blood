@@ -50,7 +50,9 @@ module album {
   pure val roles: List[str] = ["owner"]
   pure val groups: List[str] = ["staff", "guests"]
   pure val modules: List[ModuleDecl] = []
-  pure val doors: List[DoorDecl] = []
+  pure val secrets: List[SecretDecl] = []
+  pure val egresses: List[EgressDecl] = []
+  pure val ingresses: List[IngressDecl] = []
   pure val statements: List[Statement] = [
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
     { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },

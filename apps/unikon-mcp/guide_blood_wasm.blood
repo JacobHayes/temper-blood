@@ -68,7 +68,7 @@ Send both in one call: `construct_app` with `temper: {"spec": "<the app>", "modu
 - It is pure. It has no files, no network, no clock and no random source, and it keeps nothing between calls. Send what it needs, a time or a seed too.
 - One run has 10 seconds. A crash, a run that takes too long or an answer that is not JSON makes the move under `failed`, so give that move something true to say.
 - **Never trust the answer more than an input.** It arrives as a move, so guards and rules judge it as they judge a person. In the app above a price of 0 is refused by `priced`, whatever the module says.
-- `form: Pure` works things out. `Verifying` checks a request that comes in by a `door route`, and `Signing` signs one that goes out.
+- `form: Pure` works things out. `Verifying` checks a request that comes in by an `ingress`, and `Signing` signs one that goes out through an `egress`.
 
 ## The same module in the browser
 

@@ -60,8 +60,8 @@ pub enum FollowOn {
         inputs: Vec<FieldAssign>,
         paths: EffectPaths,
     },
-    /// `destination` names a `DestinationDoor`.
-    CallOutside { destination: str, inputs: Vec<FieldAssign>, paths: EffectPaths },
+    /// `egress` names an `EgressDecl` in `AppIr.egresses`.
+    CallEgress { egress: str, inputs: Vec<FieldAssign>, paths: EffectPaths },
     /// `mod_name` names one of the automaton's `modules`.
     RunModule { mod_name: str, inputs: Vec<FieldAssign>, paths: EffectPaths },
     /// Gives the user `holder` what is granted, or with `take` takes it back. `expiry` is an option of the time it ends.
@@ -270,47 +270,51 @@ pub fn RecordIr.find_predicate(r: RecordIr, name: str) -> Option<view PredicateI
     .None
 }
 
-// ---- Doors, modules and imports: an automaton's edges.
+// ---- Secrets, egresses, ingresses, modules and imports: an automaton's edges.
 
-/// Where an automaton meets the outside. `middleware` and `keys` are names: how a key is placed or a
-/// call is checked is a module's work, not a word of the kernel's.
+/// A named secret handle stored in the node's vault; the automaton never holds its value.
 @derive(Eq, Hash, Show)
-pub enum DoorDecl {
-    KeyDoor { name: str },
-    DestinationDoor {
-        name: str,
-        scheme: str,
-        host: str,
-        port: u16,
-        path_prefix: str,
-        deadline_ms: u64,
-        honours_keys: bool,
-        may_carry_personal_data: bool,
-        at_most_once: bool,
-        middleware: Option<str>,
-        keys: Vec<str>,
-        params: Vec<DoorParam> = [],
-    },
-    /// Where a request comes in. It makes the move `target_move` of `target_record`, or with `moves` the first
-    /// of those whose conditions hold, and then the two targets are empty.
-    RouteDoor {
-        name: str,
-        path: str,
-        middleware: str,
-        keys: Vec<str>,
-        target_record: str,
-        target_move: str,
-        params: Vec<DoorParam> = [],
-        /// What names one delivery, so that it counts once however often it comes. With `moves` and no name
-        /// it is the body.
-        event_id: Option<RequestPart> = .None,
-        moves: Vec<RouteMove> = [],
-    },
+pub struct SecretDecl { pub name: str }
+
+/// An outbound HTTP integration that moves or calling modules may invoke. `signer` and `secrets` are names:
+/// how a secret is placed is a module's work, not a word of the kernel's.
+@derive(Eq, Hash, Show)
+pub struct EgressDecl {
+    pub name: str,
+    pub scheme: str,
+    pub host: str,
+    pub port: u16,
+    pub path_prefix: str,
+    pub deadline_ms: u64,
+    pub idempotent: bool,
+    pub may_carry_personal_data: bool,
+    pub at_most_once: bool,
+    pub signer: Option<str>,
+    pub secrets: Vec<str>,
+    pub params: Vec<ConfigParam> = [],
 }
 
-/// What a door tells its middleware in the clear, such as the header a key goes in.
+/// An authenticated inbound HTTP endpoint (webhook) that dispatches to record moves. It makes the move
+/// `target_move` of `target_record`, or with `moves` the first of those whose conditions hold, and then the
+/// two targets are empty.
 @derive(Eq, Hash, Show)
-pub struct DoorParam { pub name: str, pub value: str }
+pub struct IngressDecl {
+    pub name: str,
+    pub path: str,
+    pub verifier: str,
+    pub secrets: Vec<str>,
+    pub target_record: str,
+    pub target_move: str,
+    pub params: Vec<ConfigParam> = [],
+    /// What names one delivery, so that it counts once however often it comes. With `moves` and no name
+    /// it is the body.
+    pub event_id: Option<RequestPart> = .None,
+    pub moves: Vec<RouteMove> = [],
+}
+
+/// Static cleartext configuration passed to a signer or verifier module, such as the header a secret goes in.
+@derive(Eq, Hash, Show)
+pub struct ConfigParam { pub name: str, pub value: str }
 
 /// Where a value is in a request that came in: a header by its name, or a value of its JSON body by its
 /// pointer, as `/payload/id`.
@@ -469,7 +473,9 @@ pub struct AppIr {
     pub agent_kinds: Vec<str>,
     pub imports: Vec<ImportDecl>,
     pub modules: Vec<ModuleDecl>,
-    pub doors: Vec<DoorDecl>,
+    pub secrets: Vec<SecretDecl>,
+    pub egresses: Vec<EgressDecl>,
+    pub ingresses: Vec<IngressDecl>,
     pub statements: Vec<PolicyStmt>,
     pub rules: Vec<RuleIr>,
     pub exprs: ExprPool,
@@ -487,7 +493,9 @@ pub fn AppIr.new(name: str, summary: str, version: u64) -> AppIr {
         agent_kinds: [],
         imports: [],
         modules: [],
-        doors: [],
+        secrets: [],
+        egresses: [],
+        ingresses: [],
         statements: [],
         rules: [],
         exprs: ExprPool.new(),

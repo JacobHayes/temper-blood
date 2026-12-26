@@ -27,7 +27,7 @@ for f in decide_move decide_move_with_history decide_read_field decide_app_chang
 # The parts of an app that a decision never looks into.
 opaque=()
 for t in Value MoveIr FieldType ExprPool Row PredicateIr RuleIr MarkIr TimerDecl StatusTimer ImportDecl ModuleDecl \
-    DoorDecl; do opaque+=(--opaque "temper_ir.$t"); done
+    SecretDecl EgressDecl IngressDecl; do opaque+=(--opaque "temper_ir.$t"); done
 
 echo "== blood-to-lean"
 (cd "$here" && BLOOD_DB="$work/tool-store" "$BLOOD" build . --release -o "$work/blood-to-lean")
