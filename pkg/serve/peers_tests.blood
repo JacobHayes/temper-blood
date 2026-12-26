@@ -74,7 +74,7 @@ test "a source that was changed in the database is not run, whatever was written
         {
             let db = bsqlite.Database.open_rw("$sql/_registry.db")?
             defer db.close()
-            let _ = db.exec("UPDATE __temper_automatons SET quint_source = replace(quint_source, 'cents <= 0', 'cents <= -9')")?
+            let _ = db.exec("UPDATE __temper_automatons SET spec_source = replace(spec_source, 'cents <= 0', 'cents <= -9')")?
         }
         let b = Engine.open("b", .Files { dir: sql }, Edges.none())?
         defer Engine.close(move b)

@@ -94,7 +94,7 @@ test "an egress that repeats its secret, breaks off, is slow or says no gives it
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
-        let source = with_modules(dir.path())?.replace("deadline: seconds(10)", "deadline: seconds(3)")
+        let source = with_modules(dir.path())?.replace("deadline_ms: 10000", "deadline_ms: 3000")
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
         defer std.sys.Net.close_quiet(move listener)
         let all: Vec<(Doing, str)> = [
@@ -308,7 +308,7 @@ test "a key that a node was given by its paths is in no answer, error, log or da
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         let app: str = "given_inbox"
-        let source = edited(INBOX, "module inbox {", "module $app {")
+        let source = edited(INBOX, "@temper.app(name: \"inbox\"", "@temper.app(name: \"$app\"")
         for at in stores_there()? {
             let sql = dir.join("sql")?
             let a = node("a", at, sql)?

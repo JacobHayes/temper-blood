@@ -3,7 +3,6 @@ namespace temper_parse
 test "parse_blood lowers counter.blood fixture cleanly and passes static typecheck" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/counter.blood")?
-        assert is_blood_spec(src)
         let app = match move parse_spec(src, 1) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("parse_blood failed: ${std.text.show(e)}"); return },
@@ -24,7 +23,6 @@ test "parse_blood lowers counter.blood fixture cleanly and passes static typeche
 test "parse_blood lowers order.blood fixture with predicate, timer, policies, and invariants" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/order.blood")?
-        assert is_blood_spec(src)
         let app = match move parse_spec(src, 1) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("parse_blood failed: ${std.text.show(e)}"); return },
@@ -105,14 +103,11 @@ pub fn create(qty: i64) -> Item {
 }
 """
 
-test "a Blood spec is told from a Quint file and from a Blood WASM module" {
-    assert is_blood_spec("// one\n/* two */ @temper.app(\"x\")\n@derive(temper.Entity)\npub struct A { pub x: i64 }")
-    assert is_blood_spec("use temper;\n@derive(temper.Entity)\npub struct User { pub id: temper.Id<User> }")
-    assert !is_blood_spec("module app { }")
-    assert !is_blood_spec("namespace module\npub fn call(envelope: str) -> str { \"{}\" }")
-    assert !is_blood_spec("// @temper.app(\"x\")")
-    assert !is_blood_spec("/* @derive(temper.Entity)")
-    assert !is_blood_spec("")
+test "parse_spec rejects Blood WASM modules and non-spec text" {
+    assert parse_spec("namespace module\npub fn call(envelope: str) -> str { \"{}\" }", 1) is .Err(_)
+    assert parse_spec("// @temper.app(\"x\")", 1) is .Err(_)
+    assert parse_spec("/* @derive(temper.Entity)", 1) is .Err(_)
+    assert parse_spec("", 1) is .Err(_)
 }
 
 test "a move that leaves out what its record needs is refused by name" {

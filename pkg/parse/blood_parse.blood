@@ -90,11 +90,14 @@ priv fn bp_file(mut p: BParser) -> BFileAst fails { ParseError } {
                     .Impl => items.push(.Impl(bp_impl(mut p, attrs)?)),
                     .TypeKw => items.push(.TypeAlias(bp_type_alias(mut p, attrs, is_pub)?)),
                     .Fn => items.push(.Fn(bp_method(mut p, attrs, is_pub)?)),
-                    _ => fail wrong(p.span(), "expected `struct`, `enum`, `impl`, `type`, or `fn` after `pub`"),
+                    .Ident(k) if k == "const" => items.push(.Const(bp_const(mut p, attrs, is_pub)?)),
+                    _ => fail wrong(p.span(), "expected `struct`, `enum`, `impl`, `type`, `fn`, or `const` after `pub`"),
                 }
             },
             .Ident(v) => {
-                if v == "use" || v == "import" || v == "namespace" || v == "const" {
+                if v == "const" {
+                    items.push(.Const(bp_const(mut p, attrs, false)?))
+                } else if v == "use" || v == "import" || v == "namespace" {
                     for a in attrs { items.push(.StandaloneAttr(a.clone())) }
                     let _ = p.bump()
                     while !p.is_eof() && p.peek().kind != .Semi && !p.peek().newline_before {
@@ -203,7 +206,13 @@ priv fn bp_attr_val_inner(mut p: BParser) -> BAttrVal fails { ParseError } {
             if p.eat(.LParen) {
                 let args: Vec<BAttrVal> = []
                 while !p.is_eof() && p.peek().kind != .RParen {
-                    args.push(bp_attr_val(mut p)?)
+                    let a = bp_attr_val(mut p)?
+                    if p.eat(.Arrow) {
+                        let b = bp_attr_val(mut p)?
+                        args.push(.Pair { key: a, val: b })
+                    } else {
+                        args.push(a)
+                    }
                     if !p.eat(.Comma) { break }
                 }
                 let _ = p.expect(.RParen)?
@@ -311,6 +320,17 @@ priv fn bp_tighten_max(cur: Option<i64>, v: i64) -> Option<i64> {
     match cur { .Some(old) => .Some(if v < old { v } else { old }), .None => .Some(v) }
 }
 
+priv fn bp_const(mut p: BParser, attrs: Vec<BAttr>, is_pub: bool) -> BConstDef fails { ParseError } {
+    let pos = p.span()
+    let _ = p.bump()
+    let name = p.expect_ident()?
+    let ty: Option<BTypeRef> = if p.eat(.Colon) { .Some(bp_type(mut p)?) } else { .None }
+    let _ = p.expect(.Eq)?
+    let value = bp_expr(mut p, true)?
+    let _ = p.eat(.Semi)
+    BConstDef { attrs: attrs.clone(), is_pub, name, ty, value, pos }
+}
+
 priv fn bp_type_alias(mut p: BParser, attrs: Vec<BAttr>, is_pub: bool) -> BTypeAliasDef fails { ParseError } {
     let pos = p.span()
     let _ = p.expect(.TypeKw)?
@@ -354,13 +374,22 @@ priv fn bp_enum(mut p: BParser, attrs: Vec<BAttr>, is_pub: bool) -> BEnumDef fai
         let v_attrs = bp_attrs(mut p)?
         let v_name = p.expect_ident()?
         let has_payload = false
+        let payload: Option<BTypeRef> = .None
         if p.eat(.LParen) {
             has_payload = true
-            let depth: u64 = 1
-            while depth > 0 && !p.is_eof() {
-                let t = p.bump()
-                if t.kind == .LParen { depth += 1 } else if t.kind == .RParen { depth -= 1 }
+            if p.peek().kind != .RParen {
+                let pt = bp_type(mut p)?
+                if p.peek().kind == .RParen {
+                    payload = .Some(pt)
+                } else {
+                    let depth: u64 = 1
+                    while depth > 0 && !p.is_eof() {
+                        let t = p.bump()
+                        if t.kind == .LParen { depth += 1 } else if t.kind == .RParen { depth -= 1 }
+                    }
+                }
             }
+            if p.peek().kind == .RParen { let _ = p.bump() }
         } else if p.eat(.LBrace) {
             has_payload = true
             let depth: u64 = 1
@@ -369,7 +398,7 @@ priv fn bp_enum(mut p: BParser, attrs: Vec<BAttr>, is_pub: bool) -> BEnumDef fai
                 if t.kind == .LBrace { depth += 1 } else if t.kind == .RBrace { depth -= 1 }
             }
         }
-        variants.push(BEnumVariant { attrs: v_attrs, name: v_name, has_payload })
+        variants.push(BEnumVariant { attrs: v_attrs, name: v_name, has_payload, payload })
         let _ = p.eat(.Comma)
     }
     let _ = p.expect(.RBrace)?
@@ -383,10 +412,34 @@ priv fn bp_type(mut p: BParser) -> BTypeRef fails { ParseError } {
     res?
 }
 
+priv fn blood_parse_type_str(raw: str, pos: Pos) -> BTypeRef fails { ParseError } {
+    let toks = blood_lex(raw) catch {
+        ParseError { message, .. } => fail wrong(pos, message),
+    }
+    let p = BParser { toks }
+    let ty = bp_type(mut p) catch {
+        ParseError { message, .. } => fail wrong(pos, message),
+    }
+    if !p.is_eof() { fail wrong(pos, "unexpected trailing token in type `$raw`") }
+    ty
+}
+
 priv fn bp_type_inner(mut p: BParser) -> BTypeRef fails { ParseError } {
     if p.eat(.LParen) {
         let _ = p.expect(.RParen)?
         return .Unit
+    }
+    if p.eat(.LBrace) {
+        let rfields: Vec<(str, BTypeRef)> = []
+        while !p.is_eof() && p.peek().kind != .RBrace {
+            let fname = p.expect_ident()?
+            let _ = p.expect(.Colon)?
+            let fty = bp_type(mut p)?
+            rfields.push((fname, fty))
+            if !p.eat(.Comma) { break }
+        }
+        let _ = p.expect(.RBrace)?
+        return .Record(rfields)
     }
     let parts = bp_dotted_path(mut p)?
     let last = parts[parts.len() - 1].clone()
@@ -399,12 +452,13 @@ priv fn bp_type_inner(mut p: BParser) -> BTypeRef fails { ParseError } {
             "Time" => return .Time,
             "Millis" => return .Millis,
             "Blob" => return .Blob,
-            "Ctx" => return .Ctx,
+            "Id" => return .Id(""),
+            "Ctx" | "Context" => return .Ctx,
             _ => {},
         }
     } else if parts[0] == "temper" && parts.len() == 2 {
         match last {
-            "Ctx" => return .Ctx,
+            "Ctx" | "Context" => return .Ctx,
             "Time" => return .Time,
             "Millis" => return .Millis,
             "Blob" => return .Blob,
@@ -697,6 +751,8 @@ priv fn bp_pattern(mut p: BParser) -> BPattern fails { ParseError } {
     match cur {
         .True => { let _ = p.bump(); .BoolLit(true) },
         .False => { let _ = p.bump(); .BoolLit(false) },
+        .In => { let _ = p.bump(); .Ident("in") },
+        .Str(sv) => { let _ = p.bump(); .StrLit(sv.clone()) },
         .Int(_) | .Minus => .IntLit(bp_signed_int(mut p)?),
         .Dot => {
             let _ = p.bump()
@@ -707,7 +763,12 @@ priv fn bp_pattern(mut p: BParser) -> BPattern fails { ParseError } {
                 let _ = p.expect(.RParen)?
                 return .Some(inner)
             }
-            .DotVariant(variant)
+            let binding: Option<str> = if p.eat(.LParen) {
+                let b = p.expect_ident()?
+                let _ = p.expect(.RParen)?
+                .Some(b)
+            } else { .None }
+            .DotVariant { variant, binding }
         },
         .Ident(v) => {
             let _ = p.bump()
@@ -726,7 +787,17 @@ priv fn bp_pattern(mut p: BParser) -> BPattern fails { ParseError } {
                     let _ = p.expect(.RParen)?
                     return .Some(inner)
                 }
-                return .EnumVariant { enum_name: v.clone(), variant }
+                let binding: Option<str> = if p.eat(.LParen) {
+                    let b = p.expect_ident()?
+                    let _ = p.expect(.RParen)?
+                    .Some(b)
+                } else { .None }
+                return .EnumVariant { enum_name: v.clone(), variant, binding }
+            }
+            if p.eat(.LParen) {
+                let binding = p.expect_ident()?
+                let _ = p.expect(.RParen)?
+                return .Call { tag: v.clone(), binding }
             }
             .Ident(v.clone())
         },
@@ -744,10 +815,19 @@ priv fn bp_expr(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseError 
 priv fn bp_or(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseError } {
     let left = bp_and(mut p, allow_struct)?
     let chain: u64 = 0
-    while p.eat(.PipePipe) {
-        chain += 1
-        if chain > MAX_DEPTH { fail too_deep(p.span()) }
-        left = .Binary { op: .Or, left, right: bp_and(mut p, allow_struct)? }
+    while true {
+        if p.eat(.PipePipe) {
+            chain += 1
+            if chain > MAX_DEPTH { fail too_deep(p.span()) }
+            left = .Binary { op: .Or, left, right: bp_and(mut p, allow_struct)? }
+        } else if p.eat(.QuestionQuestion) {
+            chain += 1
+            if chain > MAX_DEPTH { fail too_deep(p.span()) }
+            let fb = bp_and(mut p, allow_struct)?
+            left = .Call { callee: .Ident("or_else"), args: [left, fb] }
+        } else {
+            break
+        }
     }
     left
 }
@@ -777,6 +857,18 @@ priv fn bp_cmp(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseError }
             .Gt => .Some(.Gt),
             .GtEq => .Some(.Gte),
             _ => .None,
+        }
+        if op is .None && p.peek().kind is .Ident(kw) && kw == "is" {
+            let _ = p.bump()
+            let _ = p.eat(.Dot)
+            let first = p.expect_ident()?
+            if p.eat(.Dot) || p.eat(.ColonColon) {
+                let tag = p.expect_ident()?
+                left = .Is { expr: left, enum_name: .Some(first), tag }
+            } else {
+                left = .Is { expr: left, enum_name: .None, tag: first }
+            }
+            continue
         }
         let .Some(bop) = op else { break }
         let _ = p.bump()
@@ -872,6 +964,14 @@ priv fn bp_postfix(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseErr
             let _ = p.bump()
             let args: Vec<BExpr> = []
             while !p.is_eof() && p.peek().kind != .RParen {
+                if p.peek().kind is .Ident(_) && p.peek_at(1).kind == .Colon {
+                    let aname = p.expect_ident()?
+                    let _ = p.expect(.Colon)?
+                    let aval = bp_expr(mut p, true)?
+                    args.push(.NamedArg { name: aname, value: aval })
+                    if !p.eat(.Comma) { break }
+                    continue
+                }
                 // Support `Map(k -> v)` map literal call syntax cleanly
                 let a = bp_expr(mut p, true)?
                 if p.eat(.Arrow) {
@@ -915,6 +1015,13 @@ priv fn bp_starts_upper(s: str) -> bool {
     !s.is_empty() && s.byte(0) >= 'A' && s.byte(0) <= 'Z'
 }
 
+priv fn bp_is_lambda_start(p: BParser) -> bool {
+    if p.peek().kind != .LBrace { return false }
+    if p.peek_at(1).kind is .Ident(_) && p.peek_at(2).kind == .FatArrow { return true }
+    if p.peek_at(1).kind is .Ident(_) && p.peek_at(2).kind == .Comma && p.peek_at(3).kind is .Ident(_) && p.peek_at(4).kind == .FatArrow { return true }
+    false
+}
+
 priv fn bp_is_record_lit_start(p: BParser) -> bool {
     // `{ ident : ... }` or `{}` when inside an expression (e.g. effect inputs `{ word: w.word }`)
     if p.peek().kind != .LBrace { return false }
@@ -932,6 +1039,7 @@ priv fn bp_primary(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseErr
         .Int(v) => { let _ = p.bump(); .IntLit(v) },
         .True => { let _ = p.bump(); .BoolLit(true) },
         .False => { let _ = p.bump(); .BoolLit(false) },
+        .In => { let _ = p.bump(); .Ident("in") },
         .Str(s) => { let _ = p.bump(); .StrLit(s.clone()) },
         .LParen => {
             let _ = p.bump()
@@ -962,8 +1070,45 @@ priv fn bp_primary(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseErr
             let arms = bp_match_arms(mut p)?
             .Match { scrutinee, arms }
         },
+        .Pipe => {
+            let _ = p.bump()
+            let lparams: Vec<str> = []
+            while !p.is_eof() && p.peek().kind != .Pipe {
+                lparams.push(p.expect_ident()?)
+                if !p.eat(.Comma) { break }
+            }
+            let _ = p.expect(.Pipe)?
+            let lbody = bp_expr(mut p, true)?
+            .Lambda { params: lparams, body: lbody }
+        },
         .LBrace => {
-            if bp_is_record_lit_start(p) {
+            if bp_is_lambda_start(p) {
+                let _ = p.bump()
+                let lparams: Vec<str> = [p.expect_ident()?]
+                while p.eat(.Comma) { lparams.push(p.expect_ident()?) }
+                let _ = p.expect(.FatArrow)?
+                let lbody = bp_expr(mut p, true)?
+                let _ = p.expect(.RBrace)?
+                .Lambda { params: lparams, body: lbody }
+            } else if p.peek_at(1).kind == .DotDot {
+                let _ = p.bump()
+                let _ = p.expect(.DotDot)?
+                let base_e = bp_expr(mut p, true)?
+                let _ = p.eat(.Comma)
+                let fields: Vec<BFieldInit> = []
+                while !p.is_eof() && p.peek().kind != .RBrace {
+                    let fname = match p.peek().kind {
+                        .Str(s) => { let s2 = s.clone(); let _ = p.bump(); s2 },
+                        _ => p.expect_ident()?,
+                    }
+                    let _ = p.expect(.Colon)?
+                    let fval = bp_expr(mut p, true)?
+                    fields.push(BFieldInit { name: fname, value: fval })
+                    if !p.eat(.Comma) { break }
+                }
+                let _ = p.expect(.RBrace)?
+                .RecordWith { base: base_e, fields }
+            } else if bp_is_record_lit_start(p) {
                 let _ = p.bump()
                 let fields: Vec<BFieldInit> = []
                 while !p.is_eof() && p.peek().kind != .RBrace {
@@ -1011,7 +1156,7 @@ priv fn bp_primary(mut p: BParser, allow_struct: bool) -> BExpr fails { ParseErr
                     if p.eat(.DotDot) {
                         base_expr = .Some(bp_expr(mut p, true)?)
                         let _ = p.eat(.Comma)
-                        break
+                        continue
                     }
                     let fname = p.expect_ident()?
                     let fval: BExpr = if p.eat(.Colon) { bp_expr(mut p, true)? } else { .Ident(fname.clone()) }

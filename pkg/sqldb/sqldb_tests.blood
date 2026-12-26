@@ -1,4 +1,4 @@
-/// Real Quint automatons in real SQLite files: their tables, what a move leaves in them, what a refusal doesn't,
+/// Real Blood automatons in real SQLite files: their tables, what a move leaves in them, what a refusal doesn't,
 /// lists, history and new versions. `pg_tests.blood` does the same against Postgres.
 namespace temper_sqldb
 
@@ -7,26 +7,26 @@ namespace temper_sqldb
 priv fn source(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
 
 priv fn parsed(text: str, version: u64 = 1) -> temper_ir.AppIr needs { std.test.Asserts } {
-    match move temper_parse.parse_quint(text, version) {
+    match move temper_parse.parse_spec(text, version) {
         .Ok(app) => app,
         .Err(why) => { assert "it parses" == std.text.show(why); temper_ir.AppIr.new("none", "", 0) },
     }
 }
 
 /// Two automatons that belong to others are read from where they are, and are in no commit. `TEMPER_APPS` is a
-/// directory with both, `steerflow.qnt` and `castle_siege.qnt`.
+/// directory with both, `steerflow.blood` and `castle_siege.blood`.
 priv fn others_app(name: str, usual: str) -> Option<temper_ir.AppIr> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
-    let path = if std.sys.Env.var("TEMPER_APPS") is .Some(dir) { "$dir/$name.qnt" } else { usual.clone() }
+    let path = if std.sys.Env.var("TEMPER_APPS") is .Some(dir) { "$dir/$name.blood" } else { usual.clone() }
     let text: Option<str> = try source(path)
     if text is .Some(it) { return .Some(parsed(it)) }
     std.sys.Stdio.eprintln("not run on $name: there is no $path")
     .None
 }
 
-priv fn steerflow() -> Option<temper_ir.AppIr> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } { others_app("steerflow", "/tmp/blood-eval/real-unikon-apps/steerflow.qnt") }
+priv fn steerflow() -> Option<temper_ir.AppIr> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } { others_app("steerflow", "/tmp/blood-eval/real-unikon-apps/steerflow.blood") }
 
 priv fn castle_siege() -> Option<temper_ir.AppIr> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.test.Asserts } {
-    others_app("castle_siege", "/tmp/blood-eval/castle-siege-temper/apps/castle-siege-temper/spec.qnt")
+    others_app("castle_siege", "/tmp/blood-eval/castle-siege-temper/apps/castle-siege-temper/spec.blood")
 }
 
 /// `text` with the one place that says `from` saying `to`.
@@ -37,15 +37,9 @@ priv fn edited(text: str, from: str, to: str) -> str needs { std.test.Asserts } 
 
 /// `bloody_temper` with two more fields on a wave, one of them indexed.
 priv fn with_risk(text: str) -> str needs { std.test.Asserts } {
-    let typed = edited(text, "    lines_of_blood: int,\n  }\n  type Msg", "    lines_of_blood: int,\n    risk: str,\n    checked: Opt[bool],\n  }\n  type Msg")
-    let made = edited(typed, "      lines_of_blood: 0,\n", "      lines_of_blood: 0,\n      risk: \"low\",\n      checked: Some(false),\n")
-    let marked = edited(made, "    Indexed(\"wave_order\"),\n", "    Indexed(\"wave_order\"),\n    Indexed(\"risk\"),\n")
-    edited(marked, "  pure def plan_guard", "  pure val initial: Row = {
-    phase: Queued, title: \"\", wave_order: 1, owner_label: \"\", headline: \"\", summary: \"\", repo_ref: \"\",
-    tests_passed: 0, states_proved: 0, lines_of_blood: 0, risk: \"it's \\unknown\", checked: None,
-  }
-
-  pure def plan_guard")
+    let typed = edited(text, "    pub lines_of_blood: i64,\n}", "    pub lines_of_blood: i64,\n    @temper.index\n    @temper.initial(\"it's \\\\unknown\")\n    pub risk: String,\n    @temper.initial(None)\n    pub checked: Option<bool>,\n}")
+    let made = edited(typed, "            lines_of_blood: 0,\n", "            lines_of_blood: 0,\n            risk: \"low\",\n            checked: Some(false),\n")
+    edited(made, "@derive(temper.Entity)\npub struct Wave {", "@derive(temper.Entity)\n@temper.initial_status(Queued)\npub struct Wave {")
 }
 
 // ---- Calls
@@ -112,7 +106,7 @@ priv fn ids(page: ListPage) -> str { std.text.join([r.id.clone() for r in page.r
 
 test "a record type is a table with a typed column for each field" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let lite = schema_ddl(app, .Sqlite)?
         assert lite[0] == "CREATE TABLE IF NOT EXISTS \"Wave\" (
   \"id\" TEXT PRIMARY KEY,
@@ -131,23 +125,24 @@ test "a record type is a table with a typed column for each field" {
   \"states_proved\" INTEGER,
   \"lines_of_blood\" INTEGER
 )"
-        assert lite[1] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"Wave\" (\"wave_order\")"
+        assert lite[1] == "CREATE INDEX IF NOT EXISTS \"Wave.title\" ON \"Wave\" (\"title\")"
+        assert lite[2] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"Wave\" (\"wave_order\")"
         assert lite[4] == "CREATE INDEX IF NOT EXISTS \"Wave.updated.id\" ON \"Wave\" (\"updated\", \"id\")"
 
         let pg = schema_ddl(app, .Postgres)?
         assert pg[0] == "CREATE SCHEMA IF NOT EXISTS \"app_blood_temper\""
         assert pg[1].contains("CREATE TABLE IF NOT EXISTS \"app_blood_temper\".\"Wave\" (\n  \"id\" TEXT PRIMARY KEY COLLATE \"C\",\n  \"phase\" TEXT NOT NULL COLLATE \"C\",\n")
         assert pg[1].contains("  \"wave_order\" BIGINT,\n")
-        assert pg[2] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"app_blood_temper\".\"Wave\" (\"wave_order\")"
         // Free text of any length can't go into a B-tree of Postgres.
-        assert pg[3] == "CREATE INDEX IF NOT EXISTS \"Wave.title\" ON \"app_blood_temper\".\"Wave\" USING hash (\"title\")"
+        assert pg[2] == "CREATE INDEX IF NOT EXISTS \"Wave.title\" ON \"app_blood_temper\".\"Wave\" USING hash (\"title\")"
+        assert pg[3] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"app_blood_temper\".\"Wave\" (\"wave_order\")"
     }
 }
 
 test "every real automaton gets its tables, and each column is there with its type" {
     provide { std.sys.Host } {
         let apps: Vec<temper_ir.AppIr> = []
-        for path in ["fixtures/bloody_temper.qnt", "fixtures/watchloop.qnt", "fixtures/dispatch_queue.qnt", "fixtures/shows.qnt", "pkg/parse/testdata/arena.qnt"] { apps.push(parsed(source(path)?)) }
+        for path in ["fixtures/bloody_temper.blood", "fixtures/watchloop.blood", "fixtures/dispatch_queue.blood", "fixtures/shows.blood", "fixtures/arena.blood"] { apps.push(parsed(source(path)?)) }
         if steerflow() is .Some(app) { apps.push(app.clone()) }
         if castle_siege() is .Some(app) { apps.push(app.clone()) }
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
@@ -175,7 +170,7 @@ test "every real automaton gets its tables, and each column is there with its ty
 
 test "a name that isn't a plain identifier never gets into SQL or a path" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         for name in ["", "../up", "a b", "1st", "a\"b", "é"] {
             let bad = app.clone()
             bad.name = name.clone()
@@ -217,7 +212,7 @@ test "a long name keeps apart from others that start like it" {
 
 test "a move is one transaction over the row, its event, and the answer to its key" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -246,7 +241,7 @@ test "a move is one transaction over the row, its event, and the answer to its k
 
 test "a refused move leaves every table as it was" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -275,7 +270,7 @@ test "a refused move leaves every table as it was" {
 
 test "the watchdog spends within its budget, and its timers and calls are kept with the move" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -316,7 +311,7 @@ test "the watchdog spends within its budget, and its timers and calls are kept w
 test "a rule that a move would break stops it" {
     provide { std.sys.Host } {
         // The guard that kept the budget is gone, and the automaton's rule still holds.
-        let text = edited(source("fixtures/watchloop.qnt")?, "    require(t.spent + i.cost <= t.budget, \"Remediation cannot exceed the hard budget ceiling.\"),\n", "")
+        let text = edited(source("fixtures/watchloop.blood")?, "        if self.spent + cost > self.budget {\n            fail \"Remediation cannot exceed the hard budget ceiling.\"\n        }\n", "")
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), parsed(text))?
@@ -366,7 +361,7 @@ test "a room and the lobby that lists it open in one transaction" {
 
 test "an answer to a message goes on with the sender's next move, in the same transaction" {
     provide { std.sys.Host } {
-        let app = parsed(source("pkg/parse/testdata/arena.qnt")?)
+        let app = parsed(source("fixtures/arena.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -389,7 +384,7 @@ test "an answer to a message goes on with the sender's next move, in the same tr
 
 test "a message that is turned away is kept with the reason, and the sender goes on" {
     provide { std.sys.Host } {
-        let app = parsed(source("pkg/parse/testdata/arena.qnt")?)
+        let app = parsed(source("fixtures/arena.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -432,7 +427,7 @@ priv fn open_many(dir: str, app: temper_ir.AppIr, who: str, turns: u64) -> Vec<s
 
 test "stores on one file wait for each other, and lose no move" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("pkg/parse/testdata/arena.qnt")?)
+        let app = parsed(source("fixtures/arena.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let place = dir.path()
@@ -461,7 +456,7 @@ test "stores on one file wait for each other, and lose no move" {
 
 test "a list is filtered, sorted, paged and counted by the database" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -517,7 +512,7 @@ test "a list is filtered, sorted, paged and counted by the database" {
 
 test "a query names only columns, and says what is wrong with it" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/dispatch_queue.qnt")?)
+        let app = parsed(source("fixtures/dispatch_queue.blood")?)
         for (filter, orderby, names) in [
             ("nope eq 1", "", "nope"), ("event_hash eq 'x'", "", "event_hash"), ("title\" eq 'x'", "", "title\""), ("title eq 1", "", "title"), ("capacity eq 'x'", "", "capacity"),
             ("capacity eq 1.5", "", "capacity"), ("capacity gt null", "", "capacity"), ("title like 'x'", "", "$$filter"), ("title eq 'x", "", "$$filter"), ("(title eq 'x'", "", "$$filter"),
@@ -546,7 +541,7 @@ test "a query names only columns, and says what is wrong with it" {
 
 test "someone who may read a few fields sees and asks about those alone" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/dispatch_queue.qnt")?)
+        let app = parsed(source("fixtures/dispatch_queue.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -576,7 +571,7 @@ test "someone who may read a few fields sees and asks about those alone" {
 
 test "a policy with a condition is asked about each record, over any number of them" {
     provide { std.sys.Host } {
-        let text = edited(source("fixtures/dispatch_queue.qnt")?, "what: ReadsOf({ record: \"Queue\", fields: AllFields }), when: Always", "what: ReadsOf({ record: \"Queue\", fields: AllFields }), when: WhenHolds(\"is_owner\")")
+        let text = edited(source("fixtures/dispatch_queue.blood")?, "permit person on Queue read *", "permit person on Queue read * when is_owner")
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), parsed(text))?
@@ -638,7 +633,7 @@ test "steerflow's posts come in with their own times, and sort by two fields" {
 
 test "history shows each move, and an event that was changed breaks its chain" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -675,7 +670,7 @@ test "history shows each move, and an event that was changed breaks its chain" {
 
 test "a new version adds columns, and every row, event and timer is still there" {
     provide { std.sys.Host } {
-        let text = source("fixtures/bloody_temper.qnt")?
+        let text = source("fixtures/bloody_temper.blood")?
         let v1 = parsed(text)
         let v2 = parsed(with_risk(text), 2)
         assert evolve_ddl(v1, v2, .Sqlite)? == [
@@ -725,7 +720,7 @@ test "a new version adds columns, and every row, event and timer is still there"
 
 test "opening a file with a later version of its automaton is an upgrade too" {
     provide { std.sys.Host } {
-        let text = source("fixtures/bloody_temper.qnt")?
+        let text = source("fixtures/bloody_temper.blood")?
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         {
@@ -745,7 +740,7 @@ test "opening a file with a later version of its automaton is an upgrade too" {
 
 test "a field that goes and comes back as another type loses nothing" {
     provide { std.sys.Host } {
-        let v1 = parsed(source("fixtures/bloody_temper.qnt")?)
+        let v1 = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), v1)?
@@ -774,7 +769,7 @@ test "a field that goes and comes back as another type loses nothing" {
 
 test "a version that would lose records is refused, and the store goes on as it was" {
     provide { std.sys.Host } {
-        let v1 = parsed(source("fixtures/bloody_temper.qnt")?)
+        let v1 = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), v1)?
@@ -796,7 +791,7 @@ test "a version that would lose records is refused, and the store goes on as it 
 
 test "every real automaton takes a version with one more field on each record type" {
     provide { std.sys.Host } {
-        let apps = [parsed(source("fixtures/bloody_temper.qnt")?), parsed(source("fixtures/watchloop.qnt")?)].to_vec()
+        let apps = [parsed(source("fixtures/bloody_temper.blood")?), parsed(source("fixtures/watchloop.blood")?)].to_vec()
         if steerflow() is .Some(app) { apps.push(app.clone()) }
         if castle_siege() is .Some(app) { apps.push(app.clone()) }
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
@@ -878,7 +873,7 @@ test "a value of any type is read back from its cell as it was" {
 
 test "extended OData $filter supports contains, startswith, endswith, not and in with wildcard escaping" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?

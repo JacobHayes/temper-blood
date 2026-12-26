@@ -19,7 +19,7 @@ const [binary, gatewayBinary] = process.argv.slice(2)
 if (!gatewayBinary) { console.error('usage: node test_atc_e2e.mjs <temper-blood> <temper-blood-gateway>'); process.exit(2) }
 const RUNNER = process.env.WASM_RUNNER ?? join(ROOT, '../../tools/wasm_runner.mjs')
 const wasm = JSON.parse(readFileSync(join(here, 'wasm/sepcheck.wasm.json'), 'utf8'))
-const spec = readFileSync(join(here, 'sydney_atc.qnt'), 'utf8')
+const spec = readFileSync(join(here, 'sydney_atc.blood'), 'utf8')
 
 const sleep = ms => new Promise(next => setTimeout(next, ms))
 const freePort = () => new Promise(done => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)) }) })
@@ -118,7 +118,7 @@ try {
 
   const owner = bearer({ sub: 'deployer', roles: ['owner'] })
   const deployed = await ask('POST', '/automatons', { source: spec }, owner)
-  check('sydney_atc.qnt is admitted by the running node', deployed.status === 200, `bundle ${deployed.body.bundle_hash}, ${deployed.body.admit_ms} ms${deployed.status === 200 ? '' : ` ${JSON.stringify(deployed.body).slice(0, 400)}`}`)
+  check('sydney_atc.blood is admitted by the running node', deployed.status === 200, `bundle ${deployed.body.bundle_hash}, ${deployed.body.admit_ms} ms${deployed.status === 200 ? '' : ` ${JSON.stringify(deployed.body).slice(0, 400)}`}`)
   const nobody = await ask('POST', '/automatons', { source: spec }, { 'content-type': 'application/json' })
   check('nobody deploys it without a token', nobody.status !== 200, `${nobody.status} ${nobody.body.reason ?? nobody.body.why ?? ''}`)
 

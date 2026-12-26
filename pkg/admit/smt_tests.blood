@@ -106,15 +106,15 @@ priv fn answer_to(solver: str, script: str) -> Option<Answer> needs { std.sys.Pr
 
 // ---- The fixtures, for every value there is
 
-test "every invariant of watchloop.qnt is proved on all nine moves" {
+test "every invariant of watchloop.blood is proved on all nine moves" {
     provide { std.sys.Host } { assert_verdicts(fixture("watchloop")?, "within_budget:9 retries_bounded:9 halted_flag_matches:9") }
 }
 
-test "every invariant of shows.qnt is proved" {
+test "every invariant of shows.blood is proved" {
     provide { std.sys.Host } { assert_verdicts(fixture("shows")?, "never_oversold:4 sold_is_never_negative:4") }
 }
 
-test "every invariant of bloody_temper.qnt is proved, on both of its records" {
+test "every invariant of bloody_temper.blood is proved, on both of its records" {
     provide { std.sys.Host } {
         assert_verdicts(fixture("bloody_temper")?, "counts_non_negative:6 shipped_has_ref:6 dispatch_has_headline:7 seq_positive:7")
     }
@@ -143,7 +143,7 @@ test "no proof is empty: every move of the fixtures can be made from a row that 
 
 test "a remediation without its budget check has a counterexample" {
     provide { std.sys.Host } {
-        let line = "    require(t.spent + i.cost <= t.budget, \"Remediation cannot exceed the hard budget ceiling.\"),\n"
+        let line = "        if self.spent + cost > self.budget {\n            fail \"Remediation cannot exceed the hard budget ceiling.\"\n        }\n"
         let source = changed(fixture("watchloop")?, line, "")
         for solver in solvers() {
             let proofs = rule_proofs(source, solver)
@@ -162,7 +162,7 @@ test "a remediation without its budget check has a counterexample" {
 
 test "a failed check that forgets the flag has a counterexample" {
     provide { std.sys.Host } {
-        let source = changed(fixture("watchloop")?, "      retries: t.max_retries,\n      halted: true,\n", "      retries: t.max_retries,\n")
+        let source = changed(fixture("watchloop")?, "            self.retries = self.max_retries\n            self.halted = true\n", "            self.retries = self.max_retries\n")
         for solver in solvers() {
             let proofs = rule_proofs(source, solver)
             std.test.assert_eq(solver, verdicts(proofs), by(solver, "within_budget:9 retries_bounded:9 halted_flag_matches!check_failed"))
@@ -176,7 +176,7 @@ test "a failed check that forgets the flag has a counterexample" {
 
 test "a first move that breaks a rule has a counterexample with only its input" {
     provide { std.sys.Host } {
-        let source = changed(fixture("watchloop")?, "    require(i.budget >= 0, \"Budget cannot be negative.\"),\n", "")
+        let source = changed(fixture("watchloop")?, "        if budget < 0 {\n            fail \"Budget cannot be negative.\"\n        }\n", "")
         for solver in solvers() {
             let proofs = rule_proofs(source, solver)
             std.test.assert_eq(solver, verdicts(proofs), by(solver, "within_budget!create retries_bounded:9 halted_flag_matches:9"))
@@ -189,15 +189,15 @@ test "a first move that breaks a rule has a counterexample with only its input" 
 
 // ---- What samples miss
 
-/// `shows.qnt` where a sale of the one number of seats that `trigger` picks out, without naming it,
+/// `shows.blood` where a sale of the one number of seats that `trigger` picks out, without naming it,
 /// sells a seat too many.
 priv fn oversold_at_one_number(source: str, trigger: str) -> str needs { std.test.Asserts } {
-    changed(source, "{ ...t, sold: t.sold + i.seats }", "{ ...t, sold: if ($trigger) { t.capacity + 1 } else { t.sold + i.seats } }")
+    changed(source, "self.sold = self.sold + seats", "self.sold = if $trigger { self.capacity + 1 } else { self.sold + seats }")
 }
 
 test "a bug at one number is admitted by the walk and found by the solver" {
     provide { std.sys.Host } {
-        for (trigger, bad) in [("i.seats + i.seats == 2469134", 1234567i64), ("i.seats * i.seats == 1522756", 1234)] {
+        for (trigger, bad) in [("seats + seats == 2469134", 1234567i64), ("seats * seats == 1522756", 1234)] {
             let source = oversold_at_one_number(fixture("shows")?, trigger)
             let .Some(a) = admitted(source) else { return }
             // However far it goes, the walk never sells that many seats at once.
@@ -226,34 +226,53 @@ test "a bug at one number is admitted by the walk and found by the solver" {
 
 /// `b_ok` only holds while `a_ok` does, which `dip` breaks. After `dip` comes `copy`.
 const LEDGER: str = r#"
-module ledger_record {
-  import temper.* from "./temper"
-  type Phase = Open | Closed
-  type Row = { phase: Phase, a: int, b: int }
-  type Msg = NoMsgs
-  type Ask = NoAsks
-  pure val record: RecordDecl = { name: "Ledger", status: "phase" }
-  pure val moves: List[MoveDecl[Phase]] = [
-    { name: "open", from: FirstMove },
-    { name: "copy", from: Statuses([Open]) },
-    { name: "dip", from: Statuses([Open]) },
-  ]
-  pure def open_guard(i: NoInput, c: Ctx): bool = true
-  pure def open_apply(i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { phase: Open, a: 0, b: 0 }, follow: [] }
-  pure def copy_guard(t: Row, i: NoInput, c: Ctx): bool = true
-  pure def copy_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, b: t.a }, follow: [] }
-  pure def dip_guard(t: Row, i: NoInput, c: Ctx): bool = true
-  pure def dip_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, a: t.a - 1 }, follow: [] }
-  val a_ok: bool = rule(every(ledger_record_rows, r => r.a >= 0), "A is never below zero.")
-  val b_ok: bool = rule(every(ledger_record_rows, r => r.b >= 0), "B is never below zero.")
+@temper.app(name: "ledger", roles: ["owner"])
+@temper.statement("permit role(owner) on Ledger moves [open, copy, dip]")
+
+pub enum LedgerPhase {
+    Open,
+    Closed,
 }
-module ledger {
-  import temper.* from "./temper"
-  import ledger_record as ledger_record
-  pure val roles: List[str] = ["owner"]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Ledger", moves: ["open", "copy", "dip"] }), when: Always },
-  ]
+
+@derive(temper.Entity)
+pub struct Ledger {
+    pub phase: LedgerPhase,
+    pub a: i64,
+    pub b: i64,
+}
+
+@derive(temper.Transitions)
+impl Ledger {
+    @temper.action
+    pub fn open() -> Ledger {
+        Ledger { phase: LedgerPhase.Open, a: 0, b: 0 }
+    }
+
+    @temper.action
+    pub fn copy(mut self) {
+        if self.phase != LedgerPhase.Open {
+            fail "invalid status"
+        }
+        self.b = self.a
+    }
+
+    @temper.action
+    pub fn dip(mut self) {
+        if self.phase != LedgerPhase.Open {
+            fail "invalid status"
+        }
+        self.a = self.a - 1
+    }
+
+    @temper.invariant("A is never below zero.")
+    pub fn a_ok(self) -> bool {
+        self.a >= 0
+    }
+
+    @temper.invariant("B is never below zero.")
+    pub fn b_ok(self) -> bool {
+        self.b >= 0
+    }
 }
 "#
 
@@ -270,7 +289,7 @@ test "a proof never rests on a rule that isn't proved" {
             for q in asked { assert answer_to(solver, q.script) is .Some(.Unsat) }
         }
         assert_verdicts(LEDGER, "a_ok!dip b_ok!copy")
-        assert_verdicts(changed(LEDGER, "a: t.a - 1", "a: t.a + 1"), "a_ok:3 b_ok:3")
+        assert_verdicts(changed(LEDGER, "self.a = self.a - 1", "self.a = self.a + 1"), "a_ok:3 b_ok:3")
     }
 }
 
@@ -281,14 +300,14 @@ test "rules on options, callers and two rows are proved, and a clock that may go
         // `owner_edits` reads two options and who calls. `time_runs_on` holds only if no move is made
         // at an earlier time than the last, which the automaton says nowhere and the walk takes for granted.
         assert_verdicts(NOTES, "owner_edits:4 time_runs_on!edit locked_stays:3")
-        let guarded = changed(NOTES, "    require(i.parts > 0,", "    require(c.now >= t.edited_at, \"Time runs on.\"),\n    require(i.parts > 0,")
+        let guarded = changed(NOTES, "        if !(parts > 0) {", "        if !(ctx.now() >= self.edited_at) {\n            fail \"Time runs on.\"\n        }\n        if !(parts > 0) {")
         assert_verdicts(guarded, "owner_edits:4 time_runs_on:3 locked_stays:3")
     }
 }
 
 test "a broken step rule has a counterexample with both rows" {
     provide { std.sys.Host } {
-        let source = changed(NOTES, "{ name: \"edit\", from: Statuses([Open]) }", "{ name: \"edit\", from: Statuses([Open, Locked]) }")
+        let source = changed(NOTES, "pub fn edit(mut self, parts: i64, ctx: temper.Context) {\n        if self.phase != NotePhase.Open {", "pub fn edit(mut self, parts: i64, ctx: temper.Context) {\n        if self.phase != NotePhase.Open && self.phase != NotePhase.Locked {")
         for solver in solvers() {
             let model = model_of_rule(rule_proofs(source, solver), "locked_stays")
             assert model.contains("before.phase = Locked")
@@ -299,7 +318,7 @@ test "a broken step rule has a counterexample with both rows" {
 
 test "somebody else's edit has a counterexample that names the caller" {
     provide { std.sys.Host } {
-        let source = changed(NOTES, "    require(t.owner == acting_for(c), \"Only its owner edits a note.\"),\n", "")
+        let source = changed(NOTES, "        if self.owner != ctx.acting_for() {\n            fail \"Only its owner edits a note.\"\n        }\n", "")
         for solver in solvers() {
             let proofs = rule_proofs(source, solver)
             assert verdicts(proofs).starts_with("owner_edits!edit ")
@@ -310,8 +329,8 @@ test "somebody else's edit has a counterexample that names the caller" {
 
 test "a move that divides by zero is not made, so it breaks nothing" {
     provide { std.sys.Host } {
-        let bounded = changed(NOTES, "  pure def time_runs_on", "  val share_small: bool = rule(every(note_record_rows, n => n.share >= -100 and n.share <= 100), \"A share is small.\")\n  pure def time_runs_on")
-        let source = changed(bounded, "    require(i.parts > 0, \"A note has a part or more.\"),\n", "")
+        let bounded = changed(NOTES, "    @temper.step_rule(\"An edit is never older", "    @temper.invariant(\"A share is small.\")\n    pub fn share_small(self) -> bool {\n        self.share >= -100 && self.share <= 100\n    }\n\n    @temper.step_rule(\"An edit is never older")
+        let source = changed(bounded, "        if !(parts > 0) {\n            fail \"A note has a part or more.\"\n        }\n", "")
         for solver in solvers() { assert verdicts(rule_proofs(source, solver)).contains(by(solver, "share_small:4")) }
     }
 }
@@ -402,7 +421,7 @@ test "the solver and the evaluator agree on every operator" {
 
 // ---- What the encoder writes
 
-/// `watchloop.qnt`'s question about `rule` and move `mv`.
+/// `watchloop.blood`'s question about `rule` and move `mv`.
 priv fn question(app: temper_ir.AppIr, mv: str, rule: u64) -> str needs { std.test.Asserts } {
     let rec = app.records[0]
     let .Some(m) = rec.find_move(mv) else { std.test.fail_msg("no move $mv"); return "" }

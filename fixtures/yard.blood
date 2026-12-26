@@ -1,0 +1,153 @@
+// An automaton that starts by the clock, makes records of its own, keeps records inside records, and hears a
+// sender that signs requests its own way.
+@temper.app(name: "yard", roles: ["owner"])
+@temper.module(name: "check", source_hash: "dd44", form: Verifying)
+@temper.secret("hook_key")
+@temper.ingress(
+    name: "visits",
+    path: "/visits",
+    verifier: "check",
+    secrets: ["hook_key"],
+    params: { header: "X-Their-Signature", prefix: "v1=", digest: "sha256" },
+    event_id: header("X-Their-Event"),
+)
+@temper.ingress_route(
+    ingress: "visits",
+    record: Gate,
+    move: come,
+    when: [body("/kind", "visit"), body("/data/0/open", "true")],
+    id: body("/data/0/gate"),
+    inputs: { who: body("/data/0/who"), size: body("/size") },
+)
+@temper.ingress_route(
+    ingress: "visits",
+    record: Gate,
+    move: go,
+    when: [header("X-Kind", "leave")],
+    id: body("/gate"),
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Gate moves [add, round, shift, nudge, shut]")
+@temper.statement("permit role(owner) on Note moves [write]")
+@temper.statement("permit hook on Gate moves [come, go]")
+@temper.statement("permit role(owner) on Gate read *")
+@temper.statement("permit role(owner) on Note read *")
+
+pub struct Spot {
+    pub row: i64,
+    pub name: String,
+}
+
+pub enum GatePhase {
+    Open,
+    Shut,
+}
+
+@derive(temper.Entity)
+@temper.cron(name: "night", schedule: "30 2 * * *", action: "round")
+pub struct Gate {
+    pub phase: GatePhase,
+    pub spot: Spot,
+    pub rounds: i64,
+    pub next_to: Option<temper.Id<Gate>>,
+    pub heard: i64,
+    pub last: String,
+}
+
+@derive(temper.Transitions)
+impl Gate {
+    @temper.action
+    pub fn add(spot: Spot, next_to: Option<temper.Id<Gate>>) -> Gate {
+        temper.arm_timer("night")
+        Gate {
+            phase: GatePhase.Open,
+            spot: spot,
+            rounds: 0,
+            next_to: next_to,
+            heard: 0,
+            last: "",
+        }
+    }
+
+    @temper.action
+    pub fn round(mut self, ctx: temper.Context) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_timer() {
+            fail "The clock makes its rounds."
+        }
+        self.rounds = self.rounds + 1
+        temper.send(Note, ctx.mint(), "write", { text: format("round {}", [self.spot.name]) })
+        temper.send(Note, ctx.mint(), "write", { text: "all well" })
+        temper.send_if_missing(Note, ctx.own_id(), "write", { text: "the first round" })
+        temper.send_if_some(Gate, self.next_to, "nudge", {})
+    }
+
+    @temper.action
+    pub fn shift(mut self) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        self.spot = Spot { ..self.spot, row: self.spot.row + 1 }
+    }
+
+    @temper.action
+    pub fn come(mut self, who: String, size: i64) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        if size <= 0 {
+            fail "Somebody comes."
+        }
+        self.last = who
+        self.heard = self.heard + size
+    }
+
+    @temper.action
+    pub fn go(mut self) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        self.last = ""
+    }
+
+    @temper.action
+    pub fn nudge(mut self, ctx: temper.Context) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The gate next to it says so."
+        }
+        self.last = "nudged"
+    }
+
+    @temper.action
+    pub fn shut(mut self) {
+        if self.phase != GatePhase.Open {
+            fail "invalid status"
+        }
+        self.phase = GatePhase.Shut
+        temper.cancel_timer("night")
+    }
+}
+
+pub enum NotePhase {
+    Written,
+}
+
+@derive(temper.Entity)
+pub struct Note {
+    pub phase: NotePhase,
+    pub text: String,
+}
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.action
+    pub fn write(text: String) -> Note {
+        Note { phase: NotePhase.Written, text: text }
+    }
+}

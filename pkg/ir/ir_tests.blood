@@ -45,7 +45,7 @@ priv fn permit(move who: Who, move what: What) -> PolicyStmt {
 
 priv fn owner_changes(kind: AppChangeKind) -> PolicyStmt { permit(.HasRole("owner"), .ChangesOfApp(kind)) }
 
-/// `fixtures/shows.qnt`, whole.
+/// `fixtures/shows.blood`, whole.
 priv fn shows_app() -> AppIr {
     let app = AppIr.new("shows", "Seats for shows.", 7)
     let p = ExprPool.new()
@@ -391,7 +391,7 @@ test "an operand is found in each place a node can hold one" {
     for n in nodes { assert n.operands().contains(gone) }
 }
 
-/// `check_failed` of `fixtures/watchloop.qnt`: out of retries it halts and stops its timer, and
+/// `check_failed` of `fixtures/watchloop.blood`: out of retries it halts and stops its timer, and
 /// otherwise it goes idle and arms the timer again.
 test "a move can pick its status, its updates and its follow-ons by one condition" {
     let p = ExprPool.new()

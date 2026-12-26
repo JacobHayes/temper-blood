@@ -255,7 +255,7 @@ test "a database from before events had a place gets one, and its old events cou
 }
 
 priv fn arena(name: str) -> temper_ir.AppIr needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    parsed(source("pkg/parse/testdata/arena.qnt")?.replace("module arena", "module $name"))
+    parsed(source("fixtures/arena.blood")?.replace("@temper.app(name: \"arena\"", "@temper.app(name: \"$name\""))
 }
 
 test "a rule counts for what a move sets off, and for the timers of an automaton" {
@@ -280,7 +280,7 @@ test "a rule counts for what a move sets off, and for the timers of an automaton
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/watchloop.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/watchloop.blood")?))?
         defer s.close()
         let _ = s.apply_move("Probe", "p1", "create", create_probe(), owner(1_000), .None)?
         let _ = s.put_guardrail(.None, "forbid role(\"owner\") on Probe move [tick_check] when temporal once(create, same_record)", owner(1_000))?

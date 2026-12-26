@@ -582,7 +582,7 @@ priv fn move_record(t: Temper, token: str, app: str, thing: Thing, step: str, ma
 
 /// The body that Temper takes an automaton in, from `temper`: `{"spec", "modules"}`, or the spec alone as a text.
 priv fn source_in(args: std.json.DocNode) -> Vec<(str, str)> fails { Stop } {
-    let how: str = "Send temper as {\"spec\": \"<the .qnt or .blood text>\", \"modules\": {\"<name>.blood\": \"<its text>\"}}."
+    let how: str = "Send temper as {\"spec\": \"<the .blood text>\", \"modules\": {\"<name>.blood\": \"<its text>\"}}."
     let .Some(given) = args.get("temper") else { fail bad_input("This call sends no temper.", how) }
     if given.as_str() is .Some(text) {
         if !text.trim().starts_with("{") { return [("source", quoted(text))] }

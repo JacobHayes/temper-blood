@@ -1,4 +1,4 @@
-import { addBrokenCredit, addCheers, automatonIn, nameTemplate } from "./quint.js";
+import { addBrokenCredit, addCheers, automatonIn, nameTemplate } from "./blood.js";
 import { HOME, Line, api, freshId, me, rename, signIn, wordsOf } from "./net.js";
 import { columnsOf, movesFrom, pairsOf, readInput, readSheet, readShape, short } from "./shape.js";
 
@@ -342,7 +342,7 @@ function drawBench() {
   const kinds = h("div", { className: "kinds", role: "group", "aria-label": "What to change" },
     h("button", { "aria-pressed": String(rules), onclick: () => { state.bench = "rules"; state.verdict = null; drawBench(); } }, "Rules"),
     h("button", { "aria-pressed": String(!rules), onclick: () => { state.bench = "page"; state.verdict = null; drawBench(); } }, "Page"));
-  const code = h("textarea", { className: "code", id: "code", spellcheck: false, value: draft.text, "aria-label": rules ? "Quint source" : "Page HTML",
+  const code = h("textarea", { className: "code", id: "code", spellcheck: false, value: draft.text, "aria-label": rules ? "Blood source" : "Page HTML",
     placeholder: rules ? `UniKon does not have the source of ${state.name}. Paste it here to evolve it.` : "The page's HTML", oninput: (event) => { draft.text = event.target.value; showEdited(); } });
   const isEdited = draft.text !== draft.from;
   const again = h("button", { onclick: startOver }, "Start over");
@@ -466,12 +466,12 @@ async function dress() {
   drawBench();
 }
 
-const KINDS = [["counter.qnt", "Shared counter"], ["poll.qnt", "Live poll"], ["", "My own Quint"]];
+const KINDS = [["counter.blood", "Shared counter"], ["poll.blood", "Live poll"], ["", "My own Blood"]];
 
 async function openMaker() {
   const kind = h("select", { name: "kind" }, KINDS.map(([file, words]) => h("option", { value: file }, words)));
   const name = h("input", { name: "name", autocomplete: "off", required: true, maxLength: 48, pattern: "[a-z][a-z0-9_]*", title: "Small letters, digits and _, and a letter first" });
-  const code = h("textarea", { className: "code", spellcheck: false, "aria-label": "Quint source" });
+  const code = h("textarea", { className: "code", spellcheck: false, "aria-label": "Blood source" });
   const why = h("div");
   const go = h("button", { className: "primary" }, "Prove and start");
   let source = "";

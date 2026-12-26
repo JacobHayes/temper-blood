@@ -41,10 +41,10 @@ test "nodes on one Postgres answer for every record, and do each other's work on
         let clean = "DROP SCHEMA IF EXISTS \"app_$SERVED\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$SERVED'"
         on_server(config, clean)?
         // A check comes soon, and a call that nobody answers is made again soon.
-        let may_delete = "    { decide: Permit, who: HasRole(\"owner\"), what: ChangesOfApp(AppDelete), when: Always },\n"
-        let first = "    { decide: Permit, who: HasRole(\"owner\"), what: ChangesOfApp(AppPropose), when: Always },\n"
-        let slow = edited(edited(watchloop()?, "module watchloop {", "module $SERVED {"), first, "$may_delete$first")
-        let source = edited(edited(slow, "WaitFor(seconds(5))", "WaitFor(millis(200))"), "deadline: seconds(10)", "deadline: seconds(1)")
+        let may_delete = "@temper.statement(\"permit role(owner) on app delete\")\n"
+        let first = "@temper.statement(\"permit role(owner) on app propose\")\n"
+        let slow = edited(edited(watchloop()?, "@temper.app(name: \"watchloop\"", "@temper.app(name: \"$SERVED\""), first, "$may_delete$first")
+        let source = edited(slow.replace("seconds(5)", "millis(200)"), "deadline_ms: 10000", "deadline_ms: 1000")
 
         let a = pg_engine("a", config)?
         defer Engine.close(move a)

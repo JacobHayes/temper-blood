@@ -3,7 +3,7 @@ namespace temper_admit
 test "pure-Blood counter.blood passes BFS admission and unbounded SMT proof" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/counter.blood")?
-        let admitted = match move admit_quint(src, 1, AdmitConfig.default()) {
+        let admitted = match move admit_spec(src, 1, AdmitConfig.default()) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("counter.blood not admitted: ${std.text.show(e)}"); return },
         }
@@ -19,7 +19,7 @@ test "pure-Blood counter.blood passes BFS admission and unbounded SMT proof" {
 test "pure-Blood order.blood passes BFS admission and unbounded SMT proof" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/order.blood")?
-        let admitted = match move admit_quint(src, 1, AdmitConfig.default()) {
+        let admitted = match move admit_spec(src, 1, AdmitConfig.default()) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("order.blood not admitted: ${std.text.show(e)}"); return },
         }
@@ -76,9 +76,9 @@ test "pure-Blood spec with missing guard fails unbounded SMT proof with countere
     }
 }
 
-test "a Blood spec has secrets, egresses, ingresses, modules and lists as a Quint one does" {
+test "a Blood spec has secrets, egresses, ingresses, modules and lists cleanly" {
     provide { std.sys.Host } {
-        let app = match move admit_quint(std.sys.Fs.read_text("fixtures/caller.blood")?, 1, AdmitConfig.default()) {
+        let app = match move admit_spec(std.sys.Fs.read_text("fixtures/caller.blood")?, 1, AdmitConfig.default()) {
             .Ok(a) => a.app.clone(),
             .Err(e) => { std.test.fail_msg("caller.blood not admitted: ${std.text.show(e)}"); return },
         }
@@ -189,7 +189,7 @@ test "temperB-style order spec with where bounds, effects, and Cedar passes BFS 
             }
         }
         "##
-        let admitted = match move admit_quint(src, 1, AdmitConfig.default()) {
+        let admitted = match move admit_spec(src, 1, AdmitConfig.default()) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("temperB order spec not admitted: ${std.text.show(e)}"); return },
         }

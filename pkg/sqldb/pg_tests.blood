@@ -298,7 +298,7 @@ priv const WAVE: str = "\"id\", \"phase\", \"created\", \"updated\", \"event_seq
 
 test "a move locks its record, and keeps the row, the event and the answer in one transaction" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -347,7 +347,7 @@ test "a move locks its record, and keeps the row, the event and the answer in on
 
 test "a second move updates the row, and a refused one is rolled back before it writes" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -422,7 +422,7 @@ priv const PROBE_TOLD: str = "GuardRefused remediate\n1\n0\n1\n0 timers, 1 calls
 
 test "a timer's move takes its timer, and over the budget all is rolled back" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -477,7 +477,7 @@ test "a room and its lobby are locked and written in one transaction" {
 
 /// Plan one wave on a server with these faults, and say what came of it.
 priv fn plan_despite(faults: Vec<Fault>) -> (str, Vec<str>) needs { Dial, std.sys.Env, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    let app = parsed(source("fixtures/bloody_temper.qnt")?)
+    let app = parsed(source("fixtures/bloody_temper.blood")?)
     let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
     defer dir.close_quiet()
     let file = "${dir.path()}/server.db"
@@ -520,7 +520,7 @@ test "a transaction that lost to another one is done over from its start" {
 
 test "a connection that breaks in a commit is an error, and the key settles it on a new one" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -554,7 +554,7 @@ test "a connection that breaks in a commit is an error, and the key settles it o
 
 test "a server that stops answering is given up on, and the store says so" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/bloody_temper.qnt")?)
+        let app = parsed(source("fixtures/bloody_temper.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -647,7 +647,7 @@ test "a store in Postgres lists, replays, upgrades and proves its history as one
         let listener = listening()?
         defer std.sys.Net.close_quiet(move listener)
         let config = config_of(listener)?
-        let text = source("fixtures/bloody_temper.qnt")?
+        let text = source("fixtures/bloody_temper.blood")?
         {
             // A file that is there already can take both servers at once.
             let db = bsqlite.Database.open_rw(file)?
@@ -698,7 +698,7 @@ test "a real Postgres tells the same story" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "blood_temper_story")?
-        let text = source("fixtures/bloody_temper.qnt")?.replace("module blood_temper", "module blood_temper_story")
+        let text = source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module blood_temper_story")
         let got = match (try story(config, text)) { .Ok(said) => said.clone(), .Err(why) => [std.text.show(why)].to_vec() }
         assert std.text.join(got, "\n") == std.text.join(story_told(), "\n")
         clear(config, "blood_temper_story")?
@@ -725,7 +725,7 @@ priv fn open_many_there(config: pg.Config, app: temper_ir.AppIr, who: str, turns
 test "a real Postgres takes every real automaton, and the next version of each" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
-        let apps = [parsed(source("fixtures/bloody_temper.qnt")?), parsed(source("fixtures/watchloop.qnt")?), parsed(source("pkg/parse/testdata/arena.qnt")?), parsed(source("fixtures/dispatch_queue.qnt")?)].to_vec()
+        let apps = [parsed(source("fixtures/bloody_temper.blood")?), parsed(source("fixtures/watchloop.blood")?), parsed(source("fixtures/arena.blood")?), parsed(source("fixtures/dispatch_queue.blood")?)].to_vec()
         if steerflow() is .Some(app) { apps.push(app.clone()) }
         if castle_siege() is .Some(app) { apps.push(app.clone()) }
         for app in apps {
@@ -746,7 +746,7 @@ test "a real Postgres takes every real automaton, and the next version of each" 
 test "stores that race on a real Postgres lose no move and make no record twice" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
-        let app = parsed(source("pkg/parse/testdata/arena.qnt")?.replace("module arena", "module arena_race"))
+        let app = parsed(source("fixtures/arena.blood")?.replace("module arena", "module arena_race"))
         clear(config, "arena_race")?
         // They race to make the tables too.
         let done = scope {
@@ -772,7 +772,7 @@ test "a real Postgres gives up a statement that waits too long, and the store go
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "slow_story")?
-        let app = parsed(source("fixtures/bloody_temper.qnt")?.replace("module blood_temper", "module slow_story"))
+        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module slow_story"))
         {
             let s = dial(config, app, 300)?
             defer s.close()
@@ -809,7 +809,7 @@ test "a listener on a real Postgres hears of moves and of deploys once they are 
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "heard_story")?
-        let app = parsed(source("fixtures/bloody_temper.qnt")?.replace("module blood_temper", "module heard_story"))
+        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module heard_story"))
         {
             let conn = pg.connect(config)?
             let ear = PgListener.open(move conn)?
@@ -832,7 +832,7 @@ test "a listener on a real Postgres hears of moves and of deploys once they are 
             defer tidy.close()
             let forget: str = "DELETE FROM \"public\".\"__temper_automatons\" WHERE \"name\" = 'heard_story'"
             let _ = tidy.simple_query(forget)?
-            assert book.put(Automaton { name: "heard_story", quint_source: "x", version: 1, bundle_hash: "b", admitted_at: 1 }, .None)?
+            assert book.put(Automaton { name: "heard_story", spec_source: "x", version: 1, bundle_hash: "b", admitted_at: 1 }, .None)?
             assert mine_next(mut ear)? == [Word { app: "heard_story", evolved: true, by: book.backend_pid() }]
             assert book.put_surface("heard_story", "<p>", "text/html", 2)? == .Some(1)
             assert mine_next(mut ear)? == [Word { app: "heard_story", evolved: true, by: book.backend_pid() }]

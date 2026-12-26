@@ -28,7 +28,7 @@ test "a tenant's path leads to its own automatons and to no other's" {
         assert web(mut a, Gate {}, sent("POST /tenants/t1/apps", "", source)).status == 200
 
         // A new version stays its tenant's.
-        let next = std.json.encode(EvolveBody { base_version: 1, source: source.replace("picture: Option[Blob] }", "picture: Option[Blob], }") })
+        let next = std.json.encode(EvolveBody { base_version: 1, source: source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, ") })
         assert web(mut a, Gate {}, sent("POST /tenants/t1/apps/album/evolve", OWNER, next)).status == 200
         assert a.stores.find("album")? is .Some(row) && row.tenant == "t1" && row.version == 2
         assert web(mut a, Gate {}, sent("DELETE /tenants/t1/apps/album", STAFF, "")).status == 403
@@ -93,7 +93,7 @@ test "an automaton shows the last page its owner put there" {
         }
 
         // A new version of the automaton keeps its page, and one that is retired has none.
-        assert server.engine.evolve("album", 1, fixture("album")?.replace("picture: Option[Blob] }", "picture: Option[Blob], }"), owner()).status == 200
+        assert server.engine.evolve("album", 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
         assert has(server.engine.status().body, ["\"version\":2", "\"surface_version\":3"])
         assert has(swap(mut server, jobs, done, client, sending("GET $at", OWNER, []))?.0, ["HTTP/1.1 200 "])
         assert server.engine.retire("album", owner()).status == 200
@@ -108,7 +108,7 @@ test "a node that proves first refuses a rule that any values at all break" {
         defer std.r#test.TempDir.close(move dir)?
         let good = fixture("shows")?
         // A sale of one number of seats, which no walk tries, sells a seat too many.
-        let bad = edited(good, "{ ...t, sold: t.sold + i.seats }", "{ ...t, sold: if (i.seats + i.seats == 2469134) { t.capacity + 1 } else { t.sold + i.seats } }")
+        let bad = edited(good, "self.sold = self.sold + seats", "self.sold = if seats + seats == 2469134 { self.capacity + 1 } else { self.sold + seats }")
         let lines: Vec<Line> = [
             Line { text: sent("POST /apps", OWNER, bad) }
             Line { text: sent("GET /apps/shows/sheet", OWNER, "") }

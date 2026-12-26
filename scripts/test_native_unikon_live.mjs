@@ -19,11 +19,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const [BIN = "/tmp/temper-blood", GATEWAY = "/tmp/temper-blood-gateway"] = process.argv.slice(2);
 const UI = path.join(ROOT, "apps/unikon/ui");
-const { addBrokenCredit, addCheers, nameTemplate } = await import(pathToFileURL(path.join(UI, "quint.js")).href);
+const { addBrokenCredit, addCheers, nameTemplate } = await import(pathToFileURL(path.join(UI, "blood.js")).href);
 const read = (...parts) => fs.readFileSync(path.join(ROOT, "apps/unikon", ...parts), "utf8");
-const UNIKON = read("unikon.qnt");
+const UNIKON = read("unikon.blood");
 const CHILD = "team_counter";
-const CHILD_SOURCE = nameTemplate(read("ui/templates/counter.qnt"), CHILD);
+const CHILD_SOURCE = nameTemplate(read("ui/templates/counter.blood"), CHILD);
 
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "native-unikon."));
 const OPERATOR = crypto.randomBytes(24).toString("hex");
@@ -157,7 +157,7 @@ async function proveIt() {
       wants(page, 200);
       assert.equal(page.text, read("ui/index.html"));
     }
-    for (const file of ["app.js", "net.js", "shape.js", "quint.js", "app.css", "icon.svg", "templates/counter.qnt", "templates/page.html"]) {
+    for (const file of ["app.js", "net.js", "shape.js", "blood.js", "app.css", "icon.svg", "templates/counter.blood", "templates/page.html"]) {
       const got = await ask(`${GATE}/apps/unikon/ui/${file}`);
       wants(got, 200);
       assert.equal(got.text, read("ui", file));

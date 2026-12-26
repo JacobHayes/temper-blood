@@ -4,68 +4,101 @@ namespace temper_serve
 
 /// Parcels that a carrier's hook moves on, that beat by a timer, and whose secret few may read.
 const INBOX: str = r#"
-module parcel_record {
-  import temper.* from "./temper"
+@temper.app(name: "inbox", roles: ["owner"], groups: ["staff"])
+@temper.module(name: "check", source_hash: "dd44", form: Verifying)
+@temper.secret("probe_token")
+@temper.secret("spare")
+@temper.ingress(name: "carrier", path: "/carrier/v1", verifier: "check", secrets: ["probe_token"], target_record: "Parcel", target_move: "arrived")
+@temper.ingress(name: "keyless", path: "/keyless", verifier: "check", secrets: ["spare"], target_record: "Parcel", target_move: "arrived")
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app delete")
+@temper.statement("permit role(owner) on Parcel moves [file, beat, release]")
+@temper.statement("permit group(staff) on Parcel moves [file, release]")
+@temper.statement("permit hook on Parcel moves [arrived]")
+@temper.statement("permit group(staff) on Parcel read *")
+@temper.statement("permit person on Parcel read [place, label, weight]")
+@temper.statement("permit agent on Parcel read [label] when is_held")
 
-  type ParcelId = Id
-  type Place = Waiting | Held | Gone
-  type Row = { place: Place, label: str, weight: int, tags: Set[str], stops: List[str], counts: str -> int, due: Option[Time], by: str, secret: str }
-  type Msg = NoMsgs
-  type Ask = NoAsks
-  type FileIn = { label: str, weight: int, tags: Set[str], due: Option[Time], secret: str }
-  type ArrivedIn = { by: str }
-
-  pure val record: RecordDecl = { name: "Parcel", status: "place" }
-  pure val moves: List[MoveDecl[Place]] = [
-    { name: "file", from: FirstMove },
-    { name: "beat", from: Statuses([Waiting]) },
-    { name: "arrived", from: Statuses([Waiting]) },
-    { name: "release", from: Statuses([Held]) },
-  ]
-  pure val timers: List[TimerDecl] = [{ name: "pulse", fires: "beat", when: WaitFor(seconds(1)) }]
-
-  pure def file_guard(i: FileIn, c: Ctx): bool = require(i.label != "", "A parcel needs a label.")
-  pure def file_apply(i: FileIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { place: Waiting, label: i.label, weight: i.weight, tags: i.tags, stops: [], counts: Map(), due: i.due, by: "", secret: i.secret },
-    follow: [ArmTimer({ timer: "pulse", input: DoBeat(Nothing) })],
-  }
-  pure def beat_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_timer(c), "It beats by itself.")
-  pure def beat_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: t, follow: [ArmTimer({ timer: "pulse", input: DoBeat(Nothing) })] }
-  pure def arrived_guard(t: Row, i: ArrivedIn, c: Ctx): bool = true
-  pure def arrived_apply(t: Row, i: ArrivedIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, place: Held, by: i.by }, follow: [CancelTimer("pulse")] }
-  pure def release_guard(t: Row, i: NoInput, c: Ctx): bool = true
-  pure def release_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, place: Gone }, follow: [] }
-
-  pure def is_held(t: Row, c: Ctx): bool = t.place == Held
-  val labelled: bool = rule(every(parcel_record_rows, p => p.label != ""), "Every parcel has a label.")
+pub enum ParcelPlace {
+    Waiting,
+    Held,
+    Gone,
 }
 
-module inbox {
-  import temper.* from "./temper"
-  import parcel_record as parcel_record
+@derive(temper.Entity)
+@temper.timer(name: "pulse", action: "beat")
+pub struct Parcel {
+    pub place: ParcelPlace,
+    pub label: String,
+    pub weight: i64,
+    pub tags: Set<String>,
+    pub stops: Vec<String>,
+    pub counts: Map<String, i64>,
+    pub due: Option<Time>,
+    pub by: String,
+    pub secret: String,
+}
 
-  pure val roles: List[str] = ["owner"]
-  pure val groups: List[str] = ["staff"]
-  pure val modules: List[ModuleDecl] = [{ name: "check", source_hash: "dd44", form: VerifyingModule, input: "", answer: "" }]
-  pure val secrets: List[SecretDecl] = [
-    { name: "probe_token" },
-    { name: "spare" },
-  ]
-  pure val ingresses: List[IngressDecl] = [
-    { name: "carrier", path: "/carrier/v1", verifier: "check", secrets: ["probe_token"], target_record: "Parcel", target_move: "arrived" },
-    { name: "keyless", path: "/keyless", verifier: "check", secrets: ["spare"], target_record: "Parcel", target_move: "arrived" },
-  ]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDelete), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Parcel", moves: ["file", "beat", "release"] }), when: Always },
-    { decide: Permit, who: InGroup("staff"), what: MovesOf({ record: "Parcel", moves: ["file", "release"] }), when: Always },
-    { decide: Permit, who: CallerHook, what: MovesOf({ record: "Parcel", moves: ["arrived"] }), when: Always },
-    { decide: Permit, who: InGroup("staff"), what: ReadsOf({ record: "Parcel", fields: AllFields }), when: Always },
-    { decide: Permit, who: CallerPerson, what: ReadsOf({ record: "Parcel", fields: OnlyFields(["place", "label", "weight"]) }), when: Always },
-    { decide: Permit, who: CallerAgent, what: ReadsOf({ record: "Parcel", fields: OnlyFields(["label"]) }), when: WhenHolds("is_held") },
-  ]
+@derive(temper.Transitions)
+impl Parcel {
+    @temper.predicate
+    pub fn is_held(self) -> bool {
+        self.place == ParcelPlace.Held
+    }
+
+    @temper.action
+    pub fn file(label: String, weight: i64, tags: Set<String>, due: Option<Time>, secret: String) -> Parcel {
+        if label == "" {
+            fail "A parcel needs a label."
+        }
+        temper.arm_timer("pulse", seconds(1))
+        Parcel {
+            place: ParcelPlace.Waiting,
+            label: label,
+            weight: weight,
+            tags: tags,
+            stops: [],
+            counts: Map(),
+            due: due,
+            by: "",
+            secret: secret,
+        }
+    }
+
+    @temper.action
+    pub fn beat(mut self, ctx: temper.Context) {
+        if self.place != ParcelPlace.Waiting {
+            fail "invalid status"
+        }
+        if !ctx.by_timer() {
+            fail "It beats by itself."
+        }
+        temper.arm_timer("pulse", seconds(1))
+    }
+
+    @temper.action
+    pub fn arrived(mut self, by: String) {
+        if self.place != ParcelPlace.Waiting {
+            fail "invalid status"
+        }
+        self.place = ParcelPlace.Held
+        self.by = by
+        temper.cancel_timer("pulse")
+    }
+
+    @temper.action
+    pub fn release(mut self) {
+        if self.place != ParcelPlace.Held {
+            fail "invalid status"
+        }
+        self.place = ParcelPlace.Gone
+    }
+
+    @temper.invariant("Every parcel has a label.")
+    pub fn labelled(self) -> bool {
+        self.label != ""
+    }
 }
 "#
 
@@ -600,8 +633,8 @@ test "a retired automaton's calls are dropped, and those on the way out are not 
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        let may_delete = "    { decide: Permit, who: HasRole(\"owner\"), what: ChangesOfApp(AppDelete), when: Always },\n"
-        let first = "    { decide: Permit, who: HasRole(\"owner\"), what: ChangesOfApp(AppPropose), when: Always },\n"
+        let may_delete = "@temper.statement(\"permit role(owner) on app delete\")\n"
+        let first = "@temper.statement(\"permit role(owner) on app propose\")\n"
         assert a.admit(edited(source, first, "$may_delete$first")).status == 200
         assert make(mut a, probe("p"), "create", "", CREATE).status == 200
         pass(mut a, 5_200)

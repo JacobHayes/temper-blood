@@ -1,0 +1,276 @@
+// Matches that report themselves to a hall. The two use what the other fixtures leave out: a record that opens
+// itself (`opening`), one copied in from elsewhere (`imported`), cases that carry something, lambdas, `match`,
+// helpers, names for callers and a timer whose wait is in the record.
+@temper.app(name: "arena", summary: "Matches, and a hall that hears of them.", roles: ["owner"])
+// Only people are permitted, so what a match does by itself is done as whoever set it off.
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app read event_stream")
+@temper.statement("permit person on Match moves [open, copy_in, join, start, shoot, win, pass_turn, time_out]")
+@temper.statement("permit person on Hall moves [report, tidy]")
+@temper.statement("permit person on Match read *")
+@temper.statement("permit person on Hall read *")
+
+pub const MAX_PLAYERS: i64 = 2
+
+pub enum HallStatus {
+    Counting,
+}
+
+pub enum Stage {
+    Waiting,
+    Playing,
+    Over,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Counting)
+pub struct Hall {
+    pub status: HallStatus,
+    @temper.initial(Map())
+    pub stages: Map<String, Stage>,
+    @temper.initial(Map())
+    pub wins: Map<User, i64>,
+    @temper.initial(0)
+    pub told: i64,
+}
+
+@derive(temper.Transitions)
+impl Hall {
+    pub fn bump(counts: Map<User, i64>, key: User) -> Map<User, i64> {
+        counts.put(key, (if counts.keys().contains(key) { counts.get(key).unwrap() } else { 0 }) + 1)
+    }
+
+    @temper.action(opening: ["Counting"])
+    pub fn report(mut self, stage: Stage, winner: Option<User>, ctx: temper.Context) {
+        if !ctx.by_message() {
+            fail "Only a match reports itself."
+        }
+        let from = as_text(ctx.sender())
+        let wins = match winner {
+            Some(u) => self.bump(self.wins, u),
+            None => self.wins,
+        }
+        self.stages = self.stages.put(from, stage)
+        self.wins = wins
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn tidy(mut self) {
+        if self.status != HallStatus.Counting {
+            fail "invalid status"
+        }
+        let open = self.stages.keys().filter({ k => self.stages.get(k).unwrap() != Stage.Over })
+        self.stages = open.map_by({ k => self.stages.get(k).unwrap() })
+    }
+
+    @temper.invariant("Nobody has more wins than matches were told.")
+    pub fn wins_are_told(self) -> bool {
+        self.wins.keys().all({ u => self.wins.get(u).unwrap() >= 1 })
+            && self.wins.keys().fold(0, { sum, u => sum + self.wins.get(u).unwrap() }) <= self.told
+    }
+}
+
+pub enum MatchStatus {
+    Lobby,
+    Live,
+    Done,
+}
+
+pub enum Shooter {
+    Human(User),
+    Bot,
+    Nobody,
+}
+
+@derive(temper.Entity)
+@temper.timer(name: "turn", action: "time_out", wait_from_record: "if self.turn_ms >= seconds(1) { self.turn_ms } else { seconds(1) }")
+pub struct Match {
+    pub status: MatchStatus,
+    pub name: String,
+    pub hall: temper.Id<Hall>,
+    pub joined: Map<User, Time>,
+    pub turn: Shooter,
+    pub shots: Vec<i64>,
+    pub winner: Option<User>,
+    pub turn_ms: Millis,
+    pub opened_by: Option<User>,
+}
+
+@derive(temper.Transitions)
+impl Match {
+    pub fn caller(ctx: temper.Context) -> User {
+        ctx.user()
+    }
+
+    pub fn is_in(self, u: User) -> bool {
+        self.joined.keys().contains(u)
+    }
+
+    pub fn stage_of(s: MatchStatus) -> Stage {
+        if s == MatchStatus.Lobby { Stage.Waiting }
+        else if s == MatchStatus.Done { Stage.Over }
+        else { Stage.Playing }
+    }
+
+    // Whose turn is next: the server's, once every player has shot.
+    pub fn after_turn(self) -> Shooter {
+        match self.turn {
+            Shooter.Human(u) => Shooter.Bot,
+            Shooter.Bot => self.joined.keys().fold(Shooter.Nobody, { first, u => if first == Shooter.Nobody { Shooter.Human(u) } else { first } }),
+            Shooter.Nobody => Shooter.Nobody,
+        }
+    }
+
+    @temper.action
+    pub fn open(name: String, hall: temper.Id<Hall>, ctx: temper.Context) -> Match {
+        if name == "" {
+            fail "A match has a name."
+        }
+        let u = ctx.user()
+        temper.send(Hall, hall, "report", { stage: Stage.Waiting, winner: None })
+        Match {
+            status: MatchStatus.Lobby,
+            name: name,
+            hall: hall,
+            joined: Map(u -> ctx.now()),
+            turn: Shooter.Nobody,
+            shots: [],
+            winner: None,
+            turn_ms: seconds(2),
+            opened_by: Some(u),
+        }
+    }
+
+    @temper.action(imported: true, as: "Import")
+    pub fn copy_in(
+        first_at: Time,
+        last_at: Time,
+        entered_at: Time,
+        place: String,
+        name: String,
+        hall: temper.Id<Hall>,
+        turn: Shooter,
+    ) -> Match {
+        if first_at > last_at {
+            fail "It began before it ended."
+        }
+        Match {
+            status: if place == "Live" { MatchStatus.Live } else if place == "Lobby" { MatchStatus.Lobby } else { MatchStatus.Done },
+            name: name,
+            hall: hall,
+            joined: Map(),
+            turn: turn,
+            shots: [],
+            winner: None,
+            turn_ms: 0,
+            opened_by: None,
+        }
+    }
+
+    @temper.action
+    pub fn join(mut self, ctx: temper.Context) {
+        if self.status != MatchStatus.Lobby {
+            fail "invalid status"
+        }
+        if self.is_in(ctx.user()) {
+            fail "You are in already."
+        }
+        if self.joined.keys().size() >= MAX_PLAYERS {
+            fail "The match is full."
+        }
+        self.joined = self.joined.put(ctx.user(), ctx.now())
+    }
+
+    @temper.action
+    pub fn start(mut self, ctx: temper.Context) {
+        if self.status != MatchStatus.Lobby {
+            fail "invalid status"
+        }
+        if !(self.is_in(ctx.user()) && self.opened_by == Some(ctx.user())) {
+            fail "Whoever opened the match starts it."
+        }
+        self.status = MatchStatus.Live
+        self.turn = Shooter.Human(ctx.user())
+        temper.arm_timer("turn")
+        temper.send(Hall, self.hall, "report", { stage: self.stage_of(MatchStatus.Live), winner: None })
+    }
+
+    @temper.action(as: "Fire")
+    pub fn shoot(mut self, power: i64, ctx: temper.Context) {
+        if self.status != MatchStatus.Live {
+            fail "invalid status"
+        }
+        if self.turn != Shooter.Human(ctx.user()) {
+            fail "It is not your turn."
+        }
+        if !(power >= 0 && power <= 9) {
+            fail "A shot's power is 0 to 9."
+        }
+        self.shots = self.shots.append(power)
+        temper.send(Hall, self.hall, "tidy", {}, applied: ["win", "pass_turn"], failed: ["time_out"])
+    }
+
+    // Of the moves an answer may go on to, the first whose guard holds is made.
+    @temper.action
+    pub fn win(mut self, ctx: temper.Context) {
+        if self.status != MatchStatus.Live {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The answer to a shot."
+        }
+        if !self.shots.any({ p => p == 9 }) {
+            fail "No shot hit."
+        }
+        let winner = match self.turn {
+            Shooter.Human(u) => Some(u),
+            _ => None,
+        }
+        self.status = MatchStatus.Done
+        self.winner = winner
+        self.turn = Shooter.Nobody
+        temper.cancel_timer("turn")
+        temper.send(Hall, self.hall, "report", { stage: self.stage_of(MatchStatus.Done), winner: winner })
+    }
+
+    @temper.action
+    pub fn pass_turn(mut self, ctx: temper.Context) {
+        if self.status != MatchStatus.Live {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The answer to a shot."
+        }
+        self.turn = self.after_turn()
+        temper.arm_timer("turn")
+    }
+
+    @temper.action
+    pub fn time_out(mut self, ctx: temper.Context) {
+        if self.status != MatchStatus.Live {
+            fail "invalid status"
+        }
+        if !(ctx.by_timer() || ctx.by_effect_answer()) {
+            fail "A turn times out by itself."
+        }
+        self.turn = self.after_turn()
+        temper.arm_timer("turn")
+    }
+
+    @temper.invariant("A match never has more than two players.")
+    pub fn never_too_many(self) -> bool {
+        self.joined.keys().size() <= MAX_PLAYERS
+    }
+
+    @temper.invariant("Only a match that is over has a winner.")
+    pub fn a_winner_ends_it(self) -> bool {
+        self.winner == None || self.status == MatchStatus.Done
+    }
+
+    @temper.step_rule("A shot is never taken back.")
+    pub fn shots_stay(old: Match, new: Match) -> bool {
+        new.shots.size() >= old.shots.size()
+    }
+}

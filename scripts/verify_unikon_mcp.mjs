@@ -173,7 +173,7 @@ const BROKEN = SHOP.replace('@temper.app("shop"', '@temper.app("leaky"').replace
     }
 
     @temper.action(timer:`);
-const NOTES = fs.readFileSync(path.join(ROOT, "fixtures/notes.qnt"), "utf8");
+const NOTES = fs.readFileSync(path.join(ROOT, "fixtures/notes.blood"), "utf8");
 const LETTERS = `@temper.app("letters_desk", roles: ["owner"])
 @temper.module(name: "letters", source_hash: "@letters.blood", form: Pure)
 

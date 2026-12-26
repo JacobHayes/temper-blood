@@ -241,7 +241,7 @@ test "a trial writes nothing at all" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/watchloop.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/watchloop.blood")?))?
         defer s.close()
         let before = contents(mut s)?
         let asked: Vec<Trial> = [Trial { record: "Probe", id: "p", move_name: "create", inputs: .Some(create_probe()) }]
@@ -258,7 +258,7 @@ test "a change that a reader may not see is neither shown nor counted for them" 
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/notes.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/notes.blood")?))?
         defer s.close()
         let scribe = person("sam", 1, ["scribe"])
         let judge = person("jo", 1, ["judge"])
@@ -280,7 +280,7 @@ test "more changes than one look takes are all found" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/notes.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/notes.blood")?))?
         defer s.close()
         let scribe = person("sam", 1, ["scribe"])
         let judge = person("jo", 1, ["judge"])

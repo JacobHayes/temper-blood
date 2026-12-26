@@ -12,7 +12,7 @@ priv fn came(found: Option<Worked>) -> str {
 
 test "a timer fires once, whichever store finds it, and is gone if its move is refused" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let one = SqliteAppStore.open(dir.path(), app)?
@@ -44,7 +44,7 @@ priv fn told_of(e: Effect) -> str { "${e.record} ${e.id} ${e.seq}.${e.n} ${std.t
 
 test "one store claims an effect at a time, and its first answer is the one that counts" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let one = SqliteAppStore.open(dir.path(), app)?
@@ -77,7 +77,7 @@ test "one store claims an effect at a time, and its first answer is the one that
 
 test "a message left for later is carried out, and its sender goes on" {
     provide { std.sys.Host } {
-        let app = parsed(source("pkg/parse/testdata/arena.qnt")?)
+        let app = parsed(source("fixtures/arena.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -97,9 +97,9 @@ test "a message left for later is carried out, and its sender goes on" {
 
 // ---- The registry
 
-priv fn automaton(name: str, version: u64, deleted: bool = false) -> Automaton { Automaton { name: name.clone(), version, bundle_hash: "b$version", quint_source: "module $name { 'é' }", admitted_at: 10, deleted } }
+priv fn automaton(name: str, version: u64, deleted: bool = false) -> Automaton { Automaton { name: name.clone(), version, bundle_hash: "b$version", spec_source: "module $name { 'é' }", admitted_at: 10, deleted } }
 
-priv fn briefly(all: Vec<Automaton>) -> str { std.text.join(["${a.name}@${a.version}${if a.deleted { " deleted" } else { "" }}${a.quint_source}" for a in all], ", ") }
+priv fn briefly(all: Vec<Automaton>) -> str { std.text.join(["${a.name}@${a.version}${if a.deleted { " deleted" } else { "" }}${a.spec_source}" for a in all], ", ") }
 
 priv fn versions_of(all: Vec<Version>) -> str { std.text.join(["${v.version} ${v.bundle_hash} ${v.source} ${v.admitted_at}" for v in all], ", ") }
 
@@ -116,7 +116,7 @@ test "two nodes on one directory share a registry, and only one wins a version" 
         assert one.put(automaton("desk", 1), .None)?
         assert !other.put(automaton("desk", 1), .None)?
         assert other.find("desk")? == .Some(automaton("desk", 1))
-        assert other.standing("desk")? == .Some(Automaton { quint_source: "", ..automaton("desk", 1) })
+        assert other.standing("desk")? == .Some(Automaton { spec_source: "", ..automaton("desk", 1) })
         assert other.standing("arena")? == .None
         assert other.put(automaton("desk", 2), .Some(1))?
         assert !one.put(automaton("desk", 2), .Some(1))?
@@ -125,7 +125,7 @@ test "two nodes on one directory share a registry, and only one wins a version" 
         one.put_evidence("desk", "b2", "proved")?
         other.put_evidence("desk", "b2", "again")?
         assert other.find("desk")? == .Some(Automaton { admitted_json: "proved", ..automaton("desk", 2) })
-        assert other.standing("desk")? == .Some(Automaton { quint_source: "", ..automaton("desk", 2) })
+        assert other.standing("desk")? == .Some(Automaton { spec_source: "", ..automaton("desk", 2) })
         assert one.put(automaton("arena", 1), .None)?
         // Each version that won is kept as it was, whatever came after.
         assert versions_of(other.versions("desk")?) == "1 b1 module desk { 'é' } 10, 2 b2 module desk { 'é' } 10"
@@ -152,13 +152,13 @@ priv fn shared_story(config: pg.Config, app: temper_ir.AppIr) -> Vec<str> needs 
         let r = PgRegistry.open(move conn)?
         defer r.close()
         said.push("${r.put(automaton(app.name, 1), .None)?} ${r.put(automaton(app.name, 1), .None)?} ${r.put(automaton(app.name, 2), .Some(1))?} ${r.put(automaton(app.name, 3), .Some(1))?}")
-        said.push("${r.find(app.name)? == .Some(automaton(app.name, 2))} ${r.standing(app.name)? == .Some(Automaton { quint_source: "", ..automaton(app.name, 2) })} ${briefly([a.clone() for a in r.list()? if a.name == app.name])}")
+        said.push("${r.find(app.name)? == .Some(automaton(app.name, 2))} ${r.standing(app.name)? == .Some(Automaton { spec_source: "", ..automaton(app.name, 2) })} ${briefly([a.clone() for a in r.list()? if a.name == app.name])}")
         r.put_evidence(app.name, "b1", "of another")?
         r.put_evidence(app.name, "b2", "proved")?
         said.push((r.find(app.name)? ?? automaton("nobody", 0)).admitted_json.clone())
         let _ = r.put(automaton(app.name, 2, true), .Some(2))?
         said.push("${r.find(app.name)?.is_some()} ${r.put(automaton(app.name, 3), .Some(2))?}")
-        said.push(std.text.join(["${v.version} ${v.bundle_hash} ${v.source == automaton(app.name, 1).quint_source}" for v in r.versions(app.name)?], ", "))
+        said.push(std.text.join(["${v.version} ${v.bundle_hash} ${v.source == automaton(app.name, 1).spec_source}" for v in r.versions(app.name)?], ", "))
         said.push("${r.versions(app.name, .Some(2))?.len()}")
     }
     let one = dial(config, app)?
@@ -184,7 +184,7 @@ priv fn shared_told(name: str) -> str {
 
 test "two stores in Postgres share the work, and skip what the other has locked" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let app = parsed(source("fixtures/watchloop.qnt")?)
+        let app = parsed(source("fixtures/watchloop.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let file = "${dir.path()}/server.db"
@@ -233,7 +233,7 @@ priv fn work_there(config: pg.Config, app: temper_ir.AppIr) -> (u64, u64) needs 
 test "on a real Postgres no timer fires twice and no call is claimed twice" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
-        let text = source("fixtures/watchloop.qnt")?
+        let text = source("fixtures/watchloop.blood")?
         let app = parsed(text.replace("module watchloop", "module watchloop_shared"))
         clear(config, app.name)?
         {

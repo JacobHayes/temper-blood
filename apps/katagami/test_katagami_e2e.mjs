@@ -17,7 +17,7 @@ const at = args.indexOf('--dress')
 const dressFile = at < 0 ? null : args.splice(at, 2)[1]
 if (!args[0]) { console.error('usage: node test_katagami_e2e.mjs <temper-blood to serve> [<temper-blood to admit>] [--dress <file.css>]'); process.exit(2) }
 const [server, admitter] = [resolve(args[0]), resolve(args[1] ?? args[0])]
-const file = join(dirname(fileURLToPath(import.meta.url)), 'katagami.qnt')
+const file = join(dirname(fileURLToPath(import.meta.url)), 'katagami.blood')
 const source = readFileSync(file, 'utf8')
 const css = dressFile ? readFileSync(dressFile, 'utf8') : ':root{--k-page:#ECE3CE;--k-ink:#122A47}'
 const dir = mkdtempSync(join(tmpdir(), 'katagami-e2e-'))
@@ -36,7 +36,7 @@ const count = (text, what) => text.split(what).length - 1
 
 // ---- Admission
 
-const rules = [...source.matchAll(/= (?:step_)?rule\(/g)].length
+const rules = [...source.matchAll(/@temper\.(?:invariant|step_rule)\(/g)].length
 const proving = onPath('cvc5') && onPath('carcara')
 const sheet = admit(file, ...(proving ? ['--smt'] : []))
 check('it is admitted, and the walk reached every status and every move', sheet.code === 0 && !/UNREACHED|NOT CHECKED|no run (reached|could make)/.test(sheet.text), `exit ${sheet.code}`)
@@ -48,20 +48,20 @@ if (proving) {
 }
 
 // Each breaks one thing in the Dress alone.
-const [before, dress] = source.split(/(?=module dress_record \{)/)
+const [before, dress] = source.split(/(?=pub enum DressStatus \{)/)
 const broken = (what, from, to) => {
   if (dress.split(from).length !== 2) throw new Error(`the Dress no longer has one \`${from}\``)
   return { what, text: before + dress.replace(from, to) }
 }
-const UNREVIEWED = broken('publishing what nobody approved', 'from: Statuses([Approved, Unpublished])', 'from: Statuses([Submitted, Approved, Unpublished])')
+const UNREVIEWED = broken('publishing what nobody approved', 'if self.status != DressStatus.Approved && self.status != DressStatus.Unpublished', 'if self.status != DressStatus.Submitted && self.status != DressStatus.Approved && self.status != DressStatus.Unpublished')
 const plants = [
   [UNREVIEWED, 'published_is_what_was_approved'],
-  [broken('editing what is published', 'from: Statuses([Draft, Approved, Rejected, Unpublished])', 'from: Statuses([Draft, Approved, Rejected, Unpublished, Published])'), 'published_never_changes'],
-  [broken('a refusal with no reason', 'require(i.reason != "", "Tell the author why."),', ''), 'refusal_has_a_reason'],
-  [broken('a count that goes down', 'submissions: t.submissions + 1', 'submissions: t.submissions - 1'), 'submissions_are_counted'],
+  [broken('editing what is published', '&& self.status != DressStatus.Unpublished\n        {', '&& self.status != DressStatus.Unpublished && self.status != DressStatus.Published\n        {'), 'published_never_changes'],
+  [broken('a refusal with no reason', '        if reason == "" {\n            fail "Tell the author why."\n        }\n        self.status = DressStatus.Rejected', '        self.status = DressStatus.Rejected'), 'refusal_has_a_reason'],
+  [broken('a count that goes down', 'self.submissions = self.submissions + 1', 'self.submissions = self.submissions - 1'), 'submissions_are_counted'],
 ]
 for (const [{ what, text }, rule] of plants) {
-  const path = join(dir, 'broken.qnt')
+  const path = join(dir, 'broken.blood')
   writeFileSync(path, text)
   const run = admit(path)
   const said = run.text.split('\n').filter(l => l.trim())

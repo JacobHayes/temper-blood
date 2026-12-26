@@ -1,0 +1,75 @@
+// Photos whose picture staff send and guests may only read the title of, and memos, which have no file.
+@temper.app(name: "album", roles: ["owner"], groups: ["staff", "guests"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app delete")
+@temper.statement("permit group(staff) on Photo moves [open, show, shut]")
+@temper.statement("permit group(staff) on Memo moves [keep, drop]")
+@temper.statement("permit group(staff) on Photo read *")
+@temper.statement("permit group(staff) on Memo read *")
+@temper.statement("permit group(guests) on Photo read [title]")
+
+pub enum PhotoPlace {
+    Empty,
+    Shown,
+    Shut,
+}
+
+@derive(temper.Entity)
+pub struct Photo {
+    pub place: PhotoPlace,
+    pub title: String,
+    pub picture: Option<Blob>,
+}
+
+@derive(temper.Transitions)
+impl Photo {
+    @temper.action
+    pub fn open(title: String) -> Photo {
+        Photo { place: PhotoPlace.Empty, title: title, picture: None }
+    }
+
+    @temper.action
+    pub fn show(mut self, picture: Blob) {
+        if self.place != PhotoPlace.Empty && self.place != PhotoPlace.Shown {
+            fail "invalid status"
+        }
+        self.place = PhotoPlace.Shown
+        self.picture = Some(picture)
+    }
+
+    @temper.action
+    pub fn shut(mut self) {
+        if self.place != PhotoPlace.Shown {
+            fail "invalid status"
+        }
+        self.place = PhotoPlace.Shut
+    }
+}
+
+pub enum MemoPlace {
+    Kept,
+    Dropped,
+}
+
+@derive(temper.Entity)
+pub struct Memo {
+    pub place: MemoPlace,
+    pub text: String,
+}
+
+@derive(temper.Transitions)
+impl Memo {
+    @temper.action
+    pub fn keep(text: String) -> Memo {
+        Memo { place: MemoPlace.Kept, text: text }
+    }
+
+    @temper.action
+    pub fn drop(mut self) {
+        if self.place != MemoPlace.Kept {
+            fail "invalid status"
+        }
+        self.place = MemoPlace.Dropped
+    }
+}

@@ -12,146 +12,247 @@ priv const PAY_CAP: u64 = 3
 priv const PAY_RULE: str = "forbid person on Job move [pay] when temporal count(Job.pay, within 10s) >= 3"
 
 priv const DESK: str = r#"
-module job_record {
-  import temper.* from "./temper"
+@temper.app(name: "@NAME@", roles: ["owner"])
+@temper.import(alias: "other", app: "@OTHER@", moves: ["Job.hear"])
+@temper.egress(
+    name: "bank",
+    scheme: "http",
+    host: "bank.example.com",
+    port: 80,
+    path_prefix: "/",
+    deadline_ms: 2000,
+    idempotent: true,
+)
+@temper.egress(
+    name: "mail",
+    scheme: "http",
+    host: "mail.example.com",
+    port: 80,
+    path_prefix: "/",
+    deadline_ms: 2000,
+    idempotent: false,
+    at_most_once: true,
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Job moves [open, add, arm, tell, write, ask_bank, send_mail, pay, shut]")
+@temper.statement("permit role(owner) on Job read *")
+@temper.statement("permit app on Job moves [fire, count, hear, told_it, not_told, bank_yes, bank_no, bank_unsure, mail_out, mail_lost]")
 
-  type JobId = Id
-  type Phase = Open | Shut
-  type Row = {
-    phase: Phase, mark: str, tag: int, to: str, n: int, armed: int, fired: int, sent: int, counted: int, told: int, untold: int,
-    heard: int, asked: int, answered: int, failed: int, unsure: int, mailed: int, delivered: int, lost: int, paid: int,@FIELDS@
-  }
-  type Msg = NoMsgs
-  type Ask = { method: str, path: str, body: str }
-  type OpenIn = { mark: str, tag: int }
-  type AddIn = { by: int, tag: int }
-  type TagIn = { tag: int }
-  type ToIn = { to: JobId, name: str, tag: int }
-
-  pure val record: RecordDecl = { name: "Job", status: "phase" }
-@INITIAL@  pure val moves: List[MoveDecl[Phase]] = [
-    { name: "open", from: FirstMove },
-    { name: "add", from: Statuses([Open]) },
-    { name: "arm", from: Statuses([Open]) },
-    { name: "fire", from: Statuses([Open]) },
-    { name: "tell", from: Statuses([Open]) },
-    { name: "write", from: Statuses([Open]) },
-    { name: "count", from: Statuses([Open, Shut]) },
-    { name: "hear", from: Statuses([Open]) },
-    { name: "told_it", from: Statuses([Open, Shut]) },
-    { name: "not_told", from: Statuses([Open, Shut]) },
-    { name: "ask_bank", from: Statuses([Open]) },
-    { name: "bank_yes", from: Statuses([Open, Shut]) },
-    { name: "bank_no", from: Statuses([Open, Shut]) },
-    { name: "bank_unsure", from: Statuses([Open, Shut]) },
-    { name: "send_mail", from: Statuses([Open]) },
-    { name: "mail_out", from: Statuses([Open, Shut]) },
-    { name: "mail_lost", from: Statuses([Open, Shut]) },
-    { name: "pay", from: Statuses([Open]) },
-    { name: "shut", from: Statuses([Open]) },
-  ]
-  pure val timers: List[TimerDecl] = [{ name: "soon", fires: "fire", when: WaitFor(millis(700)) }]
-  pure val tell_paths: Paths = { applied: Some("told_it"), failed: Some("not_told"), unknown: None, refused: None }
-  pure val bank_paths: Paths = { applied: Some("bank_yes"), failed: Some("bank_no"), unknown: Some("bank_unsure"), refused: Some("bank_no") }
-  pure val mail_paths: Paths = { applied: Some("mail_out"), failed: Some("mail_lost"), unknown: Some("mail_lost"), refused: Some("mail_lost") }
-
-  pure def open_guard(i: OpenIn, c: Ctx): bool = true
-  pure def open_apply(i: OpenIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: {
-      phase: Open, mark: i.mark, tag: i.tag, to: "", n: 0, armed: 0, fired: 0, sent: 0, counted: 0, told: 0, untold: 0,
-      heard: 0, asked: 0, answered: 0, failed: 0, unsure: 0, mailed: 0, delivered: 0, lost: 0, paid: 0,@VALUES@
-    },
-    follow: [],
-  }
-  pure def add_guard(t: Row, i: AddIn, c: Ctx): bool = require(i.by > 0, "Add something.")
-  pure def add_apply(t: Row, i: AddIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, n: t.n + i.by, tag: i.tag }, follow: [] }
-  pure def arm_guard(t: Row, i: TagIn, c: Ctx): bool = true
-  pure def arm_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] =
-    { next: { ...t, armed: t.armed + 1, tag: i.tag }, follow: [ArmTimer({ timer: "soon", input: DoFire(Nothing) })] }
-  pure def fire_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_timer(c), "It fires by itself.")
-  pure def fire_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, fired: t.fired + 1 }, follow: [] }
-  pure def tell_guard(t: Row, i: ToIn, c: Ctx): bool = true
-  pure def tell_apply(t: Row, i: ToIn, c: Ctx): Move[Row, Do, Msg, Ask] =
-    { next: { ...t, sent: t.sent + 1, to: i.name, tag: i.tag }, follow: [Intent(DoCount(Nothing)), SendToRecord({ to: i.to, msg: DoHear(Nothing), paths: tell_paths })] }
-  pure def write_guard(t: Row, i: ToIn, c: Ctx): bool = true
-  pure def write_apply(t: Row, i: ToIn, c: Ctx): Move[Row, Do, Msg, Ask] =
-    { next: { ...t, sent: t.sent + 1, to: i.name, tag: i.tag }, follow: [Intent(DoCount(Nothing)), SendToApp({ alias: "other", to: i.to, msg: DoHear(Nothing), paths: tell_paths })] }
-  pure def count_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_intent(c), "It counts by itself.")
-  pure def count_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, counted: t.counted + 1 }, follow: [] }
-  pure def hear_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_message(c), "Another job says it.")
-  pure def hear_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, heard: t.heard + 1 }, follow: [] }
-  pure def told_it_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The other job answers.")
-  pure def told_it_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, told: t.told + 1 }, follow: [] }
-  pure def not_told_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The other job answers.")
-  pure def not_told_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, untold: t.untold + 1 }, follow: [] }
-  pure def ask_bank_guard(t: Row, i: TagIn, c: Ctx): bool = true
-  pure def ask_bank_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, asked: t.asked + 1, tag: i.tag },
-    follow: [CallEgress({ egress: "bank", request: { method: "POST", path: "/pay", body: "" }, paths: bank_paths })],
-  }
-  pure def bank_yes_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The bank answers.")
-  pure def bank_yes_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, answered: t.answered + 1 }, follow: [] }
-  pure def bank_no_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The bank answers.")
-  pure def bank_no_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, failed: t.failed + 1 }, follow: [] }
-  pure def bank_unsure_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The bank answers.")
-  pure def bank_unsure_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, unsure: t.unsure + 1 }, follow: [] }
-  pure def send_mail_guard(t: Row, i: TagIn, c: Ctx): bool = true
-  pure def send_mail_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, mailed: t.mailed + 1, tag: i.tag },
-    follow: [CallEgress({ egress: "mail", request: { method: "POST", path: "/send", body: "" }, paths: mail_paths })],
-  }
-  pure def mail_out_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The mail answers.")
-  pure def mail_out_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, delivered: t.delivered + 1 }, follow: [] }
-  pure def mail_lost_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The mail answers.")
-  pure def mail_lost_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, lost: t.lost + 1 }, follow: [] }
-  pure def pay_guard(t: Row, i: TagIn, c: Ctx): bool = true
-  pure def pay_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, paid: t.paid + 1, tag: i.tag }, follow: [] }
-  pure def shut_guard(t: Row, i: TagIn, c: Ctx): bool = true
-  pure def shut_apply(t: Row, i: TagIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, phase: Shut, tag: i.tag }, follow: [CancelTimer("soon")] }
-
-  val counts: bool = rule(every(job_record_rows, j => j.n >= 0), "A job never has less than nothing.")
+pub enum JobPhase {
+    Open,
+    Shut,
 }
 
-module @NAME@ {
-  import temper.* from "./temper"
-  import job_record as job_record
+@derive(temper.Entity)
+@INITIAL_STATUS@@temper.timer(name: "soon", action: "fire")
+pub struct Job {
+    pub phase: JobPhase,
+    pub mark: String,
+    pub tag: i64,
+    pub to: String,
+    pub n: i64,
+    pub armed: i64,
+    pub fired: i64,
+    pub sent: i64,
+    pub counted: i64,
+    pub told: i64,
+    pub untold: i64,
+    pub heard: i64,
+    pub asked: i64,
+    pub answered: i64,
+    pub failed: i64,
+    pub unsure: i64,
+    pub mailed: i64,
+    pub delivered: i64,
+    pub lost: i64,
+    pub paid: i64,@FIELDS@
+}
 
-  pure val roles: List[str] = ["owner"]
-  pure val imports: List[ImportDecl] = [{ alias: "other", app: "@OTHER@", moves: [{ record: "Job", move: "hear" }] }]
-  pure val egresses: List[EgressDecl] = [
-    {
-      name: "bank", deadline: seconds(2), idempotent: true, may_carry_personal_data: false, at_most_once: false,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
-    },
-    {
-      name: "mail", deadline: seconds(2), idempotent: false, may_carry_personal_data: false, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "mail.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
-    },
-  ]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Job", moves: ["open", "add", "arm", "tell", "write", "ask_bank", "send_mail", "pay", "shut"] }), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ReadsOf({ record: "Job", fields: AllFields }), when: Always },
-    { decide: Permit, who: CallerApp, what: MovesOf({ record: "Job", moves: ["fire", "count", "hear", "told_it", "not_told", "bank_yes", "bank_no", "bank_unsure", "mail_out", "mail_lost"] }), when: Always },
-  ]
+@derive(temper.Transitions)
+impl Job {
+    @temper.action
+    pub fn open(mark: String, tag: i64) -> Job {
+        Job {
+            phase: JobPhase.Open,
+            mark: mark,
+            tag: tag,
+            to: "",
+            n: 0,
+            armed: 0,
+            fired: 0,
+            sent: 0,
+            counted: 0,
+            told: 0,
+            untold: 0,
+            heard: 0,
+            asked: 0,
+            answered: 0,
+            failed: 0,
+            unsure: 0,
+            mailed: 0,
+            delivered: 0,
+            lost: 0,
+            paid: 0,@VALUES@
+        }
+    }
+
+    @temper.action
+    pub fn add(mut self, by: i64, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        if by <= 0 { fail "Add something." }
+        self.n = self.n + by
+        self.tag = tag
+    }
+
+    @temper.action
+    pub fn arm(mut self, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.armed = self.armed + 1
+        self.tag = tag
+        temper.arm_timer("soon", millis(700))
+    }
+
+    @temper.action
+    pub fn fire(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        if !ctx.by_timer() { fail "It fires by itself." }
+        self.fired = self.fired + 1
+    }
+
+    @temper.action
+    pub fn tell(mut self, to: temper.Id<Job>, name: String, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.sent = self.sent + 1
+        self.to = name
+        self.tag = tag
+        temper.intent("count", {})
+        temper.send(Job, to, "hear", {}, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn write(mut self, to: temper.Id<Job>, name: String, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.sent = self.sent + 1
+        self.to = name
+        self.tag = tag
+        temper.intent("count", {})
+        temper.send_to_app("other", "Job", to, "hear", {}, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn count(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_intent() { fail "It counts by itself." }
+        self.counted = self.counted + 1
+    }
+
+    @temper.action
+    pub fn hear(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        if !ctx.by_message() { fail "Another job says it." }
+        self.heard = self.heard + 1
+    }
+
+    @temper.action
+    pub fn told_it(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other job answers." }
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn not_told(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other job answers." }
+        self.untold = self.untold + 1
+    }
+
+    @temper.action
+    pub fn ask_bank(mut self, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.asked = self.asked + 1
+        self.tag = tag
+        temper.call_egress("bank", { method: "POST", path: "/pay", body: "" }, applied: ["bank_yes"], failed: ["bank_no"], unknown: ["bank_unsure"], refused: ["bank_no"])
+    }
+
+    @temper.action
+    pub fn bank_yes(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The bank answers." }
+        self.answered = self.answered + 1
+    }
+
+    @temper.action
+    pub fn bank_no(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The bank answers." }
+        self.failed = self.failed + 1
+    }
+
+    @temper.action
+    pub fn bank_unsure(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The bank answers." }
+        self.unsure = self.unsure + 1
+    }
+
+    @temper.action
+    pub fn send_mail(mut self, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.mailed = self.mailed + 1
+        self.tag = tag
+        temper.call_egress("mail", { method: "POST", path: "/send", body: "" }, applied: ["mail_out"], failed: ["mail_lost"], unknown: ["mail_lost"], refused: ["mail_lost"])
+    }
+
+    @temper.action
+    pub fn mail_out(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The mail answers." }
+        self.delivered = self.delivered + 1
+    }
+
+    @temper.action
+    pub fn mail_lost(mut self, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The mail answers." }
+        self.lost = self.lost + 1
+    }
+
+    @temper.action
+    pub fn pay(mut self, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.paid = self.paid + 1
+        self.tag = tag
+    }
+
+    @temper.action
+    pub fn shut(mut self, tag: i64) {
+        if self.phase != JobPhase.Open { fail "invalid status" }
+        self.phase = JobPhase.Shut
+        self.tag = tag
+        temper.cancel_timer("soon")
+    }
+
+    @temper.invariant("A job never has less than nothing.")
+    pub fn counts(self) -> bool {
+        self.n >= 0
+    }
 }
 "#
 
 /// The automaton `name` at `version`. Each version after the first gives a job one more field.
 priv fn desk(name: str, other: str, version: u64) -> str {
-    let fields = std.text.join([" more_$k: int," for k in 2..version + 1], "")
-    let values = std.text.join([" more_$k: $k," for k in 2..version + 1], "")
-    let initial: str = if version == 1 { "" } else {
-        "  pure val initial: Row = { phase: Open, mark: \"\", tag: 0, to: \"\", n: 0, armed: 0, fired: 0, sent: 0, counted: 0, told: 0, untold: 0, heard: 0, asked: 0, answered: 0, failed: 0, unsure: 0, mailed: 0, delivered: 0, lost: 0, paid: 0,$values }\n"
-    }
-    DESK.replace("@FIELDS@", fields).replace("@VALUES@", values).replace("@INITIAL@", initial).replace("@NAME@", name).replace("@OTHER@", other)
+    let fields = std.text.join(["\n    @temper.initial($k)\n    pub more_$k: i64," for k in 2..version + 1], "")
+    let values = std.text.join(["\n            more_$k: $k," for k in 2..version + 1], "")
+    let initial_status: str = if version == 1 { "" } else { "@temper.initial_status(Open)\n" }
+    DESK.replace("@FIELDS@", fields).replace("@VALUES@", values).replace("@INITIAL_STATUS@", initial_status).replace("@NAME@", name).replace("@OTHER@", other)
 }
 
 test "the simulation's automaton is admitted, and so are its next versions" {
     provide { std.sys.Host } {
         let start = std.sys.Clock.now()
-        let first = match move temper_admit.admit_quint(desk("desk_a", "desk_b", 1), 1, temper_admit.AdmitConfig.default()) { .Ok(a) => a, .Err(why) => { std.test.fail_msg(admit_error_text(why)); return } }
+        let first = match move temper_admit.admit_spec(desk("desk_a", "desk_b", 1), 1, temper_admit.AdmitConfig.default()) { .Ok(a) => a, .Err(why) => { std.test.fail_msg(admit_error_text(why)); return } }
         let second = match move temper_admit.admit_evolution(first.app, desk("desk_a", "desk_b", 2), 1, temper_admit.AdmitConfig.default()) { .Ok(a) => a, .Err(why) => { std.test.fail_msg(admit_error_text(why)); return } }
         std.test.assert_eq("version", second.app.version, 2)
         std.sys.Stdio.eprintln("${(std.sys.Clock.now() - start) / 1_000_000} ms")

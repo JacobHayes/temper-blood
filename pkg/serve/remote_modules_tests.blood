@@ -48,82 +48,125 @@ priv fn read_from(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } {
 /// An order counts the letters of its word with a module, is placed at a shop whose egress another module signs
 /// for, and is paid by a hook that a third one checks.
 const ORDERS: str = r#"
-module order_record {
-  import temper.* from "./temper"
+@temper.app(name: "orders", roles: ["owner"])
+@temper.module(name: "letters", source_hash: "LETTERS_HASH", form: Pure, input: "LettersIn", answer: "LettersOut")
+@temper.module(name: "bearer", source_hash: "BEARER_HASH", form: Signing)
+@temper.module(name: "token", source_hash: "TOKEN_HASH", form: Verifying)
+@temper.secret("shop_key")
+@temper.secret("hook_key")
+@temper.egress(
+    name: "shop",
+    scheme: "https",
+    host: "shop.example.com",
+    port: 443,
+    path_prefix: "/v1",
+    deadline_ms: 10000,
+    idempotent: true,
+    signer: "bearer",
+    secrets: ["shop_key"],
+)
+@temper.ingress(name: "bank", path: "/bank", verifier: "token", secrets: ["hook_key"], target_record: "Order", target_move: "paid")
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Order moves [open, counted, place, placed, broke]")
+@temper.statement("permit hook on Order moves [paid]")
+@temper.statement("permit role(owner) on Order read *")
 
-  type OrderId = Id
-  type Stage = New | Counting | Counted | Placing | Placed | Paid | Broken
-  type Row = { stage: Stage, word: str, letters: int, receipt: str, payer: str }
-  type Msg = NoMsgs
-  type Ask = AskLetters({ word: str })
-  type OpenIn = { word: str }
-  type CountedIn = { letters: int }
-  type PlacedIn = { receipt: str }
-  type PaidIn = { payer: str }
-
-  pure val record: RecordDecl = { name: "Order", status: "stage" }
-  pure val moves: List[MoveDecl[Stage]] = [
-    { name: "open", from: FirstMove },
-    { name: "counted", from: Statuses([Counting]) },
-    { name: "place", from: Statuses([Counted]) },
-    { name: "placed", from: Statuses([Placing]) },
-    { name: "paid", from: Statuses([Counted, Placed]) },
-    { name: "broke", from: Statuses([Counting, Placing]) },
-  ]
-  pure val count_paths: ModulePaths = { applied: ["counted"], failed: ["broke"], unknown: ["broke"], refused: ["broke"] }
-  pure val shop_paths: Paths = { applied: Some("placed"), failed: Some("broke"), unknown: Some("broke"), refused: Some("broke") }
-
-  pure def open_guard(i: OpenIn, c: Ctx): bool = require(i.word != "", "An order needs a word.")
-  pure def open_apply(i: OpenIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { stage: Counting, word: i.word, letters: 0, receipt: "", payer: "" },
-    follow: [RunModule({ mod: "letters", input: AskLetters({ word: i.word }), paths: count_paths })],
-  }
-  pure def counted_guard(t: Row, i: CountedIn, c: Ctx): bool = require(by_module_answer(c), "The module counts.")
-  pure def counted_apply(t: Row, i: CountedIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Counted, letters: i.letters }, follow: [] }
-  pure def place_guard(t: Row, i: NoInput, c: Ctx): bool = true
-  pure def place_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, stage: Placing },
-    follow: [CallEgress({ egress: "shop", request: { method: "POST", path: "/orders", body: t.word }, paths: shop_paths })],
-  }
-  pure def placed_guard(t: Row, i: PlacedIn, c: Ctx): bool = require(by_effect_answer(c), "The shop places it.")
-  pure def placed_apply(t: Row, i: PlacedIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Placed, receipt: i.receipt }, follow: [] }
-  pure def paid_guard(t: Row, i: PaidIn, c: Ctx): bool = true
-  pure def paid_apply(t: Row, i: PaidIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Paid, payer: i.payer }, follow: [] }
-  pure def broke_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "Only a failure breaks it.")
-  pure def broke_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Broken }, follow: [] }
-
-  val worded: bool = rule(every(order_record_rows, o => o.word != ""), "Every order has a word.")
+pub struct LettersIn {
+    pub word: String,
 }
 
-module orders {
-  import temper.* from "./temper"
-  import order_record as order_record
+pub struct LettersOut {
+    pub letters: i64,
+}
 
-  type LettersIn = { word: str }
-  type LettersOut = { letters: int }
-  pure val roles: List[str] = ["owner"]
-  pure val modules: List[ModuleDecl] = [
-    { name: "letters", source_hash: "LETTERS_HASH", form: PureModule, input: "LettersIn", answer: "LettersOut", constraints: [] },
-    { name: "bearer", source_hash: "BEARER_HASH", form: SigningModule, input: "", answer: "" },
-    { name: "token", source_hash: "TOKEN_HASH", form: VerifyingModule, input: "", answer: "" },
-  ]
-  pure val integrations: List[IntegrationDecl] = [
-    Secret({ name: "shop_key" }),
-    Secret({ name: "hook_key" }),
-    Egress({
-      name: "shop", deadline: seconds(10), idempotent: true, may_carry_personal_data: false, at_most_once: false,
-      reach: ReachEndpoint({ scheme: SecureHttp, host: "shop.example.com", port: 443, path_prefix: "/v1" }),
-      signer: Some("bearer"), secrets: ["shop_key"],
-    }),
-    Ingress({ name: "bank", path: "/bank", verifier: "token", secrets: ["hook_key"], target_record: "Order", target_move: "paid" }),
-  ]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Order", moves: ["open", "counted", "place", "placed", "broke"] }), when: Always },
-    { decide: Permit, who: CallerHook, what: MovesOf({ record: "Order", moves: ["paid"] }), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ReadsOf({ record: "Order", fields: AllFields }), when: Always },
-  ]
+pub enum OrderStage {
+    New,
+    Counting,
+    Counted,
+    Placing,
+    Placed,
+    Paid,
+    Broken,
+}
+
+@derive(temper.Entity)
+pub struct Order {
+    pub stage: OrderStage,
+    pub word: String,
+    pub letters: i64,
+    pub receipt: String,
+    pub payer: String,
+}
+
+@derive(temper.Transitions)
+impl Order {
+    @temper.action
+    pub fn open(word: String) -> Order {
+        if word == "" {
+            fail "An order needs a word."
+        }
+        temper.run_module("letters", { word: word }, applied: ["counted"], failed: ["broke"], unknown: ["broke"], refused: ["broke"])
+        Order { stage: OrderStage.Counting, word: word, letters: 0, receipt: "", payer: "" }
+    }
+
+    @temper.action
+    pub fn counted(mut self, letters: i64, ctx: temper.Context) {
+        if self.stage != OrderStage.Counting {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The module counts."
+        }
+        self.stage = OrderStage.Counted
+        self.letters = letters
+    }
+
+    @temper.action
+    pub fn place(mut self) {
+        if self.stage != OrderStage.Counted {
+            fail "invalid status"
+        }
+        self.stage = OrderStage.Placing
+        temper.call_egress("shop", { method: "POST", path: "/orders", body: self.word }, applied: ["placed"], failed: ["broke"], unknown: ["broke"], refused: ["broke"])
+    }
+
+    @temper.action
+    pub fn placed(mut self, receipt: String, ctx: temper.Context) {
+        if self.stage != OrderStage.Placing {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The shop places it."
+        }
+        self.stage = OrderStage.Placed
+        self.receipt = receipt
+    }
+
+    @temper.action
+    pub fn paid(mut self, payer: String) {
+        if self.stage != OrderStage.Counted && self.stage != OrderStage.Placed {
+            fail "invalid status"
+        }
+        self.stage = OrderStage.Paid
+        self.payer = payer
+    }
+
+    @temper.action
+    pub fn broke(mut self, ctx: temper.Context) {
+        if self.stage != OrderStage.Counting && self.stage != OrderStage.Placing {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only a failure breaks it."
+        }
+        self.stage = OrderStage.Broken
+    }
+
+    @temper.invariant("Every order has a word.")
+    pub fn worded(self) -> bool {
+        self.word != ""
+    }
 }
 "#
 

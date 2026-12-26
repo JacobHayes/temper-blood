@@ -75,7 +75,7 @@ function refresh() {
       b.onclick = function () { choose(a.name); };
       return b;
     }));
-    if (!s.automatons.length) { at('sheet').textContent = 'No automaton is here yet. POST its source, in Blood or Quint, to /automatons.'; }
+    if (!s.automatons.length) { at('sheet').textContent = 'No automaton is here yet. POST its Blood source to /automatons.'; }
     else if (!chosen) { choose(s.automatons[0].name); }
   }).catch(function () { at('node').textContent = 'the node does not answer'; });
 }

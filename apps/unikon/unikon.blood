@@ -1,0 +1,376 @@
+// UniKon as an automaton. The catalog says which automatons there are and at which version, a proposal is a change
+// that someone asks for while an automaton runs, and a workspace is the room its people are in.
+@temper.app(name: "unikon", roles: ["owner"])
+// Whoever changes UniKon changes what everyone sees, so that is its owner's.
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit person on CatalogEntry moves [register, evolve_entry, archive, restore]")
+@temper.statement("permit person on Proposal moves [propose, mark_applied, mark_refused]")
+@temper.statement("permit person on Workspace moves [open_workspace, join_room, leave_room, post_pulse]")
+@temper.statement("permit agent on CatalogEntry moves [register, evolve_entry, archive, restore]")
+@temper.statement("permit agent on Proposal moves [propose, mark_applied, mark_refused]")
+@temper.statement("permit person on CatalogEntry read *")
+@temper.statement("permit person on Proposal read *")
+@temper.statement("permit person on Workspace read *")
+@temper.statement("permit agent on CatalogEntry read *")
+@temper.statement("permit agent on Proposal read *")
+@temper.statement("permit anonymous on CatalogEntry read * when is_public")
+
+pub enum CatalogStatus {
+    @temper.says("Not running yet")
+    Draft,
+    @temper.says("Running")
+    Live,
+    @temper.says("Put away")
+    Archived,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Draft)
+pub struct CatalogEntry {
+    pub status: CatalogStatus,
+    @temper.index
+    @temper.initial("")
+    pub slug: String,
+    @temper.initial("Untitled")
+    pub title: String,
+    @temper.initial("")
+    pub summary: String,
+    @temper.initial("")
+    pub spec_source: String,
+    @temper.initial("")
+    pub surface_title: String,
+    @temper.initial(1)
+    pub live_version: i64,
+    @temper.initial("")
+    pub bundle_hash: String,
+    @temper.initial("")
+    pub owner_label: String,
+    @temper.index
+    @temper.initial(0)
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl CatalogEntry {
+    // Anyone may see what is running. What was put away is for people who are signed in.
+    @temper.predicate
+    pub fn is_public(self, ctx: temper.Context) -> bool {
+        self.status == CatalogStatus.Live
+    }
+
+    @temper.says("Add to the catalog")
+    @temper.action
+    pub fn register(
+        slug: String,
+        title: String,
+        summary: String,
+        spec_source: String,
+        surface_title: String,
+        live_version: i64,
+        bundle_hash: String,
+        owner_label: String,
+        ctx: temper.Context,
+    ) -> CatalogEntry {
+        if slug == "" {
+            fail "An entry needs the automaton's name."
+        }
+        if title == "" {
+            fail "An entry needs a title."
+        }
+        if live_version < 1 {
+            fail "An automaton's first version is 1."
+        }
+        CatalogEntry {
+            status: CatalogStatus.Live,
+            slug: slug,
+            title: title,
+            summary: summary,
+            spec_source: spec_source,
+            surface_title: surface_title,
+            live_version: live_version,
+            bundle_hash: bundle_hash,
+            owner_label: owner_label,
+            updated_at: ctx.now(),
+        }
+    }
+
+    @temper.says("Record a new version")
+    @temper.action
+    pub fn evolve_entry(
+        mut self,
+        summary: String,
+        spec_source: String,
+        live_version: i64,
+        bundle_hash: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != CatalogStatus.Live {
+            fail "invalid status"
+        }
+        if live_version <= self.live_version {
+            fail "The catalog has this version or a later one already."
+        }
+        self.summary = summary
+        self.spec_source = spec_source
+        self.live_version = live_version
+        self.bundle_hash = bundle_hash
+        self.updated_at = ctx.now()
+    }
+
+    @temper.says("Put away")
+    @temper.action
+    pub fn archive(mut self, ctx: temper.Context) {
+        if self.status != CatalogStatus.Live {
+            fail "invalid status"
+        }
+        self.status = CatalogStatus.Archived
+        self.updated_at = ctx.now()
+    }
+
+    @temper.says("Bring back")
+    @temper.action
+    pub fn restore(mut self, ctx: temper.Context) {
+        if self.status != CatalogStatus.Archived {
+            fail "invalid status"
+        }
+        self.status = CatalogStatus.Live
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("Every automaton in the catalog has a version, and the first is 1.")
+    pub fn live_version_positive(self) -> bool {
+        self.live_version >= 1
+    }
+
+    @temper.invariant("Every automaton in the catalog has a title.")
+    pub fn live_has_title(self) -> bool {
+        self.title != ""
+    }
+
+    @temper.step_rule("The catalog never goes back to an earlier version.")
+    pub fn version_never_decreases(before: CatalogEntry, after: CatalogEntry) -> bool {
+        after.live_version >= before.live_version
+    }
+}
+
+pub enum ProposalStatus {
+    @temper.says("Being checked")
+    Proposed,
+    @temper.says("Running")
+    Applied,
+    @temper.says("Breaks a rule")
+    Refused,
+}
+
+pub enum ChangeKind {
+    Spec,
+    Module,
+    Surface,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Proposed)
+pub struct Proposal {
+    pub status: ProposalStatus,
+    @temper.index
+    @temper.initial("")
+    pub target_slug: String,
+    @temper.initial("")
+    pub author_name: String,
+    @temper.initial(ChangeKind.Spec)
+    pub kind: ChangeKind,
+    @temper.initial("")
+    pub rationale: String,
+    @temper.initial("")
+    pub proposed_code: String,
+    @temper.initial("")
+    pub result_note: String,
+    @temper.initial(0)
+    pub resulting_version: i64,
+    @temper.index
+    @temper.initial(0)
+    pub proposed_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Proposal {
+    @temper.says("Propose a change")
+    @temper.action
+    pub fn propose(
+        target_slug: String,
+        author_name: String,
+        kind: ChangeKind,
+        rationale: String,
+        proposed_code: String,
+        ctx: temper.Context,
+    ) -> Proposal {
+        if target_slug == "" {
+            fail "A proposal names the automaton it changes."
+        }
+        if author_name == "" {
+            fail "A proposal says who makes it."
+        }
+        if proposed_code == "" {
+            fail "A proposal holds the change itself."
+        }
+        Proposal {
+            status: ProposalStatus.Proposed,
+            target_slug: target_slug,
+            author_name: author_name,
+            kind: kind,
+            rationale: rationale,
+            proposed_code: proposed_code,
+            result_note: "",
+            resulting_version: 0,
+            proposed_at: ctx.now(),
+        }
+    }
+
+    @temper.says("Say that it runs")
+    @temper.action
+    pub fn mark_applied(mut self, resulting_version: i64, result_note: String) {
+        if self.status != ProposalStatus.Proposed {
+            fail "invalid status"
+        }
+        if resulting_version < 1 {
+            fail "A change that runs has a version."
+        }
+        if result_note == "" {
+            fail "Say what came of the change."
+        }
+        self.status = ProposalStatus.Applied
+        self.resulting_version = resulting_version
+        self.result_note = result_note
+    }
+
+    @temper.says("Say why it was refused")
+    @temper.action
+    pub fn mark_refused(mut self, result_note: String) {
+        if self.status != ProposalStatus.Proposed {
+            fail "invalid status"
+        }
+        if result_note == "" {
+            fail "Say why the change was refused."
+        }
+        self.status = ProposalStatus.Refused
+        self.result_note = result_note
+    }
+
+    @temper.invariant("A change that was applied says which version it made.")
+    pub fn applied_has_version(self) -> bool {
+        implies(self.status == ProposalStatus.Applied, self.resulting_version >= 1 && self.result_note != "")
+    }
+
+    @temper.invariant("A change that was refused says why.")
+    pub fn refused_has_reason(self) -> bool {
+        implies(self.status == ProposalStatus.Refused, self.result_note != "")
+    }
+}
+
+pub enum WorkspaceStatus {
+    @temper.says("Open")
+    Active,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Active)
+pub struct Workspace {
+    pub status: WorkspaceStatus,
+    @temper.initial("Room")
+    pub title: String,
+    @temper.initial(Map())
+    pub p_online: Map<User, bool>,
+    @temper.initial(Map())
+    pub p_name: Map<User, String>,
+    @temper.initial(None)
+    pub last_move_by: Option<User>,
+    @temper.initial("")
+    pub last_move_summary: String,
+    @temper.initial(0)
+    pub move_count: i64,
+}
+
+@derive(temper.Transitions)
+impl Workspace {
+    // Whoever left stays in the list until the next person comes in, so that the room can show who has just gone and
+    // still never grows past the people in it.
+    pub fn still_here(online: Map<User, bool>) -> Set<User> {
+        online.keys().filter({ u => online.get(u) ?? false })
+    }
+
+    pub fn name_is_short(name: Option<String>) -> bool {
+        len(name ?? "") <= 40
+    }
+
+    @temper.says("Open the room")
+    @temper.action
+    pub fn open_workspace(title: String, name: Option<String>, ctx: temper.Context) -> Workspace {
+        if title == "" {
+            fail "A room needs a title."
+        }
+        if !self.name_is_short(name) {
+            fail "A name has at most 40 characters."
+        }
+        Workspace {
+            status: WorkspaceStatus.Active,
+            title: title,
+            p_online: Map(ctx.user() -> true),
+            p_name: Map(ctx.user() -> (name ?? "Guest")),
+            last_move_by: None,
+            last_move_summary: "",
+            move_count: 0,
+        }
+    }
+
+    @temper.says("Come in")
+    @temper.action
+    pub fn join_room(mut self, name: Option<String>, ctx: temper.Context) {
+        if self.status != WorkspaceStatus.Active {
+            fail "invalid status"
+        }
+        if !self.name_is_short(name) {
+            fail "A name has at most 40 characters."
+        }
+        let here = self.still_here(self.p_online)
+        let known = self.p_name.get(ctx.user()) ?? "Guest"
+        self.p_online = here.map_by({ u => true }).put(ctx.user(), true)
+        self.p_name = here.map_by({ u => self.p_name.get(u) ?? "Guest" }).put(ctx.user(), name ?? known)
+    }
+
+    @temper.says("Leave")
+    @temper.action
+    pub fn leave_room(mut self, ctx: temper.Context) {
+        if self.status != WorkspaceStatus.Active {
+            fail "invalid status"
+        }
+        if !(self.p_online.get(ctx.user()) ?? false) {
+            fail "You are not in this room."
+        }
+        self.p_online = self.p_online.put(ctx.user(), false)
+    }
+
+    @temper.says("Tell the room")
+    @temper.action
+    pub fn post_pulse(mut self, summary: String, ctx: temper.Context) {
+        if self.status != WorkspaceStatus.Active {
+            fail "invalid status"
+        }
+        if summary == "" {
+            fail "Say something."
+        }
+        if len(summary) > 280 {
+            fail "A message has at most 280 characters."
+        }
+        self.last_move_by = ctx.acting_for()
+        self.last_move_summary = summary
+        self.move_count = self.move_count + 1
+    }
+
+    @temper.invariant("The count of messages never drops below zero.")
+    pub fn move_count_non_negative(self) -> bool {
+        self.move_count >= 0
+    }
+}

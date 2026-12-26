@@ -1,0 +1,230 @@
+@temper.app(name: "watchloop", roles: ["owner"])
+@temper.module(name: "target_signer", source_hash: "a7c91e04b51288f0", form: Signing)
+@temper.secret("probe_token")
+@temper.egress(
+    name: "target_health",
+    scheme: "https",
+    host: "status.example.com",
+    port: 443,
+    path_prefix: "/",
+    deadline_ms: 10000,
+    idempotent: true,
+    signer: "target_signer",
+    secrets: ["probe_token"],
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on Probe moves [create, tick_check, check_ok, check_alert, check_failed, remediate, halt, resume, resolve]")
+@temper.statement("permit agent on Probe moves [create, tick_check, check_ok, check_alert, check_failed, remediate, halt, resume, resolve]")
+@temper.statement("permit person on Probe read *")
+@temper.statement("permit agent on Probe read *")
+
+pub enum ProbePhase {
+    @temper.says("Watching")
+    Idle,
+    @temper.says("Checking")
+    Checking,
+    @temper.says("Needs action")
+    Escalated,
+    @temper.says("Halted")
+    Halted,
+    @temper.says("Resolved")
+    Resolved,
+}
+
+@derive(temper.Entity)
+@temper.timer(name: "poll_cycle", action: "tick_check")
+@temper.status_timer(name: "check_timeout", while_in: Checking, after_ms: 15000, action: "check_failed")
+pub struct Probe {
+    pub phase: ProbePhase,
+    @temper.index
+    pub title: String,
+    pub budget: i64,
+    @temper.index
+    pub spent: i64,
+    pub retries: i64,
+    pub max_retries: i64,
+    pub halted: bool,
+    pub last_score: i64,
+}
+
+@derive(temper.Transitions)
+impl Probe {
+    @temper.says("Start watchdog")
+    @temper.action
+    pub fn create(title: String, budget: i64, max_retries: i64) -> Probe {
+        if title == "" {
+            fail "A watchdog needs a title."
+        }
+        if budget < 0 {
+            fail "Budget cannot be negative."
+        }
+        if max_retries < 1 {
+            fail "At least one retry is required."
+        }
+        temper.arm_timer("poll_cycle", seconds(5))
+        Probe {
+            phase: ProbePhase.Idle,
+            title: title,
+            budget: budget,
+            spent: 0,
+            retries: 0,
+            max_retries: max_retries,
+            halted: false,
+            last_score: 100,
+        }
+    }
+
+    @temper.action
+    pub fn tick_check(mut self, ctx: temper.Context) {
+        if self.phase != ProbePhase.Idle {
+            fail "invalid status"
+        }
+        if !ctx.by_timer() {
+            fail "Only the durable poll timer starts a check."
+        }
+        if self.halted {
+            fail "Halted watchdogs never run checks."
+        }
+        self.phase = ProbePhase.Checking
+        temper.call_egress(
+            "target_health",
+            { method: "GET", path: "/health", body: "" },
+            applied: ["check_ok"],
+            failed: ["check_failed"],
+            unknown: ["check_failed"],
+            refused: ["check_failed"],
+        )
+    }
+
+    @temper.action
+    pub fn check_ok(mut self, score: i64, cost: i64, ctx: temper.Context) {
+        if self.phase != ProbePhase.Checking {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only a probe answer completes a check."
+        }
+        if cost < 0 {
+            fail "Cost cannot be negative."
+        }
+        if self.spent + cost > self.budget {
+            fail "Check cost fits inside the hard budget."
+        }
+        self.phase = ProbePhase.Idle
+        self.spent = self.spent + cost
+        self.retries = 0
+        self.last_score = score
+        temper.arm_timer("poll_cycle", seconds(5))
+    }
+
+    @temper.action
+    pub fn check_alert(mut self, score: i64, cost: i64, ctx: temper.Context) {
+        if self.phase != ProbePhase.Checking {
+            fail "invalid status"
+        }
+        if !(ctx.by_effect_answer() || ctx.by_request()) {
+            fail "Only a probe answer or operator triggers an alert."
+        }
+        if cost < 0 {
+            fail "Cost cannot be negative."
+        }
+        if self.spent + cost > self.budget {
+            fail "Alert cost fits inside the hard budget."
+        }
+        self.phase = ProbePhase.Escalated
+        self.spent = self.spent + cost
+        self.last_score = score
+    }
+
+    @temper.action
+    pub fn check_failed(mut self, ctx: temper.Context) {
+        if self.phase != ProbePhase.Checking {
+            fail "invalid status"
+        }
+        if !(ctx.by_timer() || ctx.by_effect_answer()) {
+            fail "Only a timeout or failed call marks a check failed."
+        }
+        if self.retries + 1 >= self.max_retries {
+            self.phase = ProbePhase.Halted
+            self.retries = self.max_retries
+            self.halted = true
+            temper.cancel_timer("poll_cycle")
+        } else {
+            self.phase = ProbePhase.Idle
+            self.retries = self.retries + 1
+            temper.arm_timer("poll_cycle", seconds(5))
+        }
+    }
+
+    @temper.says("Spend budget to remediate")
+    @temper.action
+    pub fn remediate(mut self, cost: i64) {
+        if self.phase != ProbePhase.Escalated {
+            fail "invalid status"
+        }
+        if self.halted {
+            fail "Halted watchdogs never spend budget."
+        }
+        if cost <= 0 {
+            fail "Remediation cost must be positive."
+        }
+        if self.spent + cost > self.budget {
+            fail "Remediation cannot exceed the hard budget ceiling."
+        }
+        self.phase = ProbePhase.Idle
+        self.spent = self.spent + cost
+        self.retries = 0
+        temper.arm_timer("poll_cycle", seconds(5))
+    }
+
+    @temper.says("Trip circuit breaker")
+    @temper.action
+    pub fn halt(mut self) {
+        if self.phase != ProbePhase.Idle && self.phase != ProbePhase.Checking && self.phase != ProbePhase.Escalated {
+            fail "invalid status"
+        }
+        self.phase = ProbePhase.Halted
+        self.halted = true
+        temper.cancel_timer("poll_cycle")
+    }
+
+    @temper.says("Resume watchdog")
+    @temper.action
+    pub fn resume(mut self) {
+        if self.phase != ProbePhase.Halted {
+            fail "invalid status"
+        }
+        self.phase = ProbePhase.Idle
+        self.halted = false
+        self.retries = 0
+        temper.arm_timer("poll_cycle", seconds(5))
+    }
+
+    @temper.says("Close watchdog")
+    @temper.action
+    pub fn resolve(mut self) {
+        if self.phase != ProbePhase.Idle && self.phase != ProbePhase.Escalated && self.phase != ProbePhase.Halted {
+            fail "invalid status"
+        }
+        self.phase = ProbePhase.Resolved
+        temper.cancel_timer("poll_cycle")
+    }
+
+    @temper.invariant("Spent budget never drops below zero or exceeds the hard ceiling.")
+    pub fn within_budget(self) -> bool {
+        self.spent >= 0 && self.spent <= self.budget
+    }
+
+    @temper.invariant("Retry count never exceeds the configured retry limit.")
+    pub fn retries_bounded(self) -> bool {
+        self.retries >= 0 && self.retries <= self.max_retries
+    }
+
+    @temper.invariant("A halted watchdog always carries its circuit-breaker flag.")
+    pub fn halted_flag_matches(self) -> bool {
+        implies(self.phase == ProbePhase.Halted, self.halted)
+    }
+}

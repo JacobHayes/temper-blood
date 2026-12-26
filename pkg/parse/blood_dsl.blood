@@ -1,98 +1,6 @@
 /// Public entry points for Temper Blood (`.blood`) automaton specs and standalone policy statements.
 namespace temper_parse
 
-/// Whether `source` is a Blood automaton spec (using `@temper.*` or `@derive(temper.Entity)`),
-/// as opposed to a Quint file (`module ...`) or a plain Blood WASM module (`namespace module`).
-pub fn is_blood_spec(source: str) -> bool {
-    let n = source.len()
-    let i: u64 = 0
-    let saw_first_word = false
-    while i < n {
-        let b = source.byte(i)
-        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
-            i += 1
-            continue
-        }
-        // Line comment
-        if b == '/' && i + 1 < n && source.byte(i + 1) == '/' {
-            i += 2
-            while i < n && source.byte(i) != '\n' { i += 1 }
-            continue
-        }
-        // Block comment (nested)
-        if b == '/' && i + 1 < n && source.byte(i + 1) == '*' {
-            i += 2
-            let depth: u64 = 1
-            while i < n && depth > 0 {
-                if source.byte(i) == '/' && i + 1 < n && source.byte(i + 1) == '*' {
-                    depth += 1
-                    i += 2
-                } else if source.byte(i) == '*' && i + 1 < n && source.byte(i + 1) == '/' {
-                    depth -= 1
-                    i += 2
-                } else {
-                    i += 1
-                }
-            }
-            if depth > 0 { return false }
-            continue
-        }
-        // String literal (skip)
-        if b == '"' {
-            if i + 2 < n && source.byte(i + 1) == '"' && source.byte(i + 2) == '"' {
-                i += 3
-                while i + 2 < n && !(source.byte(i) == '"' && source.byte(i + 1) == '"' && source.byte(i + 2) == '"') {
-                    if source.byte(i) == '\\' && i + 1 < n { i += 2 } else { i += 1 }
-                }
-                i = if i + 3 <= n { i + 3 } else { n }
-            } else {
-                i += 1
-                while i < n && source.byte(i) != '"' {
-                    if source.byte(i) == '\\' && i + 1 < n { i += 2 } else { i += 1 }
-                }
-                if i < n { i += 1 }
-            }
-            continue
-        }
-        // Check first top-level identifier (`module` -> Quint, `namespace` -> WASM module unless @temper/@derive found? No, `module` is Quint)
-        if !saw_first_word && is_word_start(b) {
-            saw_first_word = true
-            let from = i
-            while i < n && (is_word_start(source.byte(i)) || is_digit(source.byte(i))) { i += 1 }
-            let word = source[from..i]
-            if word == "module" { return false }
-            continue
-        }
-        if b == '@' {
-            saw_first_word = true
-            let rest = source[i + 1..n]
-            if rest.starts_with("temper.") { return true }
-            if rest.starts_with("derive(") {
-                let j = i + 8
-                let depth: u64 = 1
-                while j < n && depth > 0 {
-                    let c = source.byte(j)
-                    if c == '(' { depth += 1; j += 1 }
-                    else if c == ')' { depth -= 1; j += 1 }
-                    else if is_word_start(c) {
-                        let wf = j
-                        while j < n && (is_word_start(source.byte(j)) || is_digit(source.byte(j))) { j += 1 }
-                        let w = source[wf..j]
-                        if w == "Entity" || w == "Transitions" { return true }
-                    } else {
-                        j += 1
-                    }
-                }
-            }
-            i += 1
-            continue
-        }
-        saw_first_word = true
-        i += 1
-    }
-    false
-}
-
 /// Parses a `temperB`-syntax `.blood` automaton spec and lowers it to `temper_ir.AppIr`.
 pub fn parse_blood(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
     try {
@@ -158,7 +66,7 @@ priv fn bs_lex(source: str) -> Vec<BsTok> fails { ParseError } {
         } else if starts(source, c.at, "//") {
             while c.at < source.len() && source.byte(c.at) != '\n' { advance(mut c, source, 1) }
         } else if starts(source, c.at, "/*") {
-            skip_block_comment(mut c, source)?
+            bs_skip_block_comment(mut c, source)?
         } else {
             tokens.push(bs_next_tok(mut c, source, b)?)
         }
@@ -181,8 +89,7 @@ priv fn bs_next_tok(mut c: Cursor, source: str, first: u8) -> BsTok fails { Pars
         return BsTok { kind: .Int, text: source[from..c.at].clone().replace("_", ""), pos }
     }
     if first == '"' {
-        let t = text_token(mut c, source)?
-        return BsTok { kind: .Text, text: t.text, pos: t.pos }
+        return bs_text_token(mut c, source)?
     }
     for s in BS_SIGNS {
         if starts(source, c.at, s) {
@@ -455,7 +362,7 @@ priv fn bs_parse_scope(mut p: BsParser, known: Vec<str>) -> BsScope fails { Pars
         let pos = p.peek().pos
         let word = p.expect_ident()?
         if !known.contains(word) { fail wrong(pos, "expected ${std.text.join(known, " or ")}, found `$word`") }
-        claim(mut taken, word, pos, "part")?
+        bs_claim(mut taken, word, pos, "part")?
         match word {
             "same_record" => { s.same_record = true },
             "same_caller" => { s.same_caller = true },
@@ -560,4 +467,30 @@ fn bs_parse_temporal_str(raw: str, pos: Pos) -> temper_ir.TemporalClause fails {
     p.skip_sep()
     if p.peek().kind != .End { fail wrong(pos, "unexpected trailing token in temporal clause") }
     clause
+}
+
+priv fn bs_skip_block_comment(mut c: Cursor, source: str) fails { ParseError } {
+    let pos = c.pos
+    advance(mut c, source, 2)
+    while !starts(source, c.at, "*/") {
+        if c.at >= source.len() { fail wrong(pos, "this comment has no closing `*/`") }
+        advance(mut c, source, 1)
+    }
+    advance(mut c, source, 2)
+}
+
+priv fn bs_text_token(mut c: Cursor, source: str) -> BsTok fails { ParseError } {
+    let pos = c.pos
+    advance(mut c, source, 1)
+    let from = c.at
+    while c.at < source.len() && source.byte(c.at) != '"' { advance(mut c, source, 1) }
+    if c.at == source.len() { fail wrong(pos, "this text has no closing quote") }
+    let text = source[from..c.at].clone()
+    advance(mut c, source, 1)
+    BsTok { kind: .Text, text, pos }
+}
+
+priv fn bs_claim(mut taken: Vec<str>, name: str, pos: Pos, kind: str) fails { ParseError } {
+    if taken.contains(name) { fail wrong(pos, "this $kind `$name` is written twice") }
+    taken.push(name.clone())
 }

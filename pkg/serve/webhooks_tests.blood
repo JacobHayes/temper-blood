@@ -58,7 +58,7 @@ test "an owner adds, changes, lists and takes away an automaton's webhooks, and 
         // Another node knows it from the database, and a new version of the automaton keeps it.
         let b = engine("b")?
         defer Engine.close(move b)
-        assert b.evolve("album", 1, source.replace("picture: Option[Blob] }", "picture: Option[Blob], }"), owner()).status == 200
+        assert b.evolve("album", 1, source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
         for text in [hooks(mut a, "GET", "", SIGNER, "").body, hooks(mut b, "GET", "", SIGNER, "").body] {
             assert has(text, ["{\"ok\":true,\"webhooks\":[{\"id\":\"$id\"", "\"records\":[\"Memo\"]"]) && !text.contains("s3cret")
         }

@@ -1,0 +1,1767 @@
+// Katagami's design commons as an automaton: what people make for the library, how a curator reviews it, and what
+// the public may read of it. katagami.ai and UniKon's My Look are readers of this, and keep no copy of its rules.
+//
+// Ingredient, Recipe, MotionStyle, Character and Dress go through the same review:
+//
+//   Draft -> Submitted -> Approved -> Published <-> Unpublished
+//                      -> Rejected
+//
+// An author's edit takes an item back to Draft and gives it a new version. An approval is of one version, so what is
+// published is what a curator approved, to the letter. A published item can't be edited: it is unpublished first.
+//
+// A slug is for people to read. Nothing here can see that another item has the same one, so a reader that looks one up
+// by its slug has to expect several, and a curator to notice. Submitting an item opens a Submission, which tells the item
+// its id, and the decision closes it. The pending ones are the curators' queue for all kinds.
+@temper.app(
+    name: "katagami",
+    summary: "Katagami's design commons: styles, recipes, characters and dresses, each reviewed before it is public.",
+    roles: ["owner", "curator"],
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+// A submission is only ever moved by its item. Whoever sent it in sees how it went, and curators see them all.
+@temper.statement("permit app on Submission moves [open, accept, decline, take_back]")
+@temper.statement("permit person on Submission read * when is_submitter")
+@temper.statement("permit agent on Submission read * when is_submitter")
+@temper.statement("permit role(curator) on Submission read *")
+@temper.statement("permit role(owner) on Submission read *")
+// Every kind of item: a person or their agent makes and submits their own, curators decide, and all may read what
+// is published. The public isn't told who the author is by id, or what curators wrote.
+@temper.statement("permit app on Ingredient moves [link]")
+@temper.statement("permit person on Ingredient moves [create]")
+@temper.statement("permit person on Ingredient moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit person on Ingredient read * when is_author")
+@temper.statement("permit agent on Ingredient moves [create]")
+@temper.statement("permit agent on Ingredient moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit agent on Ingredient read * when is_author")
+@temper.statement("permit role(curator) on Ingredient moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(curator) on Ingredient read *")
+@temper.statement("permit role(owner) on Ingredient moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(owner) on Ingredient read *")
+@temper.statement("permit anonymous on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
+@temper.statement("permit person on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
+@temper.statement("permit agent on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
+@temper.statement("permit app on Recipe moves [link]")
+@temper.statement("permit person on Recipe moves [create]")
+@temper.statement("permit person on Recipe moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit person on Recipe read * when is_author")
+@temper.statement("permit agent on Recipe moves [create]")
+@temper.statement("permit agent on Recipe moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit agent on Recipe read * when is_author")
+@temper.statement("permit role(curator) on Recipe moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(curator) on Recipe read *")
+@temper.statement("permit role(owner) on Recipe moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(owner) on Recipe read *")
+@temper.statement("permit anonymous on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
+@temper.statement("permit person on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
+@temper.statement("permit agent on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
+@temper.statement("permit app on MotionStyle moves [link]")
+@temper.statement("permit person on MotionStyle moves [create]")
+@temper.statement("permit person on MotionStyle moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit person on MotionStyle read * when is_author")
+@temper.statement("permit agent on MotionStyle moves [create]")
+@temper.statement("permit agent on MotionStyle moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit agent on MotionStyle read * when is_author")
+@temper.statement("permit role(curator) on MotionStyle moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(curator) on MotionStyle read *")
+@temper.statement("permit role(owner) on MotionStyle moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(owner) on MotionStyle read *")
+@temper.statement("permit anonymous on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
+@temper.statement("permit person on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
+@temper.statement("permit agent on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
+@temper.statement("permit app on Character moves [link]")
+@temper.statement("permit person on Character moves [create]")
+@temper.statement("permit person on Character moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit person on Character read * when is_author")
+@temper.statement("permit agent on Character moves [create]")
+@temper.statement("permit agent on Character moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit agent on Character read * when is_author")
+@temper.statement("permit role(curator) on Character moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(curator) on Character read *")
+@temper.statement("permit role(owner) on Character moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(owner) on Character read *")
+@temper.statement("permit anonymous on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
+@temper.statement("permit person on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
+@temper.statement("permit agent on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
+@temper.statement("permit app on Dress moves [link]")
+@temper.statement("permit person on Dress moves [create]")
+@temper.statement("permit person on Dress moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit person on Dress read * when is_author")
+@temper.statement("permit agent on Dress moves [create]")
+@temper.statement("permit agent on Dress moves [edit, submit, withdraw] when is_author")
+@temper.statement("permit agent on Dress read * when is_author")
+@temper.statement("permit role(curator) on Dress moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(curator) on Dress read *")
+@temper.statement("permit role(owner) on Dress moves [approve, reject, publish, unpublish]")
+@temper.statement("permit role(owner) on Dress read *")
+@temper.statement("permit anonymous on Dress read [status, slug, name, summary, tags, parents, credit, made_with, language, css, kit_version, version, updated_at] when is_published")
+@temper.statement("permit person on Dress read [status, slug, name, summary, tags, parents, credit, made_with, language, css, kit_version, version, updated_at] when is_published")
+@temper.statement("permit agent on Dress read [status, slug, name, summary, tags, parents, credit, made_with, language, css, kit_version, version, updated_at] when is_published")
+
+// The most that UniKon's app kit takes.
+pub const MAX_CSS: i64 = 120000
+
+// What the items' own guards and rules share.
+pub fn is_slug(slug: String) -> bool {
+    len(slug) >= 1 && len(slug) <= 80
+}
+
+pub fn is_label(name: String) -> bool {
+    len(name) >= 1 && len(name) <= 120
+}
+
+pub enum SubmissionStatus {
+    @temper.says("Waiting for a curator")
+    Pending,
+    @temper.says("Approved")
+    Accepted,
+    @temper.says("Declined")
+    Declined,
+    @temper.says("Taken back")
+    Withdrawn,
+}
+
+@derive(temper.Entity)
+pub struct Submission {
+    pub status: SubmissionStatus,
+    pub item_type: String,
+    @temper.index
+    pub item: String,
+    pub item_name: String,
+    pub version: i64,
+    pub note: String,
+    @temper.index
+    pub submitted_by: User,
+    @temper.index
+    pub submitted_at: Time,
+    pub decided_by: Option<User>,
+    pub decided_at: Option<Time>,
+    pub curator_note: String,
+}
+
+@derive(temper.Transitions)
+impl Submission {
+    @temper.predicate
+    pub fn is_submitter(self, ctx: temper.Context) -> bool {
+        Some(self.submitted_by) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn open(item_type: String, item: String, item_name: String, version: i64, note: String, ctx: temper.Context) -> Submission {
+        if !ctx.by_message() {
+            fail "An item opens its own submission."
+        }
+        if !(item != "" && version >= 1) {
+            fail "A submission is of one version of an item."
+        }
+        if item_type == "Ingredient" {
+            temper.send(Ingredient, ctx.sender(), "link", { submission: ctx.own_id() })
+        } else if item_type == "Recipe" {
+            temper.send(Recipe, ctx.sender(), "link", { submission: ctx.own_id() })
+        } else if item_type == "MotionStyle" {
+            temper.send(MotionStyle, ctx.sender(), "link", { submission: ctx.own_id() })
+        } else if item_type == "Character" {
+            temper.send(Character, ctx.sender(), "link", { submission: ctx.own_id() })
+        } else if item_type == "Dress" {
+            temper.send(Dress, ctx.sender(), "link", { submission: ctx.own_id() })
+        }
+        Submission {
+            status: SubmissionStatus.Pending,
+            item_type: item_type,
+            item: item,
+            item_name: item_name,
+            version: version,
+            note: note,
+            submitted_by: ctx.user(),
+            submitted_at: ctx.now(),
+            decided_by: None,
+            decided_at: None,
+            curator_note: "",
+        }
+    }
+
+    @temper.action
+    pub fn accept(mut self, ctx: temper.Context) {
+        if self.status != SubmissionStatus.Pending {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The item says how it was decided."
+        }
+        self.status = SubmissionStatus.Accepted
+        self.decided_by = Some(ctx.user())
+        self.decided_at = Some(ctx.now())
+    }
+
+    @temper.action
+    pub fn decline(mut self, curator_note: String, ctx: temper.Context) {
+        if self.status != SubmissionStatus.Pending {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The item says how it was decided."
+        }
+        if curator_note == "" {
+            fail "Say why it was declined."
+        }
+        self.status = SubmissionStatus.Declined
+        self.decided_by = Some(ctx.user())
+        self.decided_at = Some(ctx.now())
+        self.curator_note = curator_note
+    }
+
+    @temper.action
+    pub fn take_back(mut self, ctx: temper.Context) {
+        if self.status != SubmissionStatus.Pending {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The item says that it was taken back."
+        }
+        self.status = SubmissionStatus.Withdrawn
+        self.decided_at = Some(ctx.now())
+    }
+
+    @temper.invariant("A submission says which version of which item it is of.")
+    pub fn submission_names_an_item(self) -> bool {
+        self.item != "" && self.version >= 1
+    }
+
+    @temper.invariant("A decided submission says who decided it.")
+    pub fn decision_has_a_curator(self) -> bool {
+        implies(self.status == SubmissionStatus.Accepted || self.status == SubmissionStatus.Declined, self.decided_by != None)
+    }
+
+    @temper.invariant("A declined submission says why.")
+    pub fn decline_has_a_reason(self) -> bool {
+        implies(self.status == SubmissionStatus.Declined, self.curator_note != "")
+    }
+
+    @temper.step_rule("A decided submission never changes.")
+    pub fn decision_is_final(before: Submission, after: Submission) -> bool {
+        before.status == SubmissionStatus.Pending
+    }
+}
+
+// A style to make things with. `content` is what an agent works from: a language's DESIGN.md, a palette's roles, an art
+// style's prompt template, a code art's code or a writing style's VOICE.md. `tokens` are design tokens in JSON.
+pub enum IngredientStatus {
+    @temper.says("Saved, only yours")
+    Draft,
+    @temper.says("Waiting for a curator")
+    Submitted,
+    @temper.says("Approved, not out yet")
+    Approved,
+    @temper.says("Declined")
+    Rejected,
+    @temper.says("In the library")
+    Published,
+    @temper.says("Taken out of the library")
+    Unpublished,
+}
+
+@derive(temper.Entity)
+pub struct Ingredient {
+    pub status: IngredientStatus,
+    @temper.index
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub parents: Vec<String>,
+    pub credit: String,
+    pub made_with: String,
+    @temper.index
+    pub kind: String,
+    pub content: String,
+    pub tokens: String,
+    pub picture: String,
+    @temper.index
+    pub author: User,
+    pub version: i64,
+    pub approved_version: i64,
+    pub approved_by: Option<User>,
+    pub curator_note: String,
+    pub submissions: i64,
+    pub submission: Option<temper.Id<Submission>>,
+    @temper.index
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Ingredient {
+    @temper.predicate
+    pub fn is_published(self, ctx: temper.Context) -> bool {
+        self.status == IngredientStatus.Published
+    }
+
+    @temper.predicate
+    pub fn is_author(self, ctx: temper.Context) -> bool {
+        Some(self.author) == ctx.acting_for()
+    }
+
+    // Text and not cases, since the solver isn't told of cases and a rule reads this.
+    pub fn is_kind(k: String) -> bool {
+        k == "design_language" || k == "palette" || k == "art_style" || k == "code_art" || k == "writing_style"
+    }
+
+    pub fn needs_tokens(k: String) -> bool {
+        k == "design_language" || k == "palette"
+    }
+
+    @temper.action
+    pub fn create(
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        kind: String,
+        content: String,
+        tokens: String,
+        picture: String,
+        ctx: temper.Context,
+    ) -> Ingredient {
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+        if !self.is_kind(kind) {
+            fail "An ingredient is a design_language, a palette, an art_style, a code_art or a writing_style."
+        }
+        Ingredient {
+            status: IngredientStatus.Draft,
+            slug: slug,
+            name: name,
+            summary: summary,
+            tags: tags,
+            parents: parents,
+            credit: credit,
+            made_with: made_with,
+            kind: kind,
+            content: content,
+            tokens: tokens,
+            picture: picture,
+            author: ctx.user(),
+            version: 1,
+            approved_version: 0,
+            approved_by: None,
+            curator_note: "",
+            submissions: 0,
+            submission: None,
+            updated_at: ctx.now(),
+        }
+    }
+
+    // The curator's last note stays with the draft, for its author to work from.
+    @temper.action
+    pub fn edit(
+        mut self,
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        kind: String,
+        content: String,
+        tokens: String,
+        picture: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != IngredientStatus.Draft
+            && self.status != IngredientStatus.Approved
+            && self.status != IngredientStatus.Rejected
+            && self.status != IngredientStatus.Unpublished
+        {
+            fail "invalid status"
+        }
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+        if !self.is_kind(kind) {
+            fail "An ingredient is a design_language, a palette, an art_style, a code_art or a writing_style."
+        }
+        self.status = IngredientStatus.Draft
+        self.slug = slug
+        self.name = name
+        self.summary = summary
+        self.tags = tags
+        self.parents = parents
+        self.credit = credit
+        self.made_with = made_with
+        self.kind = kind
+        self.content = content
+        self.tokens = tokens
+        self.picture = picture
+        self.version = self.version + 1
+        self.approved_version = 0
+        self.approved_by = None
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn submit(mut self, note: String, ctx: temper.Context) {
+        if self.status != IngredientStatus.Draft && self.status != IngredientStatus.Rejected {
+            fail "invalid status"
+        }
+        if !(self.content != "" && self.picture != "") {
+            fail "An ingredient needs its content and a picture."
+        }
+        if !implies(self.needs_tokens(self.kind), self.tokens != "") {
+            fail "A design language and a palette need their tokens."
+        }
+        self.status = IngredientStatus.Submitted
+        self.submissions = self.submissions + 1
+        self.submission = None
+        self.updated_at = ctx.now()
+        temper.send(Submission, ctx.mint(), "open", {
+            item_type: "Ingredient",
+            item: as_text(ctx.own_id()),
+            item_name: self.name,
+            version: self.version,
+            note: note,
+        })
+    }
+
+    // The submission that `submit` opened says which one it is.
+    @temper.action
+    pub fn link(mut self, submission: temper.Id<Submission>, ctx: temper.Context) {
+        if self.status != IngredientStatus.Submitted {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && self.submission == None) {
+            fail "A submission links itself, once."
+        }
+        self.submission = Some(submission)
+    }
+
+    @temper.action
+    pub fn withdraw(mut self, ctx: temper.Context) {
+        if self.status != IngredientStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = IngredientStatus.Draft
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "take_back", {})
+    }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        if self.status != IngredientStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = IngredientStatus.Approved
+        self.approved_by = Some(ctx.user())
+        self.approved_version = self.version
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "accept", {})
+    }
+
+    @temper.action
+    pub fn reject(mut self, reason: String, ctx: temper.Context) {
+        if self.status != IngredientStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = IngredientStatus.Rejected
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "decline", { curator_note: reason })
+    }
+
+    @temper.action
+    pub fn publish(mut self, ctx: temper.Context) {
+        if self.status != IngredientStatus.Approved && self.status != IngredientStatus.Unpublished {
+            fail "invalid status"
+        }
+        self.status = IngredientStatus.Published
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn unpublish(mut self, reason: String, ctx: temper.Context) {
+        if self.status != IngredientStatus.Published {
+            fail "invalid status"
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = IngredientStatus.Unpublished
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("An ingredient always has a slug of 1 to 80 characters and a name.")
+    pub fn has_a_slug_and_a_name(self) -> bool {
+        is_slug(self.slug) && is_label(self.name)
+    }
+
+    @temper.invariant("An ingredient is of one of the five kinds.")
+    pub fn is_of_a_known_kind(self) -> bool {
+        self.is_kind(self.kind)
+    }
+
+    @temper.invariant("A design language and a palette need their tokens before a curator or the public sees it.")
+    pub fn has_its_tokens(self) -> bool {
+        self.status == IngredientStatus.Draft || implies(self.needs_tokens(self.kind), self.tokens != "")
+    }
+
+    @temper.invariant("An ingredient needs its content and a picture before a curator or the public sees it.")
+    pub fn is_whole(self) -> bool {
+        self.status == IngredientStatus.Draft || (self.content != "" && self.picture != "")
+    }
+
+    @temper.invariant("Nothing is approved or published but the very version that a curator approved.")
+    pub fn published_is_what_was_approved(self) -> bool {
+        implies(
+            self.status == IngredientStatus.Approved || self.status == IngredientStatus.Published || self.status == IngredientStatus.Unpublished,
+            self.approved_by != None && self.approved_version == self.version,
+        )
+    }
+
+    @temper.invariant("An ingredient that was declined or taken out of the library says why.")
+    pub fn refusal_has_a_reason(self) -> bool {
+        implies(self.status == IngredientStatus.Rejected || self.status == IngredientStatus.Unpublished, self.curator_note != "")
+    }
+
+    @temper.invariant("Submissions never drop below zero, and nothing gets past Draft without one.")
+    pub fn submissions_are_counted(self) -> bool {
+        self.version >= 1 && self.submissions >= 0 && (self.status == IngredientStatus.Draft || self.submissions >= 1)
+    }
+
+    @temper.step_rule("What is published is never edited in place.")
+    pub fn published_never_changes(before: Ingredient, after: Ingredient) -> bool {
+        implies(
+            before.status == IngredientStatus.Published,
+            after.version == before.version && after.slug == before.slug && after.name == before.name && after.kind == before.kind && after.content == before.content && after.tokens == before.tokens && after.picture == before.picture,
+        )
+    }
+
+    @temper.step_rule("Only what was submitted can be approved.")
+    pub fn only_a_submission_is_approved(before: Ingredient, after: Ingredient) -> bool {
+        implies(after.status == IngredientStatus.Approved, before.status == IngredientStatus.Submitted)
+    }
+
+    @temper.step_rule("An ingredient keeps its author, and its versions only go up.")
+    pub fn author_stays(before: Ingredient, after: Ingredient) -> bool {
+        after.author == before.author && after.version >= before.version
+    }
+}
+
+// A finished thing made with ingredients, and how to make one like it. `ingredients` is a JSON list of
+// { type, slug, role }, and `method` is the RECIPE.md that an agent follows.
+pub enum RecipeStatus {
+    @temper.says("Saved, only yours")
+    Draft,
+    @temper.says("Waiting for a curator")
+    Submitted,
+    @temper.says("Approved, not out yet")
+    Approved,
+    @temper.says("Declined")
+    Rejected,
+    @temper.says("In the library")
+    Published,
+    @temper.says("Taken out of the library")
+    Unpublished,
+}
+
+@derive(temper.Entity)
+pub struct Recipe {
+    pub status: RecipeStatus,
+    @temper.index
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub parents: Vec<String>,
+    pub credit: String,
+    pub made_with: String,
+    pub dish_url: String,
+    pub ingredients: String,
+    pub method: String,
+    pub picture: String,
+    @temper.index
+    pub author: User,
+    pub version: i64,
+    pub approved_version: i64,
+    pub approved_by: Option<User>,
+    pub curator_note: String,
+    pub submissions: i64,
+    pub submission: Option<temper.Id<Submission>>,
+    @temper.index
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Recipe {
+    @temper.predicate
+    pub fn is_published(self, ctx: temper.Context) -> bool {
+        self.status == RecipeStatus.Published
+    }
+
+    @temper.predicate
+    pub fn is_author(self, ctx: temper.Context) -> bool {
+        Some(self.author) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn create(
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        dish_url: String,
+        ingredients: String,
+        method: String,
+        picture: String,
+        ctx: temper.Context,
+    ) -> Recipe {
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        Recipe {
+            status: RecipeStatus.Draft,
+            slug: slug,
+            name: name,
+            summary: summary,
+            tags: tags,
+            parents: parents,
+            credit: credit,
+            made_with: made_with,
+            dish_url: dish_url,
+            ingredients: ingredients,
+            method: method,
+            picture: picture,
+            author: ctx.user(),
+            version: 1,
+            approved_version: 0,
+            approved_by: None,
+            curator_note: "",
+            submissions: 0,
+            submission: None,
+            updated_at: ctx.now(),
+        }
+    }
+
+    // The curator's last note stays with the draft, for its author to work from.
+    @temper.action
+    pub fn edit(
+        mut self,
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        dish_url: String,
+        ingredients: String,
+        method: String,
+        picture: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != RecipeStatus.Draft
+            && self.status != RecipeStatus.Approved
+            && self.status != RecipeStatus.Rejected
+            && self.status != RecipeStatus.Unpublished
+        {
+            fail "invalid status"
+        }
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        self.status = RecipeStatus.Draft
+        self.slug = slug
+        self.name = name
+        self.summary = summary
+        self.tags = tags
+        self.parents = parents
+        self.credit = credit
+        self.made_with = made_with
+        self.dish_url = dish_url
+        self.ingredients = ingredients
+        self.method = method
+        self.picture = picture
+        self.version = self.version + 1
+        self.approved_version = 0
+        self.approved_by = None
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn submit(mut self, note: String, ctx: temper.Context) {
+        if self.status != RecipeStatus.Draft && self.status != RecipeStatus.Rejected {
+            fail "invalid status"
+        }
+        if !(self.dish_url != "" && self.ingredients != "" && self.method != "" && self.picture != "") {
+            fail "A recipe needs its dish, its ingredients, its method and a picture."
+        }
+        self.status = RecipeStatus.Submitted
+        self.submissions = self.submissions + 1
+        self.submission = None
+        self.updated_at = ctx.now()
+        temper.send(Submission, ctx.mint(), "open", {
+            item_type: "Recipe",
+            item: as_text(ctx.own_id()),
+            item_name: self.name,
+            version: self.version,
+            note: note,
+        })
+    }
+
+    // The submission that `submit` opened says which one it is.
+    @temper.action
+    pub fn link(mut self, submission: temper.Id<Submission>, ctx: temper.Context) {
+        if self.status != RecipeStatus.Submitted {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && self.submission == None) {
+            fail "A submission links itself, once."
+        }
+        self.submission = Some(submission)
+    }
+
+    @temper.action
+    pub fn withdraw(mut self, ctx: temper.Context) {
+        if self.status != RecipeStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = RecipeStatus.Draft
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "take_back", {})
+    }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        if self.status != RecipeStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = RecipeStatus.Approved
+        self.approved_by = Some(ctx.user())
+        self.approved_version = self.version
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "accept", {})
+    }
+
+    @temper.action
+    pub fn reject(mut self, reason: String, ctx: temper.Context) {
+        if self.status != RecipeStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = RecipeStatus.Rejected
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "decline", { curator_note: reason })
+    }
+
+    @temper.action
+    pub fn publish(mut self, ctx: temper.Context) {
+        if self.status != RecipeStatus.Approved && self.status != RecipeStatus.Unpublished {
+            fail "invalid status"
+        }
+        self.status = RecipeStatus.Published
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn unpublish(mut self, reason: String, ctx: temper.Context) {
+        if self.status != RecipeStatus.Published {
+            fail "invalid status"
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = RecipeStatus.Unpublished
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("A recipe always has a slug of 1 to 80 characters and a name.")
+    pub fn has_a_slug_and_a_name(self) -> bool {
+        is_slug(self.slug) && is_label(self.name)
+    }
+
+    @temper.invariant("A recipe needs its dish, its ingredients, its method and a picture before a curator or the public sees it.")
+    pub fn is_whole(self) -> bool {
+        self.status == RecipeStatus.Draft || (self.dish_url != "" && self.ingredients != "" && self.method != "" && self.picture != "")
+    }
+
+    @temper.invariant("Nothing is approved or published but the very version that a curator approved.")
+    pub fn published_is_what_was_approved(self) -> bool {
+        implies(
+            self.status == RecipeStatus.Approved || self.status == RecipeStatus.Published || self.status == RecipeStatus.Unpublished,
+            self.approved_by != None && self.approved_version == self.version,
+        )
+    }
+
+    @temper.invariant("A recipe that was declined or taken out of the library says why.")
+    pub fn refusal_has_a_reason(self) -> bool {
+        implies(self.status == RecipeStatus.Rejected || self.status == RecipeStatus.Unpublished, self.curator_note != "")
+    }
+
+    @temper.invariant("Submissions never drop below zero, and nothing gets past Draft without one.")
+    pub fn submissions_are_counted(self) -> bool {
+        self.version >= 1 && self.submissions >= 0 && (self.status == RecipeStatus.Draft || self.submissions >= 1)
+    }
+
+    @temper.step_rule("What is published is never edited in place.")
+    pub fn published_never_changes(before: Recipe, after: Recipe) -> bool {
+        implies(
+            before.status == RecipeStatus.Published,
+            after.version == before.version && after.slug == before.slug && after.name == before.name && after.dish_url == before.dish_url && after.ingredients == before.ingredients && after.method == before.method && after.picture == before.picture,
+        )
+    }
+
+    @temper.step_rule("Only what was submitted can be approved.")
+    pub fn only_a_submission_is_approved(before: Recipe, after: Recipe) -> bool {
+        implies(after.status == RecipeStatus.Approved, before.status == RecipeStatus.Submitted)
+    }
+
+    @temper.step_rule("A recipe keeps its author, and its versions only go up.")
+    pub fn author_stays(before: Recipe, after: Recipe) -> bool {
+        after.author == before.author && after.version >= before.version
+    }
+}
+
+// How a short video looks in time. `style` is the whole style as JSON, and `sample` the short film that was made by
+// following it.
+pub enum MotionStyleStatus {
+    @temper.says("Saved, only yours")
+    Draft,
+    @temper.says("Waiting for a curator")
+    Submitted,
+    @temper.says("Approved, not out yet")
+    Approved,
+    @temper.says("Declined")
+    Rejected,
+    @temper.says("In the library")
+    Published,
+    @temper.says("Taken out of the library")
+    Unpublished,
+}
+
+@derive(temper.Entity)
+pub struct MotionStyle {
+    pub status: MotionStyleStatus,
+    @temper.index
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub parents: Vec<String>,
+    pub credit: String,
+    pub made_with: String,
+    pub style: String,
+    pub sample: String,
+    pub picture: String,
+    @temper.index
+    pub author: User,
+    pub version: i64,
+    pub approved_version: i64,
+    pub approved_by: Option<User>,
+    pub curator_note: String,
+    pub submissions: i64,
+    pub submission: Option<temper.Id<Submission>>,
+    @temper.index
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl MotionStyle {
+    @temper.predicate
+    pub fn is_published(self, ctx: temper.Context) -> bool {
+        self.status == MotionStyleStatus.Published
+    }
+
+    @temper.predicate
+    pub fn is_author(self, ctx: temper.Context) -> bool {
+        Some(self.author) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn create(
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        style: String,
+        sample: String,
+        picture: String,
+        ctx: temper.Context,
+    ) -> MotionStyle {
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        MotionStyle {
+            status: MotionStyleStatus.Draft,
+            slug: slug,
+            name: name,
+            summary: summary,
+            tags: tags,
+            parents: parents,
+            credit: credit,
+            made_with: made_with,
+            style: style,
+            sample: sample,
+            picture: picture,
+            author: ctx.user(),
+            version: 1,
+            approved_version: 0,
+            approved_by: None,
+            curator_note: "",
+            submissions: 0,
+            submission: None,
+            updated_at: ctx.now(),
+        }
+    }
+
+    // The curator's last note stays with the draft, for its author to work from.
+    @temper.action
+    pub fn edit(
+        mut self,
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        style: String,
+        sample: String,
+        picture: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != MotionStyleStatus.Draft
+            && self.status != MotionStyleStatus.Approved
+            && self.status != MotionStyleStatus.Rejected
+            && self.status != MotionStyleStatus.Unpublished
+        {
+            fail "invalid status"
+        }
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        self.status = MotionStyleStatus.Draft
+        self.slug = slug
+        self.name = name
+        self.summary = summary
+        self.tags = tags
+        self.parents = parents
+        self.credit = credit
+        self.made_with = made_with
+        self.style = style
+        self.sample = sample
+        self.picture = picture
+        self.version = self.version + 1
+        self.approved_version = 0
+        self.approved_by = None
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn submit(mut self, note: String, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Draft && self.status != MotionStyleStatus.Rejected {
+            fail "invalid status"
+        }
+        if !(self.style != "" && self.sample != "" && self.picture != "") {
+            fail "A motion style needs its style, a sample film and a picture."
+        }
+        self.status = MotionStyleStatus.Submitted
+        self.submissions = self.submissions + 1
+        self.submission = None
+        self.updated_at = ctx.now()
+        temper.send(Submission, ctx.mint(), "open", {
+            item_type: "MotionStyle",
+            item: as_text(ctx.own_id()),
+            item_name: self.name,
+            version: self.version,
+            note: note,
+        })
+    }
+
+    // The submission that `submit` opened says which one it is.
+    @temper.action
+    pub fn link(mut self, submission: temper.Id<Submission>, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Submitted {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && self.submission == None) {
+            fail "A submission links itself, once."
+        }
+        self.submission = Some(submission)
+    }
+
+    @temper.action
+    pub fn withdraw(mut self, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = MotionStyleStatus.Draft
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "take_back", {})
+    }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = MotionStyleStatus.Approved
+        self.approved_by = Some(ctx.user())
+        self.approved_version = self.version
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "accept", {})
+    }
+
+    @temper.action
+    pub fn reject(mut self, reason: String, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = MotionStyleStatus.Rejected
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "decline", { curator_note: reason })
+    }
+
+    @temper.action
+    pub fn publish(mut self, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Approved && self.status != MotionStyleStatus.Unpublished {
+            fail "invalid status"
+        }
+        self.status = MotionStyleStatus.Published
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn unpublish(mut self, reason: String, ctx: temper.Context) {
+        if self.status != MotionStyleStatus.Published {
+            fail "invalid status"
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = MotionStyleStatus.Unpublished
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("A motion style always has a slug of 1 to 80 characters and a name.")
+    pub fn has_a_slug_and_a_name(self) -> bool {
+        is_slug(self.slug) && is_label(self.name)
+    }
+
+    @temper.invariant("A motion style needs its style, a sample film and a picture before a curator or the public sees it.")
+    pub fn is_whole(self) -> bool {
+        self.status == MotionStyleStatus.Draft || (self.style != "" && self.sample != "" && self.picture != "")
+    }
+
+    @temper.invariant("Nothing is approved or published but the very version that a curator approved.")
+    pub fn published_is_what_was_approved(self) -> bool {
+        implies(
+            self.status == MotionStyleStatus.Approved || self.status == MotionStyleStatus.Published || self.status == MotionStyleStatus.Unpublished,
+            self.approved_by != None && self.approved_version == self.version,
+        )
+    }
+
+    @temper.invariant("A motion style that was declined or taken out of the library says why.")
+    pub fn refusal_has_a_reason(self) -> bool {
+        implies(self.status == MotionStyleStatus.Rejected || self.status == MotionStyleStatus.Unpublished, self.curator_note != "")
+    }
+
+    @temper.invariant("Submissions never drop below zero, and nothing gets past Draft without one.")
+    pub fn submissions_are_counted(self) -> bool {
+        self.version >= 1 && self.submissions >= 0 && (self.status == MotionStyleStatus.Draft || self.submissions >= 1)
+    }
+
+    @temper.step_rule("What is published is never edited in place.")
+    pub fn published_never_changes(before: MotionStyle, after: MotionStyle) -> bool {
+        implies(
+            before.status == MotionStyleStatus.Published,
+            after.version == before.version && after.slug == before.slug && after.name == before.name && after.style == before.style && after.sample == before.sample && after.picture == before.picture,
+        )
+    }
+
+    @temper.step_rule("Only what was submitted can be approved.")
+    pub fn only_a_submission_is_approved(before: MotionStyle, after: MotionStyle) -> bool {
+        implies(after.status == MotionStyleStatus.Approved, before.status == MotionStyleStatus.Submitted)
+    }
+
+    @temper.step_rule("A motion style keeps its author, and its versions only go up.")
+    pub fn author_stays(before: MotionStyle, after: MotionStyle) -> bool {
+        after.author == before.author && after.version >= before.version
+    }
+}
+
+// Someone who stays the same from scene to scene. `profile` is who they are as JSON, and `media` their reference sheets.
+pub enum CharacterStatus {
+    @temper.says("Saved, only yours")
+    Draft,
+    @temper.says("Waiting for a curator")
+    Submitted,
+    @temper.says("Approved, not out yet")
+    Approved,
+    @temper.says("Declined")
+    Rejected,
+    @temper.says("In the library")
+    Published,
+    @temper.says("Taken out of the library")
+    Unpublished,
+}
+
+@derive(temper.Entity)
+pub struct Character {
+    pub status: CharacterStatus,
+    @temper.index
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub parents: Vec<String>,
+    pub credit: String,
+    pub made_with: String,
+    pub profile: String,
+    pub media: String,
+    pub picture: String,
+    @temper.index
+    pub author: User,
+    pub version: i64,
+    pub approved_version: i64,
+    pub approved_by: Option<User>,
+    pub curator_note: String,
+    pub submissions: i64,
+    pub submission: Option<temper.Id<Submission>>,
+    @temper.index
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Character {
+    @temper.predicate
+    pub fn is_published(self, ctx: temper.Context) -> bool {
+        self.status == CharacterStatus.Published
+    }
+
+    @temper.predicate
+    pub fn is_author(self, ctx: temper.Context) -> bool {
+        Some(self.author) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn create(
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        profile: String,
+        media: String,
+        picture: String,
+        ctx: temper.Context,
+    ) -> Character {
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        Character {
+            status: CharacterStatus.Draft,
+            slug: slug,
+            name: name,
+            summary: summary,
+            tags: tags,
+            parents: parents,
+            credit: credit,
+            made_with: made_with,
+            profile: profile,
+            media: media,
+            picture: picture,
+            author: ctx.user(),
+            version: 1,
+            approved_version: 0,
+            approved_by: None,
+            curator_note: "",
+            submissions: 0,
+            submission: None,
+            updated_at: ctx.now(),
+        }
+    }
+
+    // The curator's last note stays with the draft, for its author to work from.
+    @temper.action
+    pub fn edit(
+        mut self,
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        profile: String,
+        media: String,
+        picture: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != CharacterStatus.Draft
+            && self.status != CharacterStatus.Approved
+            && self.status != CharacterStatus.Rejected
+            && self.status != CharacterStatus.Unpublished
+        {
+            fail "invalid status"
+        }
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+
+        self.status = CharacterStatus.Draft
+        self.slug = slug
+        self.name = name
+        self.summary = summary
+        self.tags = tags
+        self.parents = parents
+        self.credit = credit
+        self.made_with = made_with
+        self.profile = profile
+        self.media = media
+        self.picture = picture
+        self.version = self.version + 1
+        self.approved_version = 0
+        self.approved_by = None
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn submit(mut self, note: String, ctx: temper.Context) {
+        if self.status != CharacterStatus.Draft && self.status != CharacterStatus.Rejected {
+            fail "invalid status"
+        }
+        if !(self.profile != "" && self.media != "" && self.picture != "") {
+            fail "A character needs a profile, reference media and a picture."
+        }
+        self.status = CharacterStatus.Submitted
+        self.submissions = self.submissions + 1
+        self.submission = None
+        self.updated_at = ctx.now()
+        temper.send(Submission, ctx.mint(), "open", {
+            item_type: "Character",
+            item: as_text(ctx.own_id()),
+            item_name: self.name,
+            version: self.version,
+            note: note,
+        })
+    }
+
+    // The submission that `submit` opened says which one it is.
+    @temper.action
+    pub fn link(mut self, submission: temper.Id<Submission>, ctx: temper.Context) {
+        if self.status != CharacterStatus.Submitted {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && self.submission == None) {
+            fail "A submission links itself, once."
+        }
+        self.submission = Some(submission)
+    }
+
+    @temper.action
+    pub fn withdraw(mut self, ctx: temper.Context) {
+        if self.status != CharacterStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = CharacterStatus.Draft
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "take_back", {})
+    }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        if self.status != CharacterStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = CharacterStatus.Approved
+        self.approved_by = Some(ctx.user())
+        self.approved_version = self.version
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "accept", {})
+    }
+
+    @temper.action
+    pub fn reject(mut self, reason: String, ctx: temper.Context) {
+        if self.status != CharacterStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = CharacterStatus.Rejected
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "decline", { curator_note: reason })
+    }
+
+    @temper.action
+    pub fn publish(mut self, ctx: temper.Context) {
+        if self.status != CharacterStatus.Approved && self.status != CharacterStatus.Unpublished {
+            fail "invalid status"
+        }
+        self.status = CharacterStatus.Published
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn unpublish(mut self, reason: String, ctx: temper.Context) {
+        if self.status != CharacterStatus.Published {
+            fail "invalid status"
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = CharacterStatus.Unpublished
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("A character always has a slug of 1 to 80 characters and a name.")
+    pub fn has_a_slug_and_a_name(self) -> bool {
+        is_slug(self.slug) && is_label(self.name)
+    }
+
+    @temper.invariant("A character needs a profile, reference media and a picture before a curator or the public sees it.")
+    pub fn is_whole(self) -> bool {
+        self.status == CharacterStatus.Draft || (self.profile != "" && self.media != "" && self.picture != "")
+    }
+
+    @temper.invariant("Nothing is approved or published but the very version that a curator approved.")
+    pub fn published_is_what_was_approved(self) -> bool {
+        implies(
+            self.status == CharacterStatus.Approved || self.status == CharacterStatus.Published || self.status == CharacterStatus.Unpublished,
+            self.approved_by != None && self.approved_version == self.version,
+        )
+    }
+
+    @temper.invariant("A character that was declined or taken out of the library says why.")
+    pub fn refusal_has_a_reason(self) -> bool {
+        implies(self.status == CharacterStatus.Rejected || self.status == CharacterStatus.Unpublished, self.curator_note != "")
+    }
+
+    @temper.invariant("Submissions never drop below zero, and nothing gets past Draft without one.")
+    pub fn submissions_are_counted(self) -> bool {
+        self.version >= 1 && self.submissions >= 0 && (self.status == CharacterStatus.Draft || self.submissions >= 1)
+    }
+
+    @temper.step_rule("What is published is never edited in place.")
+    pub fn published_never_changes(before: Character, after: Character) -> bool {
+        implies(
+            before.status == CharacterStatus.Published,
+            after.version == before.version && after.slug == before.slug && after.name == before.name && after.profile == before.profile && after.media == before.media && after.picture == before.picture,
+        )
+    }
+
+    @temper.step_rule("Only what was submitted can be approved.")
+    pub fn only_a_submission_is_approved(before: Character, after: Character) -> bool {
+        implies(after.status == CharacterStatus.Approved, before.status == CharacterStatus.Submitted)
+    }
+
+    @temper.step_rule("A character keeps its author, and its versions only go up.")
+    pub fn author_stays(before: Character, after: Character) -> bool {
+        after.author == before.author && after.version >= before.version
+    }
+}
+
+// A design language's stylesheet for apps, which My Look puts on any app. `language` is the slug of its ingredient, and
+// `kit_version` the app kit whose hooks it styles.
+pub enum DressStatus {
+    @temper.says("Saved, only yours")
+    Draft,
+    @temper.says("Waiting for a curator")
+    Submitted,
+    @temper.says("Approved, not out yet")
+    Approved,
+    @temper.says("Declined")
+    Rejected,
+    @temper.says("In the library")
+    Published,
+    @temper.says("Taken out of the library")
+    Unpublished,
+}
+
+@derive(temper.Entity)
+pub struct Dress {
+    pub status: DressStatus,
+    @temper.index
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub parents: Vec<String>,
+    pub credit: String,
+    pub made_with: String,
+    @temper.index
+    pub language: String,
+    pub css: String,
+    pub kit_version: i64,
+    @temper.index
+    pub author: User,
+    pub version: i64,
+    pub approved_version: i64,
+    pub approved_by: Option<User>,
+    pub curator_note: String,
+    pub submissions: i64,
+    pub submission: Option<temper.Id<Submission>>,
+    @temper.index
+    pub updated_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Dress {
+    @temper.predicate
+    pub fn is_published(self, ctx: temper.Context) -> bool {
+        self.status == DressStatus.Published
+    }
+
+    @temper.predicate
+    pub fn is_author(self, ctx: temper.Context) -> bool {
+        Some(self.author) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn create(
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        language: String,
+        css: String,
+        kit_version: i64,
+        ctx: temper.Context,
+    ) -> Dress {
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+        if len(css) > MAX_CSS {
+            fail "A dress has at most 120,000 characters."
+        }
+        Dress {
+            status: DressStatus.Draft,
+            slug: slug,
+            name: name,
+            summary: summary,
+            tags: tags,
+            parents: parents,
+            credit: credit,
+            made_with: made_with,
+            language: language,
+            css: css,
+            kit_version: kit_version,
+            author: ctx.user(),
+            version: 1,
+            approved_version: 0,
+            approved_by: None,
+            curator_note: "",
+            submissions: 0,
+            submission: None,
+            updated_at: ctx.now(),
+        }
+    }
+
+    // The curator's last note stays with the draft, for its author to work from.
+    @temper.action
+    pub fn edit(
+        mut self,
+        slug: String,
+        name: String,
+        summary: String,
+        tags: Vec<String>,
+        parents: Vec<String>,
+        credit: String,
+        made_with: String,
+        language: String,
+        css: String,
+        kit_version: i64,
+        ctx: temper.Context,
+    ) {
+        if self.status != DressStatus.Draft
+            && self.status != DressStatus.Approved
+            && self.status != DressStatus.Rejected
+            && self.status != DressStatus.Unpublished
+        {
+            fail "invalid status"
+        }
+        if !is_slug(slug) {
+            fail "A slug has 1 to 80 characters."
+        }
+        if !is_label(name) {
+            fail "A name has 1 to 120 characters."
+        }
+        if len(css) > MAX_CSS {
+            fail "A dress has at most 120,000 characters."
+        }
+        self.status = DressStatus.Draft
+        self.slug = slug
+        self.name = name
+        self.summary = summary
+        self.tags = tags
+        self.parents = parents
+        self.credit = credit
+        self.made_with = made_with
+        self.language = language
+        self.css = css
+        self.kit_version = kit_version
+        self.version = self.version + 1
+        self.approved_version = 0
+        self.approved_by = None
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn submit(mut self, note: String, ctx: temper.Context) {
+        if self.status != DressStatus.Draft && self.status != DressStatus.Rejected {
+            fail "invalid status"
+        }
+        if !(self.language != "" && self.css != "" && self.kit_version >= 1) {
+            fail "A dress needs its language, its CSS and the version of the app kit it is for."
+        }
+        self.status = DressStatus.Submitted
+        self.submissions = self.submissions + 1
+        self.submission = None
+        self.updated_at = ctx.now()
+        temper.send(Submission, ctx.mint(), "open", {
+            item_type: "Dress",
+            item: as_text(ctx.own_id()),
+            item_name: self.name,
+            version: self.version,
+            note: note,
+        })
+    }
+
+    // The submission that `submit` opened says which one it is.
+    @temper.action
+    pub fn link(mut self, submission: temper.Id<Submission>, ctx: temper.Context) {
+        if self.status != DressStatus.Submitted {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && self.submission == None) {
+            fail "A submission links itself, once."
+        }
+        self.submission = Some(submission)
+    }
+
+    @temper.action
+    pub fn withdraw(mut self, ctx: temper.Context) {
+        if self.status != DressStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = DressStatus.Draft
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "take_back", {})
+    }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        if self.status != DressStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        self.status = DressStatus.Approved
+        self.approved_by = Some(ctx.user())
+        self.approved_version = self.version
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "accept", {})
+    }
+
+    @temper.action
+    pub fn reject(mut self, reason: String, ctx: temper.Context) {
+        if self.status != DressStatus.Submitted {
+            fail "invalid status"
+        }
+        if self.submission == None {
+            fail "Its submission is still being opened. Try again."
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = DressStatus.Rejected
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+        temper.send_if_some(Submission, self.submission, "decline", { curator_note: reason })
+    }
+
+    @temper.action
+    pub fn publish(mut self, ctx: temper.Context) {
+        if self.status != DressStatus.Approved && self.status != DressStatus.Unpublished {
+            fail "invalid status"
+        }
+        self.status = DressStatus.Published
+        self.curator_note = ""
+        self.updated_at = ctx.now()
+    }
+
+    @temper.action
+    pub fn unpublish(mut self, reason: String, ctx: temper.Context) {
+        if self.status != DressStatus.Published {
+            fail "invalid status"
+        }
+        if reason == "" {
+            fail "Tell the author why."
+        }
+        self.status = DressStatus.Unpublished
+        self.curator_note = reason
+        self.updated_at = ctx.now()
+    }
+
+    @temper.invariant("A dress always has a slug of 1 to 80 characters and a name.")
+    pub fn has_a_slug_and_a_name(self) -> bool {
+        is_slug(self.slug) && is_label(self.name)
+    }
+
+    @temper.invariant("A dress is never larger than the app kit takes.")
+    pub fn fits_the_app_kit(self) -> bool {
+        len(self.css) <= MAX_CSS
+    }
+
+    @temper.invariant("A dress needs its language, its CSS and the version of the app kit it is for before a curator or the public sees it.")
+    pub fn is_whole(self) -> bool {
+        self.status == DressStatus.Draft || (self.language != "" && self.css != "" && self.kit_version >= 1)
+    }
+
+    @temper.invariant("Nothing is approved or published but the very version that a curator approved.")
+    pub fn published_is_what_was_approved(self) -> bool {
+        implies(
+            self.status == DressStatus.Approved || self.status == DressStatus.Published || self.status == DressStatus.Unpublished,
+            self.approved_by != None && self.approved_version == self.version,
+        )
+    }
+
+    @temper.invariant("A dress that was declined or taken out of the library says why.")
+    pub fn refusal_has_a_reason(self) -> bool {
+        implies(self.status == DressStatus.Rejected || self.status == DressStatus.Unpublished, self.curator_note != "")
+    }
+
+    @temper.invariant("Submissions never drop below zero, and nothing gets past Draft without one.")
+    pub fn submissions_are_counted(self) -> bool {
+        self.version >= 1 && self.submissions >= 0 && (self.status == DressStatus.Draft || self.submissions >= 1)
+    }
+
+    @temper.step_rule("What is published is never edited in place.")
+    pub fn published_never_changes(before: Dress, after: Dress) -> bool {
+        implies(
+            before.status == DressStatus.Published,
+            after.version == before.version && after.slug == before.slug && after.name == before.name && after.language == before.language && after.css == before.css && after.kit_version == before.kit_version,
+        )
+    }
+
+    @temper.step_rule("Only what was submitted can be approved.")
+    pub fn only_a_submission_is_approved(before: Dress, after: Dress) -> bool {
+        implies(after.status == DressStatus.Approved, before.status == DressStatus.Submitted)
+    }
+
+    @temper.step_rule("A dress keeps its author, and its versions only go up.")
+    pub fn author_stays(before: Dress, after: Dress) -> bool {
+        after.author == before.author && after.version >= before.version
+    }
+}

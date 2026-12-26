@@ -37,7 +37,7 @@ priv fn ask_run(mut e: Engine, status: u64, code: str, line: str, headers: str, 
 
 /// `album` for a tenant, whose people are all its staff and owners.
 priv fn tenants_album() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    fixture("album")?.replace("InGroup(\"staff\")", "CallerPerson").replace("HasRole(\"owner\")", "CallerPerson")
+    fixture("album")?.replace("group(staff)", "person").replace("role(owner)", "person")
 }
 
 priv fn with_key(word: str, key: str) -> str { "$word\r\nIdempotency-Key: $key" }
@@ -112,17 +112,17 @@ priv fn tenants_hold(mut a: Engine, mut b: Engine, source: str) -> str needs { O
     let asked = ask_run(mut a, 200, "", "$bundles?check_only=true", with_key(ada, "v0"), source)
     assert has(asked.body, ["\"bundle\":\"$digest\"", "\"admitted\":true", "\"steps_not_run\":["])
     let _ = ask_run(mut b, 404, "no_bundle", "GET /apps/$app/openapi.json", ada)
-    let bad = ask_run(mut a, 422, "refused_by_admission", bundles, with_key(ada, "v1"), source.replace("title: str", "title: nonsense"))
+    let bad = ask_run(mut a, 422, "refused_by_admission", bundles, with_key(ada, "v1"), source.replace("title: String", "title: nonsense"))
     assert !member(bad.body, "why").is_empty()
     let first = ask_run(mut a, 200, "", bundles, "${with_key(ada, "v1")}\r\nx-temper-claimed-bundle: $digest", source)
     assert has(first.body, ["\"bundle\":\"$digest\"", "\"nodes_confirmed\":true", "\"skipped\":[]"]) && first.bundle == digest
     let api = ask_run(mut b, 200, "", "GET /apps/$app/openapi.json", ada).body
     assert under(api, ["info", "version"]) == "\"$digest\""
     // The next one says which it comes after, and a version that is refused leaves the one that is served.
-    let next = source.replace("title: i.title,", "title: i.title, ")
+    let next = source.replace("title: title,", "title: title, ")
     let _ = ask_run(mut b, 422, "new_version_not_checked_yet", bundles, with_key(ada, "v2"), next)
-    let _ = ask_run(mut b, 422, "new_version_not_checked_yet", bundles, with_key(ada, "v2"), "64 parent\n${bundle_digest([1])}\n${next.len()} spec.qnt\n$next\n")
-    let whole = "64 parent\n$digest\n${next.len()} spec.qnt\n$next\n5 notes.md\nhello\n"
+    let _ = ask_run(mut b, 422, "new_version_not_checked_yet", bundles, with_key(ada, "v2"), "64 parent\n${bundle_digest([1])}\n${next.len()} spec.blood\n$next\n")
+    let whole = "64 parent\n$digest\n${next.len()} spec.blood\n$next\n5 notes.md\nhello\n"
     let second = ask_run(mut b, 200, "", bundles, with_key(tenants_word(ours, "bob"), "v2"), whole)
     assert has(second.body, ["\"bundle\":\"${bundle_digest(bytes(whole))}\"", "\"skipped_count\":1,\"skipped\":[\"notes.md\"]"])
     assert under(ask_run(mut a, 200, "", "GET /apps/$app/openapi.json", ada).body, ["info", "version"]) == "\"${bundle_digest(bytes(whole))}\""
@@ -188,15 +188,15 @@ test "a platform's key is four lines, and an id is hex" {
 test "a bundle is one file or many in frames, and its hash is of every byte" {
     // The number is what `sha256` gives for the encoding's version, the length and these bytes.
     assert bundle_digest(bytes("abc")) == std.enc.hex_str(std.crypto.sha256(bytes("\0\0\0\0\0\0\0\u{15}\0\0\0\0\0\0\0\u{3}abc")))
-    let one = Bundle.read(bytes("module a {}"))?
-    assert one.source == "module a {}" && one.parent.is_none() && one.digest == bundle_digest(bytes("module a {}"))
-    let many = Bundle.read(bytes("3 a.md\nx\ny\n64 parent\n${bundle_digest([1])}\n11 app.qnt\nmodule a {}\n2 wasm/m.blood\nfn\n"))?
-    assert many.source == "module a {}" && many.parent == .Some(bundle_digest([1])) && many.skipped == ["a.md"]
+    let one = Bundle.read(bytes("@temper.app(\"a\")"))?
+    assert one.source == "@temper.app(\"a\")" && one.parent.is_none() && one.digest == bundle_digest(bytes("@temper.app(\"a\")"))
+    let many = Bundle.read(bytes("3 a.md\nx\ny\n64 parent\n${bundle_digest([1])}\n16 app.blood\n@temper.app(\"a\")\n2 wasm/m.blood\nfn\n"))?
+    assert many.source == "@temper.app(\"a\")" && many.parent == .Some(bundle_digest([1])) && many.skipped == ["a.md"]
     assert many.modules == [temper_admit.ModuleSource { file: "m.blood", source: "fn" }]
     for (bad, why) in [
-        ("4 a.qnt\nabc\n", "`a.qnt` is not as long"), ("3 a.qnt\nabc", "`a.qnt` is not as long"), ("3 a.qnt\nabc\nrest", "no `<byte length> <path>` line at byte 12"),
-        ("1 a.md\nx\n1 a.md\ny\n", "`a.md` is in the bundle twice"), ("1 a.qnt\nx\n1 b.qnt\ny\n", "`b.qnt` is a second spec"), ("1 a.md\nx\n", "no spec"), ("  ", "no spec"),
-        ("99999999999 a.qnt\nabc\n", ""),
+        ("4 a.blood\nabc\n", "`a.blood` is not as long"), ("3 a.blood\nabc", "`a.blood` is not as long"), ("3 a.blood\nabc\nrest", "no `<byte length> <path>` line at byte 14"),
+        ("1 a.md\nx\n1 a.md\ny\n", "`a.md` is in the bundle twice"), ("1 a.blood\nx\n1 b.blood\ny\n", "`b.blood` is a second spec"), ("1 a.md\nx\n", "no spec"), ("  ", "no spec"),
+        ("99999999999 a.blood\nabc\n", ""),
     ] {
         let read = try Bundle.read(bytes(bad))
         if why.is_empty() { assert read is .Ok(b) && b.source == bad } else { assert read is .Err(e) && e.why.contains(why) }
@@ -207,7 +207,7 @@ test "a bundle whose spec names modules by SHA-256 admits and carries them into 
     let mod_src = "namespace module\npub fn call(envelope: str) -> str { envelope }\n"
     let sha = temper_admit.module_sha256(mod_src)
     let raw = provide { std.sys.Host } { fixture("watchloop")? }
-    let v1_spec = raw.replace("source_hash: \"a7c91e04b51288f0\"", "source_hash: \"$sha\"").replace("HasRole(\"owner\")", "CallerPerson")
+    let v1_spec = raw.replace("source_hash: \"a7c91e04b51288f0\"", "source_hash: \"$sha\"").replace("role(owner)", "person")
     let v2_spec = "$v1_spec\n"
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
@@ -217,12 +217,12 @@ test "a bundle whose spec names modules by SHA-256 admits and carries them into 
         let _ = ask_run(mut e, 200, "", "POST /tenants/$tenant/issuers", runners_word(), bind_body("sha", ",\"signs_people_in\":true,\"manages_apps\":true"))
         let ada = tenants_word("sha", "ada")
         let app = member(ask_run(mut e, 200, "", "POST /apps", with_key(ada, "make"), "{\"readable_name\":\"Watch\"}").body, "app")
-        let b1 = "${v1_spec.len()} app.qnt\n$v1_spec\n${mod_src.len()} modules/target_signer.blood\n$mod_src\n"
+        let b1 = "${v1_spec.len()} app.blood\n$v1_spec\n${mod_src.len()} modules/target_signer.blood\n$mod_src\n"
         let d1 = bundle_digest(bytes(b1))
         let first = ask_run(mut e, 200, "", "POST /apps/$app/bundles", "${with_key(ada, "v1")}\r\nx-temper-claimed-bundle: $d1", b1)
         assert has(first.body, ["\"bundle\":\"$d1\"", "\"nodes_confirmed\":true"])
         // v2 carries forward the unchanged SHA-256 module without resending modules/target_signer.blood.
-        let b2 = "64 parent\n$d1\n${v2_spec.len()} app.qnt\n$v2_spec\n"
+        let b2 = "64 parent\n$d1\n${v2_spec.len()} app.blood\n$v2_spec\n"
         let d2 = bundle_digest(bytes(b2))
         let second = ask_run(mut e, 200, "", "POST /apps/$app/bundles", with_key(ada, "v2"), b2)
         assert has(second.body, ["\"bundle\":\"$d2\"", "\"nodes_confirmed\":true"])
@@ -244,7 +244,7 @@ priv fn headers_of(address: Answer) -> (str, str) {
 }
 
 test "an address takes one file of one record for five minutes, from the page it was asked for" {
-    let source = provide { std.sys.Host } { fixture("album")?.replace("  pure val statements", "  pure val limits: List[LimitDecl] = [BlobSizeLimit({ record: \"Photo\", field: \"picture\", bytes: 10 })]\n  pure val statements") }
+    let source = provide { std.sys.Host } { fixture("album")?.replace("    pub picture: Option<Blob>,", "    @temper.file_limit(10)\n    pub picture: Option<Blob>,") }
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
         let e = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?

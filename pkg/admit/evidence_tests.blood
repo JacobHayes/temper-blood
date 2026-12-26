@@ -5,7 +5,7 @@ test "what was proved of an automaton is read back whole, and only of the source
     provide { std.sys.Host } {
         for name in ["bloody_temper", "watchloop", "dispatch_queue"] {
             let source = fixture(name)?
-            let .Ok(a) = admit_quint(source, 3, AdmitConfig.default()) else { std.test.fail_msg("$name is refused"); return }
+            let .Ok(a) = admit_spec(source, 3, AdmitConfig.default()) else { std.test.fail_msg("$name is refused"); return }
             let kept = evidence_json(a)
             let .Some(back) = recall(source, 3, [], a.bundle_hash, kept) else { std.test.fail_msg("$name is not recalled"); return }
             assert back.bundle_hash == a.bundle_hash && back.app.version == 3
@@ -30,10 +30,10 @@ priv fn read_only(source: str) -> Result<temper_ir.AppIr, AdmitError> { try read
 test "what is written down does not let in an automaton whose policy or types are wrong" {
     provide { std.sys.Host } {
         let source = fixture("bloody_temper")?
-        let .Ok(good) = admit_quint(source, 1, AdmitConfig.default()) else { std.test.fail_msg("refused"); return }
+        let .Ok(good) = admit_spec(source, 1, AdmitConfig.default()) else { std.test.fail_msg("refused"); return }
         let kept = evidence_json(good)
         // Nobody may deploy the next version, and a text is held against a number. All that was written down fits them.
-        for (from, to) in [("ChangesOfApp(AppDeploy)", "ChangesOfApp(AppGiveGrant)"), ("i.title != \"\"", "i.title != 3")] {
+        for (from, to) in [("on app deploy", "on app give_grant"), ("title == \"\"", "title == 3")] {
             assert source.contains(from)
             let changed = source.replace(from, to)
             let .Ok(app) = read_only(changed) else { std.test.fail_msg("$to can't be read"); return }

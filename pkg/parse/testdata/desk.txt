@@ -36,7 +36,7 @@ record Ticket in ticket_record: phase of [Open, Waiting, Closed]
   StepRule tries_never_fall of Ticket: (new.tries Ge old.tries): Tries never fall.
   StepRule closed_stays of Ticket: ((old.<status> Eq Closed) Implies (new.<status> Eq Closed)): A closed ticket stays closed.
 Invariant waits_are_whole of Ticket: (t.wait Ge 0): No ticket waits a negative time.
-Invariant operators_group of Ticket: ((((((t.tries Sub 1) Sub (2 Mul Neg(3))) Gt ((8 Div 4) Mod 3)) And (t.tries Eq 0)) Or ((t.wait Lt 1) And (t.wait Gt 0))) Implies (if (t.tries Ne 2) true else ((false Or true) Eq true))): Operators group as Quint groups them.
+Invariant operators_group of Ticket: ((((((t.tries Sub 1) Sub (2 Mul Neg(3))) Gt ((8 Div 4) Mod 3)) And (t.tries Eq 0)) Or ((t.wait Lt 1) And (t.wait Gt 0))) Implies (if (t.tries Ne 2) true else ((false Or true) Eq true))): Operators group as Blood groups them.
 secret SecretDecl { name: api_key }
 egress EgressDecl { name: api, scheme: http, host: api.example.com, port: 80, path_prefix: /v1/, deadline_ms: 60000, idempotent: false, may_carry_personal_data: true, at_most_once: true, signer: None, secrets: [api_key], params: [] }
 ingress IngressDecl { name: answers, path: /answers, verifier: check, secrets: [api_key], target_record: Ticket, target_move: nudge, params: [], event_id: None, moves: [] }

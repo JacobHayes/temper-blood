@@ -16,7 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const [binaryArg, ...named] = process.argv.slice(2)
 if (!binaryArg) { console.error('usage: node scripts/verify_proof_certificates.mjs <temper-blood> [<automaton> ...]'); process.exit(2) }
 const binary = resolve(binaryArg)
-const files = named.length ? named : ['watchloop.qnt', 'order.blood', 'bloody_temper.qnt'].map(f => join(root, 'fixtures', f))
+const files = named.length ? named : ['watchloop.blood', 'order.blood', 'bloody_temper.blood'].map(f => join(root, 'fixtures', f))
 const onPath = name => { for (const d of process.env.PATH.split(':')) if (d && existsSync(join(d, name))) return join(d, name); console.error(`there is no ${name} on the PATH`); process.exit(2) }
 const cvc5 = onPath('cvc5')
 const carcara = onPath('carcara')
@@ -70,12 +70,12 @@ for (const [n, file] of files.entries()) {
 
 // A sale of 1234567 seats sells one too many. The walk over samples never tries that number, so it admits this, and
 // only the solver can find it.
-const sound = join(root, 'fixtures', 'shows.qnt')
+const sound = join(root, 'fixtures', 'shows.blood')
 const source = readFileSync(sound, 'utf8')
-const SALE = '{ ...t, sold: t.sold + i.seats }'
-if (!source.includes(SALE)) throw new Error('shows.qnt has no sale to change')
-const oversells = join(work, 'oversells.qnt')
-writeFileSync(oversells, source.replace(SALE, '{ ...t, sold: if (i.seats + i.seats == 2469134) { t.capacity + 1 } else { t.sold + i.seats } }'))
+const SALE = 'self.sold = self.sold + seats'
+if (!source.includes(SALE)) throw new Error('shows.blood has no sale to change')
+const oversells = join(work, 'oversells.blood')
+writeFileSync(oversells, source.replace(SALE, 'self.sold = if seats + seats == 2469134 { self.capacity + 1 } else { self.sold + seats }'))
 const caught = admit(honest, oversells)
 console.log('\nAn automaton that oversells at one number, and a solver that is right')
 check(caught.code === 1 && /^admitted in/m.test(caught.text) && caught.text.includes('sell can break it: never_oversold') && caught.text.includes('input.seats = 1234567'), 'the walk admits it, and the solver finds input.seats = 1234567')

@@ -1,0 +1,236 @@
+@temper.app(name: "dispatch_queue", roles: ["owner"], agent_kinds: ["worker"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on Queue moves [open, enqueue, expire]")
+@temper.statement("permit person on Queue moves [recover, close] when is_owner")
+@temper.statement("permit agent_kind(worker) on Queue moves [join, leave, dispatch, finish]")
+@temper.statement("permit person on Queue read *")
+@temper.statement("permit agent_kind(worker) on Queue read [phase, pending, workers, load, expires_at]")
+
+pub enum QueuePhase {
+    @temper.says("Handing out jobs")
+    Open,
+    @temper.says("Workers went quiet")
+    Stalled,
+    @temper.says("Closed")
+    Closed,
+}
+
+// Every dispatch starts it again, so it fires only once no job was handed out for its whole length.
+@derive(temper.Entity)
+@temper.timer(name: "lease", action: "expire")
+pub struct Queue {
+    pub phase: QueuePhase,
+    @temper.index
+    pub title: String,
+    pub owner: User,
+    pub opened_by: Option<User>,
+    pub capacity: i64,
+    pub pending: Vec<String>,
+    pub queued: i64,
+    pub running: i64,
+    pub workers: Set<String>,
+    pub load: Map<String, i64>,
+    pub last_job: Option<String>,
+    pub leased_at: Time,
+    @temper.index
+    pub expires_at: Time,
+}
+
+@derive(temper.Transitions)
+impl Queue {
+    @temper.predicate
+    pub fn is_owner(self, ctx: temper.Context) -> bool {
+        Some(self.owner) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn open(title: String, capacity: i64, ctx: temper.Context) -> Queue {
+        if title == "" {
+            fail "A queue needs a title."
+        }
+        if !(capacity >= 1 && capacity <= 100) {
+            fail "A queue holds from 1 to 100 jobs."
+        }
+        Queue {
+            phase: QueuePhase.Open,
+            title: title,
+            owner: ctx.user(),
+            opened_by: ctx.acting_for(),
+            capacity: capacity,
+            pending: [],
+            queued: 0,
+            running: 0,
+            workers: Set(),
+            load: Map(),
+            last_job: None,
+            leased_at: ctx.now(),
+            expires_at: ctx.now() + seconds(30),
+        }
+    }
+
+    @temper.action
+    pub fn join(mut self, worker: String) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if worker == "" {
+            fail "A worker needs a name."
+        }
+        if self.workers.contains(worker) {
+            fail "This worker joined already."
+        }
+        self.workers = self.workers.union(Set(worker))
+        self.load = self.load.put(worker, 0)
+    }
+
+    @temper.action
+    pub fn leave(mut self, worker: String) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if (self.load.get(worker) ?? 1) != 0 {
+            fail "Only a worker with no job left can leave."
+        }
+        self.workers = self.workers.exclude(Set(worker))
+        self.load = self.load.remove(worker)
+    }
+
+    @temper.says("Add a job")
+    @temper.action
+    pub fn enqueue(mut self, job: String) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if job == "" {
+            fail "A job needs a name."
+        }
+        if self.queued + self.running >= self.capacity {
+            fail "The queue is full."
+        }
+        if self.pending.contains(job) {
+            fail "This job is waiting already."
+        }
+        self.pending = self.pending.append(job)
+        self.queued = self.queued + 1
+    }
+
+    @temper.says("Hand the next job to a worker")
+    @temper.action
+    pub fn dispatch(mut self, worker: String, ctx: temper.Context) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if self.queued <= 0 {
+            fail "No job is waiting."
+        }
+        if !worker.in(self.workers) {
+            fail "Only a worker that joined gets a job."
+        }
+        if (self.load.get(worker) ?? 0) >= 1 {
+            fail "This worker has a job already."
+        }
+        self.pending = tail(self.pending)
+        self.last_job = head(self.pending)
+        self.queued = self.queued - 1
+        self.running = self.running + 1
+        self.load = self.load.put(worker, (self.load.get(worker) ?? 0) + 1)
+        self.leased_at = ctx.now()
+        self.expires_at = ctx.now() + seconds(30)
+        temper.arm_timer("lease", seconds(30))
+    }
+
+    @temper.action
+    pub fn finish(mut self, worker: String) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if self.running <= 0 {
+            fail "No job is running."
+        }
+        if (self.load.get(worker) ?? 0) <= 0 {
+            fail "This worker has no job."
+        }
+        if self.running == 1 {
+            temper.cancel_timer("lease")
+        }
+        self.running = self.running - 1
+        self.load = self.load.put(worker, (self.load.get(worker) ?? 1) - 1)
+    }
+
+    // The workers that went quiet have to join again, and what they held is gone.
+    @temper.action
+    pub fn expire(mut self, ctx: temper.Context) {
+        if self.phase != QueuePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_timer() {
+            fail "Only the lease running out stalls a queue."
+        }
+        if self.running <= 0 {
+            fail "No job is running."
+        }
+        if ctx.now() < self.expires_at {
+            fail "The lease has not run out."
+        }
+        self.phase = QueuePhase.Stalled
+        self.running = 0
+        self.workers = Set()
+        self.load = Map()
+    }
+
+    @temper.says("Start again with new workers")
+    @temper.action
+    pub fn recover(mut self) {
+        if self.phase != QueuePhase.Stalled {
+            fail "invalid status"
+        }
+        self.phase = QueuePhase.Open
+    }
+
+    @temper.action
+    pub fn close(mut self) {
+        if self.phase != QueuePhase.Open && self.phase != QueuePhase.Stalled {
+            fail "invalid status"
+        }
+        if self.running != 0 {
+            fail "A queue closes once its workers are done."
+        }
+        if size(self.pending) != 0 {
+            fail "A queue closes once it is empty."
+        }
+        self.phase = QueuePhase.Closed
+    }
+
+    @temper.invariant("A queue never holds more jobs than it has room for.")
+    pub fn within_capacity(self) -> bool {
+        self.queued + self.running <= self.capacity
+    }
+
+    @temper.invariant("No count of jobs drops below zero.")
+    pub fn counts_never_negative(self) -> bool {
+        self.queued >= 0 && self.running >= 0
+    }
+
+    @temper.invariant("A lease runs out thirty seconds after it was given.")
+    pub fn lease_is_thirty_seconds(self) -> bool {
+        self.expires_at == self.leased_at + seconds(30)
+    }
+
+    @temper.invariant("The count of waiting jobs is how many are waiting.")
+    pub fn queued_counts_pending(self) -> bool {
+        self.queued == len(self.pending)
+    }
+
+    @temper.invariant("The workers are just those with a load.")
+    pub fn every_worker_has_a_load(self) -> bool {
+        self.workers == self.load.keys()
+    }
+
+    @temper.step_rule("A closed queue stays closed.")
+    pub fn closed_stays_closed(old: Queue, new: Queue) -> bool {
+        implies(old.phase == QueuePhase.Closed, new.phase == QueuePhase.Closed)
+    }
+}

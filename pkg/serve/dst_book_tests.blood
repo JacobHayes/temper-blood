@@ -123,7 +123,7 @@ fn Book.claimed(mut b: Book, app: str, params: Vec<Option<str>>, node: u64) {
     b.claims.insert(key, now)
 }
 
-/// A row of the registry: `name version bundle_hash quint_source admitted_at deleted tenant ..`.
+/// A row of the registry: `name version bundle_hash spec_source admitted_at deleted tenant ..`.
 fn Book.deployed(mut b: Book, params: Vec<Option<str>>) {
     let name = params[0].clone() ?? ""
     let version = std.num.max(whole(params[1]), 0).to_u64()

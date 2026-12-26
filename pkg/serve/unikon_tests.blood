@@ -107,7 +107,7 @@ test "a read waits for the position it names, and nobody waits for it" {
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         // The timer would move the parcels while these wait for somebody else's moves.
-        assert server.engine.admit(edited(INBOX, "WaitFor(seconds(1))", "WaitFor(seconds(600))")).status == 200
+        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let waits = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move waits)
         std.sys.Net.set_nonblocking(waits, true)?
@@ -156,7 +156,7 @@ test "a read hears of what another node does to its record" {
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        assert server.engine.admit(edited(INBOX, "WaitFor(seconds(1))", "WaitFor(seconds(600))")).status == 200
+        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
@@ -198,7 +198,7 @@ test "a read that waits for nothing is answered when its time is up, or its toke
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        assert server.engine.admit(edited(INBOX, "WaitFor(seconds(1))", "WaitFor(seconds(600))")).status == 200
+        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
