@@ -48,20 +48,43 @@ priv fn check_rule(app: temper_ir.AppIr, rec: temper_ir.RecordIr, r: temper_ir.R
     known.expect(.One(.TBool), r.expr, "rule `${r.name}`", "a rule", mut issues)
 }
 
+priv fn check_spawn_list(
+    mut known: Known, spawns: Vec<temper_ir.SpawnWrite>, place: str, mut issues: Vec<TypeIssue>,
+) {
+    for w in spawns {
+        if w.cond is .Some(cond) { known.expect(.One(.TBool), cond, place, "the condition of an `if`", mut issues) }
+        if !(known.app.exprs.node(w.key) is .CtxOwnId | .CtxMintedId) {
+            known.expect(.One(.TId(w.record.clone())), w.key, place, "the id of the ${w.record} it spawns", mut issues)
+        }
+        known.expect(ty_of(w.row_ty), w.row, place, "the ${w.record} it spawns", mut issues)
+    }
+}
+
 priv fn check_move(app: temper_ir.AppIr, rec: temper_ir.RecordIr, m: temper_ir.MoveIr, mut issues: Vec<TypeIssue>) {
     let known = Known.new(app, rec, if m.from.has_row() { .Moves } else { .Starts })
     known.inputs = m.inputs.clone()
+    known.entity_params = m.entity_params.clone()
     for i in 0..m.guards.len() {
         known.expect(.One(.TBool), m.guards[i].expr, "guard ${i + 1} of `${m.name}`", "a guard", mut issues)
     }
     let place = "`${m.name}`"
     if m.next_status is .Some(id) { known.expect(.One(.TStatus), id, place, "the status it leaves", mut issues) }
     known.assign(rec.fields, m.updates, place, "the field ", "", mut issues)
+    for ep in m.entity_params {
+        if !ep.mutable { continue }
+        if app.find_record(ep.record) is .Some(trec) {
+            if ep.next_status is .Some(id) {
+                known.expect(.One(.TStatus), id, place, "the status it leaves on `${ep.param}`", mut issues)
+            }
+            known.assign(trec.fields, ep.updates, place, "the field ", " of `${ep.param}`", mut issues)
+        }
+    }
     for w in m.children {
         if w.cond is .Some(cond) { known.expect(.One(.TBool), cond, place, "the condition of an `if`", mut issues) }
         known.expect(.One(.TId(w.record.clone())), w.key, place, "the id of the ${w.record} it writes", mut issues)
         known.expect(ty_of(w.row_ty), w.row, place, "the ${w.record} it writes", mut issues)
     }
+    check_spawn_list(mut known, m.spawns, place, mut issues)
     check_follow(app, rec, mut known, m.follow, place, mut issues)
 }
 
@@ -100,6 +123,15 @@ priv fn check_follow(
                 known.expect(.One(.TBool), cond, place, "the condition of an `if`", mut issues)
                 check_follow(app, rec, mut known, then_f, place, mut issues)
                 check_follow(app, rec, mut known, else_f, place, mut issues)
+            },
+            .ForEach { coll, body, spawns, .. } => {
+                let cty = known.type_at(coll, place, mut issues)
+                if !(cty is .Open | .List(_) | .Set(_)) {
+                    let message = "`for` iterates a list, set, or range, and gets ${said(known, coll)}"
+                    issues.push(TypeIssue { record_name: known.rec.name.clone(), place: place.clone(), message })
+                }
+                check_follow(app, rec, mut known, body, place, mut issues)
+                check_spawn_list(mut known, spawns, place, mut issues)
             },
         }
     }
@@ -246,6 +278,7 @@ priv struct Known {
     priv rec: view temper_ir.RecordIr,
     priv stand: Stand,
     priv inputs: Vec<temper_ir.FieldDecl>,
+    priv entity_params: Vec<temper_ir.EntityParamIr> = [],
     priv types: Map<temper_ir.ExprId, Ty>,
 }
 
@@ -503,6 +536,34 @@ priv fn node_type(known: Known, node: temper_ir.ExprNode) -> Ty fails { Clash } 
             let _ = known.takes("child_id", .One(.TId("")), parent)?
             text_of(known, part)?
             .One(.TId(""))
+        },
+        .ParamField { param, field } => {
+            reads(known, [.Starts, .Moves], "an entity parameter")?
+            let found: Option<str> = .None
+            for ep in known.entity_params { if ep.param == param { found = .Some(ep.record.clone()) } }
+            let .Some(rec_name) = found else { return .Open }
+            let .Some(trec) = known.app.find_record(rec_name) else { return .Open }
+            match trec.find_field(field) {
+                .Some(f) => ty_of(f.ty),
+                .None => fail clash("`${trec.name}` has no field `$field`"),
+            }
+        },
+        .ParamStatus(_) => {
+            reads(known, [.Starts, .Moves], "an entity parameter")?
+            .One(.TStatus)
+        },
+        .RecordStatusLit { .. } => .One(.TStatus),
+        .AsId { record, expr } => {
+            let got = known.typed(expr)
+            if !(got is .Open | .One(.TStr) | .One(.TId(_))) {
+                fail clash("`id` conversion expects a text or id, and gets ${said(known, expr)}")
+            }
+            .One(.TId(record.clone()))
+        },
+        .IntRange { start, end, .. } => {
+            let _ = known.takes("range", .One(.TInt), start)?
+            let _ = known.takes("range", .One(.TInt), end)?
+            .List(.One(.TInt))
         },
     }
 }

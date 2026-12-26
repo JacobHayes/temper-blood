@@ -512,6 +512,7 @@ priv enum BReceiver { SelfVal, MutSelf }
 
 priv struct BParam {
     priv attrs: Vec<BAttr>,
+    priv is_mut: bool = false,
     priv name: str,
     priv ty: BTypeRef,
     priv where_bounds: Option<BIntRange>,
@@ -536,6 +537,11 @@ priv struct BBlock {
     priv tail_expr: Option<BExpr>,
 }
 
+priv enum BForSource {
+    Iter(BExpr),
+    Range { start: BExpr, end: BExpr, inclusive: bool },
+}
+
 priv enum BStmt {
     Let { name: str, is_mut: bool, ty: Option<BTypeRef>, value: BExpr, pos: Pos },
     Assign { target: BAssignTarget, op: BAssignOp, value: BExpr, pos: Pos },
@@ -543,10 +549,11 @@ priv enum BStmt {
     Return { expr: Option<BExpr>, pos: Pos },
     If { cond: BExpr, then_block: BBlock, else_branch: Option<BElseBranch>, pos: Pos },
     Match { scrutinee: BExpr, arms: Vec<BMatchArm>, pos: Pos },
+    For { binding: str, source: BForSource, body: BBlock, pos: Pos },
     Expr { expr: BExpr, pos: Pos },
 }
 
-priv enum BAssignTarget { SelfField(str), Local(str) }
+priv enum BAssignTarget { SelfField(str), ParamField { param: str, field: str }, Local(str) }
 
 @derive(Copy, Eq)
 priv enum BAssignOp { Set, AddAssign, SubAssign }

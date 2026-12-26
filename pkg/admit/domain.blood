@@ -69,6 +69,7 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .Unary { .. } | .Binary { .. } | .If { .. } | .OrElse { .. } => {},
             .Once { .. } | .Unwrap(_) | .MakeSum { .. } | .SumIs { .. } | .SumPayload { .. } | .Format { .. } | .AsText(_) | .Local { .. } => {},
             .MakeRecord(_) | .RecordWith { .. } | .RecordField { .. } => {},
+            .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } | .AsId { .. } | .IntRange { .. } => {},
             _ => for part in operands { if pool.node(part) is .InputField(name) { reads.items.insert(name.clone()) } },
         }
         todo.append_copy(operands)
@@ -138,6 +139,15 @@ priv fn reads_of_move(pool: temper_ir.ExprPool, mv: temper_ir.MoveIr, live: Set<
         if w.cond is .Some(cond) { add_reads(pool, cond, mut reads) }
         if live_children.contains(w.record) || divides(pool, w.row) { add_reads(pool, w.row, mut reads) }
     }
+    for ep in mv.entity_params {
+        if ep.next_status is .Some(id) { add_reads(pool, id, mut reads) }
+        for u in ep.updates { add_reads(pool, u.expr, mut reads) }
+    }
+    for sw in mv.spawns {
+        add_reads(pool, sw.key, mut reads)
+        if sw.cond is .Some(cond) { add_reads(pool, cond, mut reads) }
+        add_reads(pool, sw.row, mut reads)
+    }
     add_follow_reads(pool, mv.follow, wanted, mut reads)
     reads
 }
@@ -169,6 +179,15 @@ priv fn add_follow_reads(pool: temper_ir.ExprPool, follow: Vec<temper_ir.FollowO
             },
             .ChangeGrant { holder, expiry, .. } => for part in [holder, expiry] { if divides(pool, part) { add_reads(pool, part, mut reads) } },
             .CancelTimer { .. } => {},
+            .ForEach { coll, body, spawns, .. } => {
+                add_reads(pool, coll, mut reads)
+                add_follow_reads(pool, body, wanted, mut reads)
+                for sw in spawns {
+                    add_reads(pool, sw.key, mut reads)
+                    if sw.cond is .Some(cond) { add_reads(pool, cond, mut reads) }
+                    add_reads(pool, sw.row, mut reads)
+                }
+            },
         }
     }
 }

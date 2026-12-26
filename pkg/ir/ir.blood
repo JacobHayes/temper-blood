@@ -69,6 +69,33 @@ pub enum FollowOn {
     ChangeGrant { take: bool, holder: ExprId, what: Grantable, expiry: ExprId, paths: EffectPaths },
     /// The follow-ons of one side, picked by `cond` on the record before the move.
     If { cond: ExprId, then_f: Vec<FollowOn>, else_f: Vec<FollowOn> },
+    /// Bounded 1 -> N fan-out: evaluates `body` and `spawns` once per item in `coll` (up to `limit`).
+    ForEach { coll: ExprId, slot: u32, limit: u64 = MAX_FANOUT, body: Vec<FollowOn>, spawns: Vec<SpawnWrite> = [] },
+}
+
+/// Hard upper bound on items in a single `ForEach` fan-out or spawned batch per move.
+pub const MAX_FANOUT: u64 = 64
+
+/// Another record locked and read (or with `mutable`, also updated) in the same SQL transaction.
+/// Its id is passed as a move input named `param` of type `TId(record)`.
+@derive(Show)
+pub struct EntityParamIr {
+    pub param: str,
+    pub record: str,
+    pub mutable: bool,
+    pub next_status: Option<ExprId> = .None,
+    pub updates: Vec<FieldAssign> = [],
+}
+
+/// An independent record of any entity type `record` atomically created in the same SQL transaction,
+/// where `cond` holds or there is none. `row` is the whole record as a value of `row_ty`.
+@derive(Show)
+pub struct SpawnWrite {
+    pub record: str,
+    pub key: ExprId,
+    pub row: ExprId,
+    pub row_ty: FieldType,
+    pub cond: Option<ExprId> = .None,
 }
 
 // ---- Records and moves
@@ -135,6 +162,10 @@ pub struct MoveIr {
     pub children: Vec<ChildWrite> = [],
     /// The record types whose records under its own it reads, whether or not it writes them.
     pub child_reads: Vec<str> = [],
+    /// Other records locked in the same SQL transaction (`FOR SHARE` when read-only, `FOR UPDATE` when `mutable`).
+    pub entity_params: Vec<EntityParamIr> = [],
+    /// Independent records atomically created by this move in the same SQL transaction, in order.
+    pub spawns: Vec<SpawnWrite> = [],
 }
 
 /// What callers outside the automaton call the move.
@@ -209,6 +240,8 @@ pub struct RecordIr {
     pub marks: Vec<MarkIr>,
     pub timers: Vec<TimerDecl>,
     pub status_timers: Vec<StatusTimer>,
+    /// Composite or single-field unique key declarations (`@temper.unique(...)`).
+    pub unique_keys: Vec<Vec<str>> = [],
 }
 
 pub fn RecordIr.find_move(r: RecordIr, name: str) -> Option<view MoveIr> {

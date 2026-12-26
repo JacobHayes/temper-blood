@@ -570,11 +570,11 @@ priv fn bp_method(mut p: BParser, attrs: Vec<BAttr>, is_pub: bool) -> BMethodDef
         if bp_is_receiver_start(p) {
             receiver = .Some(bp_receiver(mut p)?)
         } else {
-            let _ = p.eat(.Mut)
+            let is_mut = p.eat(.Mut)
             let p_name = p.expect_ident()?
             let p_ty: BTypeRef = if p.eat(.Colon) { bp_type(mut p)? } else { .Named(["_"]) }
             let p_where = bp_where_bounds(mut p)?
-            params.push(BParam { attrs: p_attrs, name: p_name, ty: p_ty, where_bounds: p_where, pos: p_pos })
+            params.push(BParam { attrs: p_attrs, is_mut, name: p_name, ty: p_ty, where_bounds: p_where, pos: p_pos })
         }
         if !p.eat(.Comma) { break }
     }
@@ -648,7 +648,8 @@ priv fn bp_assign_target(expr: BExpr, pos: Pos) -> BAssignTarget fails { ParseEr
     match expr {
         .FieldAccess { base, field } => {
             if bp_is_self(base) { .SelfField(field.clone()) }
-            else { fail wrong(pos, "assignment target must be `self.<field>` or a local variable") }
+            else if base is .Ident(pname) { .ParamField { param: pname.clone(), field: field.clone() } }
+            else { fail wrong(pos, "assignment target must be `self.<field>`, `<param>.<field>`, or a local variable") }
         },
         .Ident(name) => .Local(name.clone()),
         _ => fail wrong(pos, "unsupported assignment target"),
@@ -703,6 +704,23 @@ priv fn bp_stmt(mut p: BParser) -> BStmt fails { ParseError } {
             let scrutinee = bp_expr(mut p, false)?
             let arms = bp_match_arms(mut p)?
             .Match { scrutinee, arms, pos }
+        },
+        .For => {
+            let _ = p.bump()
+            let binding = p.expect_ident()?
+            let _ = p.expect(.In)?
+            let first = bp_expr(mut p, false)?
+            let source: BForSource = if p.eat(.DotDotEq) {
+                let end = bp_expr(mut p, false)?
+                .Range { start: first, end, inclusive: true }
+            } else if p.eat(.DotDot) {
+                let end = bp_expr(mut p, false)?
+                .Range { start: first, end, inclusive: false }
+            } else {
+                .Iter(first)
+            }
+            let body = bp_block(mut p)?
+            .For { binding, source, body, pos }
         },
         _ => {
             let expr = bp_expr(mut p, true)?

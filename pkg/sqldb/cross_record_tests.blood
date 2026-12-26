@@ -1,0 +1,489 @@
+namespace temper_sqldb
+
+const CROSS_DB_SQL_SPEC: str = r#"
+@temper.app(name: "cross_sql", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Database moves [create, begin_delete]")
+@temper.statement("permit role(owner) on Branch moves [create, delete_safe, delete_unsafe, mark_deleting, fork_many]")
+@temper.statement("permit role(owner) on Database read *")
+@temper.statement("permit role(owner) on Branch read *")
+
+pub enum DatabaseStatus {
+    Running,
+    Deleting,
+}
+
+pub enum BranchStatus {
+    Ready,
+    Deleting,
+    Deleted,
+}
+
+@derive(temper.Entity)
+pub struct Database {
+    pub status: DatabaseStatus,
+    @temper.unique
+    pub slug: String,
+    pub active_branches: i64,
+    pub branch_ids: Vec<String>,
+}
+
+@derive(temper.Entity)
+@temper.unique(db, name)
+pub struct Branch {
+    pub status: BranchStatus,
+    pub db: temper.Id<Database>,
+    pub name: String,
+}
+
+@derive(temper.Transitions)
+impl Database {
+    @temper.invariant(name: "non_negative_branches", message: "Active branches cannot be negative.")
+    pub fn inv_non_negative_branches(self) -> bool {
+        self.active_branches >= 0
+    }
+
+    @temper.action
+    pub fn create(slug: String, main_id: String) -> Database {
+        temper.spawn(Branch {
+            id: main_id,
+            status: BranchStatus.Ready,
+            db: self.id,
+            name: "main",
+        })
+        Database {
+            status: DatabaseStatus.Running,
+            slug: slug,
+            active_branches: 1,
+            branch_ids: [main_id],
+        }
+    }
+
+    @temper.action
+    pub fn begin_delete(mut self, targets: Vec<String>) {
+        if self.status != DatabaseStatus.Running {
+            fail "Database must be running."
+        }
+        self.status = DatabaseStatus.Deleting
+        for b_id in targets {
+            temper.send(Branch, b_id, "mark_deleting", {})
+        }
+    }
+}
+
+@derive(temper.Transitions)
+impl Branch {
+    @temper.action
+    pub fn create(mut db: Database, name: String) -> Branch {
+        if db.status != DatabaseStatus.Running {
+            fail "Database must be running."
+        }
+        db.active_branches += 1
+        Branch {
+            status: BranchStatus.Ready,
+            db: db.id,
+            name: name,
+        }
+    }
+
+    @temper.action
+    pub fn delete_safe(mut self, mut db: Database) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        if db.active_branches <= 0 {
+            fail "No active branches."
+        }
+        self.status = BranchStatus.Deleted
+        db.active_branches -= 1
+    }
+
+    @temper.action
+    pub fn delete_unsafe(mut self, mut db: Database) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        self.status = BranchStatus.Deleted
+        db.active_branches -= 5
+    }
+
+    @temper.action
+    pub fn mark_deleting(mut self, ctx: temper.Context) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        if !ctx.by_message() {
+            fail "Only database fan-out marks deleting."
+        }
+        self.status = BranchStatus.Deleting
+    }
+
+    @temper.action
+    pub fn fork_many(mut self, count: i64) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        for i in 0..count {
+            temper.spawn(Branch {
+                id: format("{}-f-{}", self.id, i),
+                status: BranchStatus.Ready,
+                db: self.db,
+                name: format("{}-f-{}", self.name, i),
+            })
+        }
+    }
+}
+"#
+
+const LOCK_ORDER_SPEC: str = r#"
+@temper.app(name: "lock_order", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Alpha moves [create, touch_self, bump_beta]")
+@temper.statement("permit role(owner) on Beta moves [create, bump_alpha]")
+@temper.statement("permit role(owner) on Zebra moves [create, cross_step]")
+@temper.statement("permit role(owner) on Alpha read *")
+@temper.statement("permit role(owner) on Beta read *")
+@temper.statement("permit role(owner) on Zebra read *")
+
+pub enum S { Ready }
+
+@derive(temper.Entity)
+pub struct Alpha { pub status: S, pub v: i64 }
+
+@derive(temper.Entity)
+pub struct Beta { pub status: S, pub v: i64 }
+
+@derive(temper.Entity)
+pub struct Zebra { pub status: S, pub v: i64 }
+
+@derive(temper.Transitions)
+impl Alpha {
+    @temper.action
+    pub fn create(v: i64) -> Alpha { Alpha { status: S.Ready, v: v } }
+
+    @temper.action
+    pub fn touch_self(mut self, peer: Alpha) {
+        if self.status != S.Ready { fail "not ready" }
+        self.v = self.v + peer.v
+    }
+
+    @temper.action
+    pub fn bump_beta(mut self, mut b: Beta) {
+        if self.status != S.Ready { fail "not ready" }
+        self.v += 1
+        b.v += 1
+    }
+}
+
+@derive(temper.Transitions)
+impl Beta {
+    @temper.action
+    pub fn create(v: i64) -> Beta { Beta { status: S.Ready, v: v } }
+
+    @temper.action
+    pub fn bump_alpha(mut self, mut a: Alpha) {
+        if self.status != S.Ready { fail "not ready" }
+        self.v += 1
+        a.v += 1
+    }
+}
+
+@derive(temper.Transitions)
+impl Zebra {
+    @temper.action
+    pub fn create(v: i64) -> Zebra { Zebra { status: S.Ready, v: v } }
+
+    @temper.action
+    pub fn cross_step(mut self, a: Alpha, mut b: Beta) {
+        if self.status != S.Ready { fail "not ready" }
+        b.v = b.v + a.v
+        self.v = self.v + b.v
+    }
+}
+"#
+
+priv fn rv_get(v: RecordView, name: str) -> Option<temper_ir.Value> {
+    for f in v.fields { if f.name == name { return .Some(f.value.clone()) } }
+    .None
+}
+
+test "unique keys emit DDL indexes, reject duplicates with UniqueConflict, and roll back atomic spawn cleanly" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let app = parsed(CROSS_DB_SQL_SPEC)
+        let lite = schema_ddl(app, .Sqlite)?
+        let pg = schema_ddl(app, .Postgres)?
+        assert lite.any({ q => q.contains("CREATE UNIQUE INDEX IF NOT EXISTS") && q.contains("\"Branch\"") && q.contains("\"db\", \"name\"") })
+        assert pg.any({ q => q.contains("CREATE UNIQUE INDEX IF NOT EXISTS") && q.contains("\"Branch\"") && q.contains("\"db\", \"name\"") })
+
+        let s = SqliteAppStore.open("/cross_unique.db", app)?
+        defer s.close()
+
+        // Database.create atomically spawns Branch "db1-main"
+        let _ = s.apply_move("Database", "db1", "create", [words_in("slug", "prod"), words_in("main_id", "db1-main")], owner(1_000), .None)?
+        let main_b = s.read_record("Branch", "db1-main", owner(1_100))?
+        assert main_b.status == .Some("Ready") && rv_get(main_b, "name") == .Some(.VStr("main"))
+
+        // Duplicate single-field @temper.unique on Database.slug fails with UniqueConflict and leaves DB unchanged
+        let snap1 = contents(mut s)?
+        assert outcome(try s.apply_move("Database", "db2", "create", [words_in("slug", "prod"), words_in("main_id", "db2-main")], owner(2_000), .None)) == "UniqueConflict slug"
+        assert contents(mut s)? == snap1
+
+        // Duplicate composite @temper.unique(db, name) on Branch fails with UniqueConflict and rolls back mut db update
+        assert outcome(try s.apply_move("Branch", "b-dup", "create", [input("db", .VId("db1")), words_in("name", "main")], owner(3_000), .None)) == "UniqueConflict db, name"
+        assert contents(mut s)? == snap1
+
+        // Distinct (db, name) succeeds and increments db.active_branches atomically
+        let _ = s.apply_move("Branch", "b-feat", "create", [input("db", .VId("db1")), words_in("name", "feat-1")], owner(4_000), .None)?
+        let db1 = s.read_record("Database", "db1", owner(4_100))?
+        assert rv_get(db1, "active_branches") == .Some(.VInt(2))
+    }
+}
+
+test "mut entity param invariant failure rolls back both self and target atomically" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let app = parsed(CROSS_DB_SQL_SPEC)
+        let s = SqliteAppStore.open("/cross_rollback.db", app)?
+        defer s.close()
+
+        let _ = s.apply_move("Database", "db1", "create", [words_in("slug", "prod"), words_in("main_id", "db1-main")], owner(1_000), .None)?
+        let snap = contents(mut s)?
+        // delete_unsafe subtracts 5 from active_branches (1 -> -4), breaking Database's invariant!
+        let bad = try s.apply_move("Branch", "db1-main", "delete_unsafe", [input("db", .VId("db1"))], owner(2_000), .None)
+        assert bad is .Err(.Refused(why)) && why.code is .RuleRefused
+        // Neither Branch nor Database was modified.
+        assert contents(mut s)? == snap
+
+        // delete_safe subtracts 1 (1 -> 0), preserving Database's invariant and updating both records + events.
+        let _ = s.apply_move("Branch", "db1-main", "delete_safe", [input("db", .VId("db1"))], owner(3_000), .None)?
+        let db1 = s.read_record("Database", "db1", owner(4_100))?
+        let b1 = s.read_record("Branch", "db1-main", owner(1_100))?
+        assert rv_get(db1, "active_branches") == .Some(.VInt(0))
+        assert b1.status == .Some("Deleted")
+    }
+}
+
+test "bounded ForEach fan-out enqueues distinct send outbox rows, spawns N rows, and rejects > MAX_FANOUT" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let app = parsed(CROSS_DB_SQL_SPEC)
+        let s = SqliteAppStore.open("/cross_fanout.db", app)?
+        defer s.close()
+
+        let _ = s.apply_move("Database", "db1", "create", [words_in("slug", "prod"), words_in("main_id", "db1-main")], owner(1_000), .None)?
+
+        // Fork 3 branches via `for i in 0..count { temper.spawn(...) }`
+        let _ = s.apply_move("Branch", "db1-main", "fork_many", [input("count", .VInt(3))], owner(2_000), .None)?
+        for i in 0..3 {
+            let b = s.read_record("Branch", "db1-main-f-$i", owner(2_100))?
+            assert b.status == .Some("Ready")
+        }
+
+        // Exceeding MAX_FANOUT (65 > 64) fails cleanly and leaves DB untouched
+        let snap = contents(mut s)?
+        let too_many_spawns = try s.apply_move("Branch", "db1-main", "fork_many", [input("count", .VInt(65))], owner(3_000), .None)
+        assert too_many_spawns is .Err(.Refused(why)) && why.code is .GuardRefused
+        assert contents(mut s)? == snap
+
+        let big_list: Vec<temper_ir.Value> = [.VStr("b-$i") for i in 0..65]
+        let too_many_sends = try s.apply_move("Database", "db1", "begin_delete", [input("targets", .VList(big_list))], owner(3_500), .None)
+        assert too_many_sends is .Err(.Refused(why)) && why.code is .GuardRefused
+        assert contents(mut s)? == snap
+
+        // Bounded fan-out of 3 sends delivers mark_deleting to all 3 forked branches
+        let targets: Vec<temper_ir.Value> = [.VStr("db1-main-f-0"), .VStr("db1-main-f-1"), .VStr("db1-main-f-2")]
+        let _ = s.apply_move("Database", "db1", "begin_delete", [input("targets", .VList(targets))], owner(4_000), .None)?
+        for i in 0..3 {
+            let b = s.read_record("Branch", "db1-main-f-$i", owner(4_100))?
+            assert b.status == .Some("Deleting")
+        }
+        // Larger bounded fan-out (40 <= MAX_FANOUT) spills overflow durably to __outbox with distinct n indices
+        let _ = s.apply_move("Database", "db2", "create", [words_in("slug", "staging"), words_in("main_id", "db2-main")], owner(4_200), .None)?
+        let many: Vec<temper_ir.Value> = [.VStr("missing-$i") for i in 0..40]
+        let _ = s.apply_move("Database", "db2", "begin_delete", [input("targets", .VList(many))], owner(4_300), .None)?
+        let outbox_n = look(mut s, "SELECT \"n\" FROM \"__outbox\" WHERE \"record_id\" = 'db2' ORDER BY \"n\" ASC")?
+        assert outbox_n.len() == 40
+        assert outbox_n[0] == "0" && outbox_n[39] == "39" 
+    }
+}
+
+test "Postgres acquires cross-entity locks in canonical (record, id) order and escalates aliased Share to Update" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let app = parsed(LOCK_ORDER_SPEC)
+        let dir = std.r#test.TempDir.with_prefix("temper-lock-order")?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = "${dir.path()}/server.db"
+        let listener = listening()?
+        defer std.sys.Net.close_quiet(move listener)
+        let config = config_of(listener)?
+        let (done, log) = scope {
+            let server = fork { be_postgres(listener, file, [], 1) }
+            let done = try {
+                let s = dial(config, app)?
+                defer s.close()
+                let _ = s.apply_move("Alpha", "a1", "create", [input("v", .VInt(10))], owner(1_000), .None)?
+                let _ = s.apply_move("Beta", "b1", "create", [input("v", .VInt(20))], owner(2_000), .None)?
+                let _ = s.apply_move("Zebra", "z1", "create", [input("v", .VInt(5))], owner(3_000), .None)?
+                // Zebra.cross_step(a: Alpha, mut b: Beta): locks must be acquired in canonical order:
+                // 1. (Alpha, a1) FOR SHARE
+                // 2. (Beta, b1) FOR UPDATE
+                // 3. (Zebra, z1) FOR UPDATE
+                let _ = s.apply_move("Zebra", "z1", "cross_step", [input("a", .VId("a1")), input("b", .VId("b1"))], owner(4_000), .None)?
+                let b_after = s.read_record("Beta", "b1", owner(4_100))?
+                let z_after = s.read_record("Zebra", "z1", owner(4_200))?
+                assert rv_get(b_after, "v") == .Some(.VInt(30))
+                assert rv_get(z_after, "v") == .Some(.VInt(25))
+                // Alpha.touch_self(peer: Alpha) with peer = "a1" (same row as self):
+                // must deduplicate and escalate Share + Update -> single FOR UPDATE!
+                let _ = s.apply_move("Alpha", "a1", "touch_self", [input("peer", .VId("a1"))], owner(5_000), .None)?
+                let a_after = s.read_record("Alpha", "a1", owner(5_100))?
+                assert rv_get(a_after, "v") == .Some(.VInt(20))
+                // Opposite-order moves on the exact same two rows (Alpha/a1 + Beta/b1)
+                let _ = s.apply_move("Alpha", "a1", "bump_beta", [input("b", .VId("b1"))], owner(6_000), .None)?
+                let _ = s.apply_move("Beta", "b1", "bump_alpha", [input("a", .VId("a1"))], owner(7_000), .None)?
+                true
+            }
+            (done, std.tasks.Task.join_ok(move server))
+        }
+        assert done?
+
+        // Collect all transactions in the SQL log
+        let txns: Vec<Vec<str>> = []
+        let cur: Vec<str> = []
+        for line in log {
+            if line == "BEGIN" { cur = [line.clone()] }
+            else if !cur.is_empty() {
+                cur.push(line.clone())
+                if line == "COMMIT" || line == "ROLLBACK" { txns.push(cur.clone()); cur = [] }
+            }
+        }
+        // Find the cross_step transaction (updates both Beta and Zebra)
+        let cross_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_lock_order\".\"Zebra\"") }) })
+        assert cross_tx.is_some()
+        let ct = cross_tx ?? []
+        let lock_lines = [l.clone() for l in ct if l.contains(" FOR SHARE") || l.contains(" FOR UPDATE")]
+        assert lock_lines.len() == 3
+        assert lock_lines[0].contains("\"Alpha\"") && lock_lines[0].contains("FOR SHARE") && lock_lines[0].ends_with(" <- a1")
+        assert lock_lines[1].contains("\"Beta\"") && lock_lines[1].contains("FOR UPDATE") && lock_lines[1].ends_with(" <- b1")
+        assert lock_lines[2].contains("\"Zebra\"") && lock_lines[2].contains("FOR UPDATE") && lock_lines[2].ends_with(" <- z1")
+        // Verify pg_notify emitted for BOTH mutated entities (Zebra and Beta)
+        let notifies = [l.clone() for l in ct if l.contains("pg_notify")]
+        assert notifies.any({ l => l.contains("lock_order:Zebra:z1:") })
+        assert notifies.any({ l => l.contains("lock_order:Beta:b1:") })
+
+        // Find the touch_self transaction (updates Alpha): single deduplicated FOR UPDATE lock
+        let self_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_lock_order\".\"Alpha\"") }) })
+        assert self_tx.is_some()
+        let st = self_tx ?? []
+        let self_locks = [l.clone() for l in st if l.contains(" FOR SHARE") || l.contains(" FOR UPDATE")]
+        assert self_locks.len() == 1
+        assert self_locks[0].contains("\"Alpha\"") && self_locks[0].contains("FOR UPDATE") && self_locks[0].ends_with(" <- a1")
+        // Last two transactions (Alpha.bump_beta and Beta.bump_alpha) MUST BOTH lock (Alpha, a1) BEFORE (Beta, b1)!
+        let n = txns.len()
+        assert n >= 2
+        for idx in [n - 2, n - 1] {
+            let locks = [l.clone() for l in txns[idx] if l.contains(" FOR SHARE") || l.contains(" FOR UPDATE")]
+            assert locks.len() == 2
+            assert locks[0].contains("\"Alpha\"") && locks[0].contains("FOR UPDATE") && locks[0].ends_with(" <- a1")
+            assert locks[1].contains("\"Beta\"") && locks[1].contains("FOR UPDATE") && locks[1].ends_with(" <- b1")
+        }
+    }
+}
+
+const CONCURRENT_LOCK_SPEC: str = r#"
+@temper.app(name: "cross_pg_live", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Alpha moves [create, bump_both]")
+@temper.statement("permit role(owner) on Beta moves [create, bump_both]")
+@temper.statement("permit role(owner) on Alpha read *")
+@temper.statement("permit role(owner) on Beta read *")
+
+pub enum LStatus { Ready }
+
+@derive(temper.Entity)
+@temper.unique(tag)
+pub struct Alpha {
+    pub status: LStatus,
+    pub tag: String,
+    pub v: i64,
+}
+
+@derive(temper.Entity)
+pub struct Beta {
+    pub status: LStatus,
+    pub v: i64,
+}
+
+@derive(temper.Transitions)
+impl Alpha {
+    @temper.action
+    pub fn create(tag: String) -> Alpha { Alpha { status: LStatus.Ready, tag: tag, v: 0 } }
+
+    @temper.action
+    pub fn bump_both(mut self, mut b: Beta) {
+        if self.status != LStatus.Ready { fail "not ready" }
+        self.v += 1
+        b.v += 1
+    }
+}
+
+@derive(temper.Transitions)
+impl Beta {
+    @temper.action
+    pub fn create() -> Beta { Beta { status: LStatus.Ready, v: 0 } }
+
+    @temper.action
+    pub fn bump_both(mut self, mut a: Alpha) {
+        if self.status != LStatus.Ready { fail "not ready" }
+        self.v += 1
+        a.v += 1
+    }
+}
+"#
+
+test "real Postgres runs opposite-order concurrent cross-entity moves without deadlocking and enforces unique keys" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
+        clear(config, "cross_pg_live")?
+        let app = parsed(CONCURRENT_LOCK_SPEC)
+        {
+            let init = dial(config, app)?
+            defer init.close()
+            let _ = init.apply_move("Alpha", "a1", "create", [words_in("tag", "uniq-a")], owner(1_000), .None)?
+            let _ = init.apply_move("Beta", "b1", "create", [], owner(1_001), .None)?
+            // Duplicate unique key on real Postgres returns UniqueConflict
+            assert outcome(try init.apply_move("Alpha", "a2", "create", [words_in("tag", "uniq-a")], owner(1_002), .None)) == "UniqueConflict tag"
+        }
+        // Task A locks (self=Alpha/a1, mut b=Beta/b1); Task B locks (self=Beta/b1, mut a=Alpha/a1).
+        // Canonical lock sorting acquires (Alpha, a1) then (Beta, b1) in both, preventing deadlocks!
+        let rounds: u64 = 15
+        let (r1, r2) = scope {
+            let t1 = fork {
+                let c1 = dial(config, app)?
+                defer c1.close()
+                for i in 0..rounds {
+                    let _ = c1.apply_move("Alpha", "a1", "bump_both", [input("b", .VId("b1"))], owner(2_000 + i.to_i64()), .None)?
+                }
+                true
+            }
+            let t2 = fork {
+                let c2 = dial(config, app)?
+                defer c2.close()
+                for i in 0..rounds {
+                    let _ = c2.apply_move("Beta", "b1", "bump_both", [input("a", .VId("a1"))], owner(3_000 + i.to_i64()), .None)?
+                }
+                true
+            }
+            (std.tasks.Task.join(move t1), std.tasks.Task.join(move t2))
+        }
+        assert r1? && r2?
+        let check = dial(config, app)?
+        defer check.close()
+        let a_final = check.read_record("Alpha", "a1", owner(9_000))?
+        let b_final = check.read_record("Beta", "b1", owner(9_001))?
+        assert rv_get(a_final, "v") == .Some(.VInt(30))
+        assert rv_get(b_final, "v") == .Some(.VInt(30))
+        clear(config, "cross_pg_live")?
+    }
+}

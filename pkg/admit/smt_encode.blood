@@ -91,6 +91,22 @@ priv fn obligations(
         if !mv.from.has_row() && rule.kind is .StepRule { continue }
         out.push(obligation(app, rec, mv, rule, assumed)?)
     }
+    for host in app.records {
+        for mv in host.moves {
+            for ep in mv.entity_params {
+                if ep.mutable && ep.record == rec.name {
+                    out.push(param_obligation(app, host, mv, ep, rec, rule, assumed)?)
+                }
+            }
+            if rule.kind is .Invariant {
+                for sw in mv.spawns {
+                    if sw.record == rec.name {
+                        out.push(spawn_obligation(app, host, mv, sw, rec, rule)?)
+                    }
+                }
+            }
+        }
+    }
     out
 }
 
@@ -123,7 +139,8 @@ priv fn obligation(
             s.assume(held)?
         }
     }
-    let scope = Scope { row: before, inputs: mv.inputs.clone(), ctx: true, ..no_scope() }
+    let param_prefixes = declare_entity_params(app, mv, .None, [], mut s)?
+    let scope = Scope { row: before, inputs: mv.inputs.clone(), ctx: true, param_prefixes, ..no_scope() }
     for g in mv.guards {
         let open = try encode_condition(app, rec, scope, g.expr, mut s)
         s.assume(open)?
@@ -165,12 +182,261 @@ priv fn encode_rule(
 
 /// Any row at all whose status is one of `allowed`.
 priv fn declare_row(mut s: Script, rec: temper_ir.RecordIr, allowed: Vec<str>) fails { SmtEncodeError } {
-    s.declare("cur_status", "before.${rec.status_field}", .Status, rec.statuses)
+    declare_row_at(mut s, "cur", "before", rec, allowed)?
+}
+
+priv fn declare_row_at(
+    mut s: Script, prefix: str, says: str, rec: temper_ir.RecordIr, allowed: Vec<str>,
+) fails { SmtEncodeError } {
+    let status_sym = "${prefix}_status"
+    s.declare(status_sym, "$says.${rec.status_field}", .Status, rec.statuses)
     let places = [status_tag(rec, name)? for name in allowed]
     let any = "false"
-    for tag in places { any = "(or $any (= cur_status $tag))" }
+    for tag in places { any = "(or $any (= $status_sym $tag))" }
     s.assert(any)
-    for f in rec.fields { declare_field(mut s, "cur", "before", rec, f)? }
+    for f in rec.fields { declare_field(mut s, prefix, says, rec, f)? }
+}
+
+/// Declares symbolic rows for every entity parameter of `mv`, constrained by each foreign record's
+/// invariants (or `target_assumed` for `target_param`).
+priv fn declare_entity_params(
+    app: temper_ir.AppIr,
+    mv: temper_ir.MoveIr,
+    target_param: Option<str>,
+    target_assumed: Vec<temper_ir.RuleIr>,
+    mut s: Script,
+) -> Vec<(str, str, str)> fails { SmtEncodeError } {
+    let out: Vec<(str, str, str)> = []
+    for i in 0..mv.entity_params.len() {
+        let ep = mv.entity_params[i]
+        let .Some(trec) = app.find_record(ep.record) else {
+            fail .Malformed("unknown entity parameter record `${ep.record}`")
+        }
+        let prefix = "ep_$i"
+        declare_row_at(mut s, prefix, ep.param, trec, trec.statuses)?
+        let invs = if target_param == Option.Some(ep.param.clone()) { target_assumed.clone() } else { invariants_of(app, trec) }
+        for inv in invs {
+            let held = try encode_condition(app, trec, Scope { row: prefix.clone(), ..no_scope() }, inv.expr, mut s)
+            s.assume(held)?
+        }
+        out.push((ep.param.clone(), trec.name.clone(), prefix))
+    }
+    out
+}
+
+/// Whether a mutable entity parameter update in `host.mv` can break `rule` on `target_rec`.
+priv fn param_obligation(
+    app: temper_ir.AppIr,
+    host: temper_ir.RecordIr,
+    mv: temper_ir.MoveIr,
+    ep: temper_ir.EntityParamIr,
+    target_rec: temper_ir.RecordIr,
+    rule: temper_ir.RuleIr,
+    assumed: Vec<temper_ir.RuleIr>,
+) -> SmtObligation fails { SmtEncodeError } {
+    let s = Script { text: "(set-option :produce-models true)\n(set-logic ALL)\n", named: 0, vars: [], untold: [] }
+    for d in mv.inputs { declare_field(mut s, "in", "input", host, d)? }
+    declare_ctx(mut s)
+    let before: str = if mv.from.has_row() { "cur" } else { "" }
+    if mv.from.has_row() {
+        let allowed = mv.from.statuses()
+        let sound = true
+        if mv.from is .Opening(_) && host.initial_row is .Some(row) {
+            allowed.push(row.status.clone())
+            sound = temper_step.check_invariants(app, host.name, row) is .Ok(broken) && broken.is_empty()
+        }
+        declare_row(mut s, host, allowed)?
+        if !sound { s.leave_out("the rules of `${host.name}`") }
+        for r in invariants_of(app, host) {
+            if !sound { break }
+            let held = try encode_rule(app, host, r, mut s)
+            s.assume(held)?
+        }
+    }
+    let param_prefixes = declare_entity_params(app, mv, .Some(ep.param.clone()), assumed, mut s)?
+    let .Some(found_ep) = param_prefixes.find({ p => p.0 == ep.param }) else {
+        fail .Malformed("missing entity parameter `${ep.param}`")
+    }
+    let ep_prefix = found_ep.2.clone()
+    let scope = Scope { row: before, inputs: mv.inputs.clone(), ctx: true, param_prefixes, ..no_scope() }
+    for g in mv.guards {
+        let open = try encode_condition(app, host, scope, g.expr, mut s)
+        s.assume(open)?
+    }
+    let status = "${ep_prefix}_status"
+    if ep.next_status is .Some(id) {
+        match move (try encode_expr(app, host, scope, id, mut s)) {
+            .Ok(t) => {
+                if !(t.kind is .Plain(.Status)) { fail .Malformed("${mv.name} sets ${ep.param}'s status to ${t.kind.word()}") }
+                s.assert(t.ok)
+                status = t.val.clone()
+            },
+            .Err(.Unsupported(what)) => {
+                s.leave_out(what)
+                s.declare("any_status", "any.${target_rec.status_field}", .Status, target_rec.statuses)
+                status = "any_status"
+            },
+            .Err(e) => fail e.clone(),
+        }
+    }
+    s.define("next_status", "after.${target_rec.status_field}", .Status, status, target_rec.statuses)
+    s.assert("(and (<= 0 next_status) (< next_status ${target_rec.statuses.len()}))")
+    let written = Map.new<str, Term>()
+    for u in ep.updates {
+        let .Some(f) = target_rec.find_field(u.field) else {
+            fail .Malformed("${mv.name} writes ${ep.param}.${u.field}, which is no field of ${target_rec.name}")
+        }
+        match move (try written_term(app, host, scope, f, u.expr, mut s)) {
+            .Ok(t) => { written.insert(u.field.clone(), t) },
+            .Err(.Unsupported(what)) => {
+                s.leave_out(what)
+                declare_field(mut s, "any", "any", target_rec, f)?
+                if is_told(f.ty) { written.insert(u.field.clone(), field_term(target_rec.fields, "any", f.name)?) }
+            },
+            .Err(e) => fail e.clone(),
+        }
+    }
+    for f in target_rec.fields {
+        if !is_told(f.ty) { continue }
+        let sym = field_symbol("next", f.name)?
+        let label = "after.${f.name}"
+        let t = match written.get_cloned(f.name) {
+            .Some(t) => t,
+            .None => field_term(target_rec.fields, ep_prefix, f.name)?,
+        }
+        let names = names_for(target_rec, t.kind)
+        match t.kind {
+            .Plain(sort) => s.define(sym, label, sort, t.val, names),
+            .Opt(held) => {
+                s.define("$sym.some", "$label.some", .Bool, t.some, [])
+                if held is .Some(sort) { s.define("$sym.val", "$label.val", sort, t.val, names) }
+            },
+        }
+    }
+    let goal = if rule.kind is .Invariant {
+        encode_condition(app, target_rec, Scope { row: "next", ..no_scope() }, rule.expr, mut s)?
+    } else {
+        encode_condition(app, target_rec, Scope { old_row: ep_prefix, new_row: "next", ctx: true, ..no_scope() }, rule.expr, mut s)?
+    }
+    s.assert("(not $goal)")
+    s.text.push("(check-sat)\n")
+    let Script { text, vars, untold, .. } = move s
+    SmtObligation {
+        record_name: target_rec.name.clone(),
+        move_name: "${host.name}.${mv.name}(mut ${ep.param})",
+        rule_name: rule.name.clone(),
+        sentence: rule.sentence.clone(),
+        vars: [v.clone() for v in vars if !v.symbol.starts_with("ctx_") || is_read(text, v.symbol)],
+        script: text,
+        untold,
+    }
+}
+
+/// Whether spawning `target_rec` in `host.mv` can break invariant `rule`.
+priv fn spawn_obligation(
+    app: temper_ir.AppIr,
+    host: temper_ir.RecordIr,
+    mv: temper_ir.MoveIr,
+    sw: temper_ir.SpawnWrite,
+    target_rec: temper_ir.RecordIr,
+    rule: temper_ir.RuleIr,
+) -> SmtObligation fails { SmtEncodeError } {
+    let s = Script { text: "(set-option :produce-models true)\n(set-logic ALL)\n", named: 0, vars: [], untold: [] }
+    for d in mv.inputs { declare_field(mut s, "in", "input", host, d)? }
+    declare_ctx(mut s)
+    let before: str = if mv.from.has_row() { "cur" } else { "" }
+    if mv.from.has_row() {
+        let allowed = mv.from.statuses()
+        let sound = true
+        if mv.from is .Opening(_) && host.initial_row is .Some(row) {
+            allowed.push(row.status.clone())
+            sound = temper_step.check_invariants(app, host.name, row) is .Ok(broken) && broken.is_empty()
+        }
+        declare_row(mut s, host, allowed)?
+        if !sound { s.leave_out("the rules of `${host.name}`") }
+        for r in invariants_of(app, host) {
+            if !sound { break }
+            let held = try encode_rule(app, host, r, mut s)
+            s.assume(held)?
+        }
+    }
+    let param_prefixes = declare_entity_params(app, mv, .None, [], mut s)?
+    let scope = Scope { row: before, inputs: mv.inputs.clone(), ctx: true, param_prefixes, ..no_scope() }
+    for g in mv.guards {
+        let open = try encode_condition(app, host, scope, g.expr, mut s)
+        s.assume(open)?
+    }
+    if sw.cond is .Some(cond) {
+        let open = try encode_condition(app, host, scope, cond, mut s)
+        s.assume(open)?
+    }
+    let written = Map.new<str, Term>()
+    let status = ""
+    if app.exprs.node(sw.row) is .MakeRecord(parts) {
+        for part in parts {
+            if part.field == target_rec.status_field || part.field == "status" {
+                match move (try encode_expr(app, host, scope, part.expr, mut s)) {
+                    .Ok(t) => {
+                        if t.kind is .Plain(.Status) { s.assert(t.ok); status = t.val.clone() }
+                    },
+                    .Err(.Unsupported(what)) => s.leave_out(what),
+                    .Err(e) => fail e.clone(),
+                }
+            } else if target_rec.find_field(part.field) is .Some(f) {
+                match move (try written_term(app, host, scope, f, part.expr, mut s)) {
+                    .Ok(t) => { written.insert(part.field.clone(), t) },
+                    .Err(.Unsupported(what)) => {
+                        s.leave_out(what)
+                        declare_field(mut s, "any", "any", target_rec, f)?
+                        if is_told(f.ty) { written.insert(f.name.clone(), field_term(target_rec.fields, "any", f.name)?) }
+                    },
+                    .Err(e) => fail e.clone(),
+                }
+            }
+        }
+    } else {
+        s.leave_out("a dynamically computed spawned record")
+    }
+    if status.is_empty() {
+        s.declare("any_status", "any.${target_rec.status_field}", .Status, target_rec.statuses)
+        status = "any_status"
+    }
+    s.define("next_status", "after.${target_rec.status_field}", .Status, status, target_rec.statuses)
+    s.assert("(and (<= 0 next_status) (< next_status ${target_rec.statuses.len()}))")
+    for f in target_rec.fields {
+        if !is_told(f.ty) { continue }
+        let sym = field_symbol("next", f.name)?
+        let label = "after.${f.name}"
+        let t = match written.get_cloned(f.name) {
+            .Some(t) => t,
+            .None => {
+                s.leave_out("an unprovided spawned field `${f.name}`")
+                declare_field(mut s, "any", "any", target_rec, f)?
+                field_term(target_rec.fields, "any", f.name)?
+            },
+        }
+        let names = names_for(target_rec, t.kind)
+        match t.kind {
+            .Plain(sort) => s.define(sym, label, sort, t.val, names),
+            .Opt(held) => {
+                s.define("$sym.some", "$label.some", .Bool, t.some, [])
+                if held is .Some(sort) { s.define("$sym.val", "$label.val", sort, t.val, names) }
+            },
+        }
+    }
+    let goal = encode_condition(app, target_rec, Scope { row: "next", ..no_scope() }, rule.expr, mut s)?
+    s.assert("(not $goal)")
+    s.text.push("(check-sat)\n")
+    let Script { text, vars, untold, .. } = move s
+    SmtObligation {
+        record_name: target_rec.name.clone(),
+        move_name: "${host.name}.${mv.name}(spawn ${target_rec.name})",
+        rule_name: rule.name.clone(),
+        sentence: rule.sentence.clone(),
+        vars: [v.clone() for v in vars if !v.symbol.starts_with("ctx_") || is_read(text, v.symbol)],
+        script: text,
+        untold,
+    }
 }
 
 /// Defines the row `mv` leaves as `next_..`, every value of it read on the row before.
@@ -496,9 +762,10 @@ priv struct Scope {
     priv new_row: str,
     priv inputs: Vec<temper_ir.FieldDecl>,
     priv ctx: bool,
+    priv param_prefixes: Vec<(str, str, str)> = [],
 }
 
-priv fn no_scope() -> Scope { Scope { row: "", old_row: "", new_row: "", inputs: [], ctx: false } }
+priv fn no_scope() -> Scope { Scope { row: "", old_row: "", new_row: "", inputs: [], ctx: false, param_prefixes: [] } }
 
 /// That the condition `id` has a value, and it is true.
 priv fn encode_condition(
@@ -519,7 +786,7 @@ priv fn encode_expr(
     parts.sort_by { a, b => a.index().cmp(b.index()) }
     let done = Map.new<temper_ir.ExprId, Term>()
     for at in parts {
-        let t = encode_node(rec, scope, app.exprs.node(at), done)?
+        let t = encode_node(app, rec, scope, app.exprs.node(at), done)?
         t.some = s.short(.Bool, t.some.clone())
         t.ok = s.short(.Bool, t.ok.clone())
         if t.kind.sort() is .Some(sort) { t.val = s.short(sort, t.val.clone()) }
@@ -533,7 +800,7 @@ priv fn term_of(done: Map<temper_ir.ExprId, Term>, id: temper_ir.ExprId) -> view
 }
 
 priv fn encode_node(
-    rec: temper_ir.RecordIr, scope: Scope, node: temper_ir.ExprNode, done: Map<temper_ir.ExprId, Term>,
+    app: temper_ir.AppIr, rec: temper_ir.RecordIr, scope: Scope, node: temper_ir.ExprNode, done: Map<temper_ir.ExprId, Term>,
 ) -> Term fails { SmtEncodeError } {
     match node {
         .Lit(v) => literal(rec, v)?,
@@ -590,6 +857,36 @@ priv fn encode_node(
         .Local { .. } | .Each { .. } | .Fold { .. } => fail .Unsupported("each item of a collection"),
         .Format { .. } | .AsText(_) => fail .Unsupported("a text made from values"),
         .ChildRows { .. } | .ChildId { .. } => fail .Unsupported("the records kept under another"),
+        .ParamField { param, field } => {
+            let .Some(found) = scope.param_prefixes.find({ p => p.0 == param }) else {
+                fail .Malformed("something reads entity parameter `$param` where there is none")
+            }
+            let .Some(trec) = app.find_record(found.1) else {
+                fail .Malformed("unknown entity parameter record `${found.1}`")
+            }
+            field_term(trec.fields, found.2, field)?
+        },
+        .ParamStatus(param) => {
+            let .Some(found) = scope.param_prefixes.find({ p => p.0 == param }) else {
+                fail .Malformed("something reads entity parameter `$param` where there is none")
+            }
+            plain(.Status, "${found.2}_status")
+        },
+        .RecordStatusLit { record, status } => {
+            let .Some(trec) = app.find_record(record) else {
+                fail .Malformed("unknown record `$record`")
+            }
+            plain(.Status, "${status_tag(trec, status)?}")
+        },
+        .AsId { expr, .. } => {
+            let t = term_of(done, expr)?
+            if t.kind is .Plain(.Str) | .Plain(.Id) {
+                Term { kind: .Plain(.Id), val: t.val.clone(), some: "true", ok: t.ok.clone() }
+            } else {
+                fail .Malformed("expected a text or id and got ${t.kind.word()}")
+            }
+        },
+        .IntRange { .. } => fail .Unsupported("a range"),
     }
 }
 

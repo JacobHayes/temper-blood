@@ -131,7 +131,8 @@ priv fn walk_record(
     let sampled = [rec.moves[m].name.clone() for m in 0..plans.len() if plans[m].sampled]
     // What a child does by itself between two moves is not walked with the moves that read it.
     let apart = app.records.any { c => c.parent() is .Some(parent) && parent == rec.name && !c.moves.is_empty() }
-    let exhaustive = !w.seen.is_empty() && real.is_none() && !w.full && !deep && !out_of_tries && sampled.is_empty() && !given.partly && !apart
+    let cross_param = rec.moves.any { m => !m.entity_params.is_empty() }
+    let exhaustive = !w.seen.is_empty() && real.is_none() && !w.full && !deep && !out_of_tries && sampled.is_empty() && !given.partly && !apart && !cross_param
     for its in w.kept {
         kept.retain { k => k.record != its.record }
         kept.push(Kept { partly: !exhaustive, ..its.clone() })
@@ -241,7 +242,7 @@ priv fn expand(
                 continue
             }
             // Where the plan holds every mix there is, or its first one goes through, its own are tried.
-            let open = !plan.sampled || fails_at(app, plan, from, ctx, plan.inputs[0], mut w.cost).is_none()
+            let open = !plan.sampled || !mv.entity_params.is_empty() || fails_at(app, plan, from, ctx, plan.inputs[0], mut w.cost).is_none()
             if open {
                 for i in 0..plan.inputs.len() {
                     make(app, rec, plans, config, from, Arrival { input_at: i, ..arrival }, ctx, plan.inputs[i], real, mut w, mut sent)?
@@ -278,9 +279,90 @@ priv fn make(
     move arrival: Arrival, ctx: temper_ir.Ctx, input: Vec<temper_ir.FieldVal>, real: Option<Real>, mut w: Walk, mut sent: Vec<Sent>,
 ) fails { AdmitError } {
     let mv = rec.moves[arrival.move_at]
+    if mv.entity_params.is_empty() {
+        make_with_params(app, rec, plans, config, from, arrival, ctx, input, [], real, mut w, mut sent)?
+        return
+    }
+    for ep_rows in param_row_mixes(app, mv) {
+        make_with_params(app, rec, plans, config, from, arrival.clone(), ctx, input, ep_rows, real, mut w, mut sent)?
+    }
+}
+
+/// Sample valid rows for each entity parameter of `mv` so BFS explores cross-record guards and mutations.
+priv fn param_row_mixes(app: temper_ir.AppIr, mv: temper_ir.MoveIr) -> Vec<Vec<temper_step.ParamRow>> {
+    let mixes: Vec<Vec<temper_step.ParamRow>> = [[]]
+    for ep in mv.entity_params {
+        let .Some(trec) = app.find_record(ep.record) else { return [] }
+        let cands = sample_param_rows(app, trec, ep.param)
+        if cands.is_empty() { return [] }
+        let next: Vec<Vec<temper_step.ParamRow>> = []
+        for m in mixes {
+            for c in cands {
+                if next.len() >= 12 { break }
+                let row = m.clone()
+                row.push(c.clone())
+                next.push(row)
+            }
+            if next.len() >= 12 { break }
+        }
+        mixes = next
+    }
+    mixes
+}
+
+priv fn sample_param_rows(app: temper_ir.AppIr, trec: temper_ir.RecordIr, param_name: str) -> Vec<temper_step.ParamRow> {
+    let out: Vec<temper_step.ParamRow> = []
+    let sample_id = "param_$param_name"
+    let int_seeds: Vec<i64> = [0, 1, 2]
+    if trec.initial_row is .Some(init_row) {
+        if temper_step.check_invariants(app, trec.name, init_row) is .Ok(b) && b.is_empty() {
+            out.push(temper_step.ParamRow { param: param_name.clone(), record: trec.name.clone(), id: sample_id.clone(), row: init_row.clone() })
+        }
+    }
+    for st in trec.statuses {
+        for seed in int_seeds {
+            if out.len() >= 6 { return out }
+            let row = temper_ir.Row.new(st)
+            for f in trec.fields {
+                row.set(f.name, sample_val_for(f.ty, trec, seed))
+            }
+            if out.any({ p => p.row == row }) { continue }
+            if temper_step.check_invariants(app, trec.name, row) is .Ok(b) && b.is_empty() {
+                out.push(temper_step.ParamRow { param: param_name.clone(), record: trec.name.clone(), id: sample_id.clone(), row })
+            }
+        }
+    }
+    out
+}
+
+priv fn sample_val_for(ty: temper_ir.FieldType, trec: temper_ir.RecordIr, seed: i64) -> temper_ir.Value {
+    match ty {
+        .TInt | .TMillis => .VInt(seed),
+        .TTime => .VTime(seed * 1000),
+        .TBool => .VBool(seed > 0),
+        .TStr => .VStr("s"),
+        .TStatus => .VStatus(if trec.statuses.is_empty() { "" } else { trec.statuses[0].clone() }),
+        .TId(_) => .VId("id1"),
+        .TUser => .VUser("u1"),
+        .TBlob => .VStr("h"),
+        .TOpt(_) => .VNone,
+        .TList(_) => .VList([]),
+        .TSet(_) => .VSet([]),
+        .TMap(_, _) => .VMap([]),
+        .TSum { cases, .. } => if cases.is_empty() { .VNone } else { .VSum { tag: cases[0].tag.clone(), payload: .None } },
+        .TRecord(fields) => .VRecord([temper_ir.FieldVal { name: f.name.clone(), value: sample_val_for(f.ty, trec, seed) } for f in fields]),
+    }
+}
+
+priv fn make_with_params(
+    app: temper_ir.AppIr, rec: temper_ir.RecordIr, plans: Vec<MovePlan>, config: AdmitConfig, from: Before,
+    move arrival: Arrival, ctx: temper_ir.Ctx, input: Vec<temper_ir.FieldVal>, ep_rows: Vec<temper_step.ParamRow>,
+    real: Option<Real>, mut w: Walk, mut sent: Vec<Sent>,
+) fails { AdmitError } {
+    let mv = rec.moves[arrival.move_at]
     let old = from.state
     w.cost.tries += 1
-    let done = match move temper_step.step_move_counted(app, rec.name, old.row, mv.name, input, ctx, mut w.cost.steps, from.tables) {
+    let done = match move temper_step.step_move_counted(app, rec.name, old.row, mv.name, input, ctx, mut w.cost.steps, from.tables, ep_rows) {
         .Ok(done) => done,
         .Err(why) => {
             if is_refusal(why) { return }
@@ -291,7 +373,7 @@ priv fn make(
     for c in done.children { if c.makes == old.children.any({ was => was.record == c.record && was.id == c.id }) { return } }
     let owed: Vec<str> = if real.is_some() { owed_after(old.owed, done) } else { [] }
     if real.is_some() { add_sent(app, done, mut sent) }
-    let temper_step.StepOutcome { next_row: next, children: changes, .. } = move done
+    let temper_step.StepOutcome { next_row: next, children: changes, param_writes, spawns, .. } = move done
     w.transitions += 1
     w.made[arrival.move_at] = true
     if plans[arrival.move_at].sampled && !w.seeds[arrival.move_at].any({ s => s.status == next.status }) {
@@ -305,6 +387,20 @@ priv fn make(
     if before is .Some(old_row) {
         w.from_a_row += 1
         let broken = temper_step.check_step_rules_counted(app, rec.name, old_row, next, ctx, mut w.cost.steps)
+        fail_if_broken(broken, rec, plans, w, last)?
+    }
+    // Check invariants and step rules on mutated entity parameters and spawned records.
+    for pw in param_writes {
+        if ep_rows.find({ p => p.param == pw.param }) is .Some(before_pr) {
+            let own = temper_ir.Ctx { own_id: pw.id.clone(), ..ctx.clone() }
+            let broken = temper_step.check_step_rules_counted(app, pw.record, before_pr.row, pw.row, own, mut w.cost.steps)
+            fail_if_broken(broken, rec, plans, w, last)?
+        }
+        let broken = temper_step.check_invariants_counted(app, pw.record, pw.row, mut w.cost.steps)
+        fail_if_broken(broken, rec, plans, w, last)?
+    }
+    for sp in spawns {
+        let broken = temper_step.check_invariants_counted(app, sp.record, sp.row, mut w.cost.steps)
         fail_if_broken(broken, rec, plans, w, last)?
     }
     keep_children(app, rec, plans, config, from.state.children, changes, ctx, real.is_some(), last, mut w)?
@@ -368,7 +464,9 @@ priv fn starts_from(from: temper_ir.MoveFrom, row: Option<temper_ir.Row>) -> boo
 /// when no message came, or for something that isn't there.
 priv fn is_refusal(why: temper_step.StepRefusal) -> bool {
     match why {
-        .GuardFailed { .. } | .WrongPlace { .. } | .ChildExists { .. } | .NoSuchChild { .. } | .NotItsChild { .. } | .Eval(.IntOverflow) => true,
+        .GuardFailed { .. } | .WrongPlace { .. } | .ChildExists { .. } | .NoSuchChild { .. } | .NotItsChild { .. }
+        | .MissingEntityParam { .. } | .AliasedMutableParam { .. } | .SpawnExists { .. } | .FanoutExceeded { .. }
+        | .Eval(.IntOverflow) | .Eval(.BadId(_)) | .Eval(.MissingParam(_)) => true,
         .Eval(e) => e.is_refusal(),
         _ => false,
     }
@@ -389,12 +487,23 @@ priv fn fail_if_broken(
     w: Walk,
     last: Last,
 ) -> () fails { AdmitError } {
+    fail_if_broken_for(broken, rec.name, rec, plans, w, last)?
+}
+
+priv fn fail_if_broken_for(
+    broken: Result<Vec<temper_step.RuleViolation>, temper_step.EvalError>,
+    broken_record: str,
+    rec: temper_ir.RecordIr,
+    plans: Vec<MovePlan>,
+    w: Walk,
+    last: Last,
+) -> () fails { AdmitError } {
     match broken {
         .Err(e) => fail eval_error(rec.name, rec.moves[last.arrival.move_at].name, "a rule: ${std.text.show(e)}"),
         .Ok(rules) => {
             if rules.is_empty() { return }
             fail .RuleViolated(Counterexample {
-                record_name: rec.name.clone(),
+                record_name: broken_record.clone(),
                 rule_name: rules[0].rule_name.clone(),
                 sentence: rules[0].sentence.clone(),
                 trace: trace_to(rec, plans, w, last),

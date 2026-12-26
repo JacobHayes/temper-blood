@@ -90,6 +90,7 @@ priv fn reaches(f: temper_ir.FollowOn, records: Vec<str>) -> bool {
     match f {
         .SendToRecord { target_record, .. } => records.contains(target_record),
         .If { then_f, else_f, .. } => then_f.any({ g => reaches(g, records) }) || else_f.any({ g => reaches(g, records) }),
+        .ForEach { body, .. } => body.any({ g => reaches(g, records) }),
         _ => false,
     }
 }

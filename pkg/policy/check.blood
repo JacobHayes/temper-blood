@@ -279,7 +279,30 @@ priv fn check_wiring(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, r: temper_
             report(mut out, "UnknownStatus", "Timer `${t.name}` runs while in `${t.while_in}`, which is not a status of ${r.name}.")
         }
     }
-    for m in r.moves { check_follow(mut out, app, r, m.follow, "Move `${m.name}` of ${r.name}") }
+    for key in r.unique_keys {
+        if key.is_empty() {
+            report(mut out, "UnknownField", "Unique key on ${r.name} must name at least one field.")
+        }
+        for fname in key {
+            if fname != r.status_field && r.find_field(fname).is_none() {
+                report(mut out, "UnknownField", "Unique key on ${r.name} names unknown field `$fname`.")
+            }
+        }
+    }
+    for m in r.moves {
+        let user = "Move `${m.name}` of ${r.name}"
+        for ep in m.entity_params {
+            if app.find_record(ep.record).is_none() {
+                report(mut out, "UnknownRecord", "$user locks parameter `${ep.param}` of `${ep.record}`, which is not a record of this automaton.")
+            }
+        }
+        for sp in m.spawns {
+            if app.find_record(sp.record).is_none() {
+                report(mut out, "UnknownRecord", "$user spawns `${sp.record}`, which is not a record of this automaton.")
+            }
+        }
+        check_follow(mut out, app, r, m.follow, user)
+    }
 }
 
 priv fn check_follow(
@@ -317,6 +340,14 @@ priv fn check_follow(
             .If { then_f, else_f, .. } => {
                 check_follow(mut out, app, r, then_f, user)
                 check_follow(mut out, app, r, else_f, user)
+            },
+            .ForEach { body, spawns, .. } => {
+                for sp in spawns {
+                    if app.find_record(sp.record).is_none() {
+                        report(mut out, "UnknownRecord", "$user spawns `${sp.record}`, which is not a record of this automaton.")
+                    }
+                }
+                check_follow(mut out, app, r, body, user)
             },
         }
     }

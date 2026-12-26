@@ -115,6 +115,16 @@ pub enum ExprNode {
     ChildRows { record: str, ty: FieldType },
     /// The id of the record that is kept under the record `parent` by the name `part`.
     ChildId { parent: ExprId, part: ExprId },
+    /// A field of a locked entity parameter `param` before the move.
+    ParamField { param: str, field: str },
+    /// The status of a locked entity parameter `param` before the move.
+    ParamStatus(str),
+    /// A status literal belonging to another record type `record`.
+    RecordStatusLit { record: str, status: str },
+    /// Converts a string or id expression into an id of `record`.
+    AsId { record: str, expr: ExprId },
+    /// A bounded integer range `start..end` (or `start..=end` when `inclusive`), evaluated to a list of ints.
+    IntRange { start: ExprId, end: ExprId, inclusive: bool },
 }
 
 /// Every expression of an automaton, flat. A node's operands are always pushed before it, so an
@@ -147,7 +157,8 @@ pub fn ExprPool.push(mut p: ExprPool, move node: ExprNode) -> ExprId {
 /// The nodes `n` is made of, in the order they are written.
 pub fn ExprNode.operands(n: ExprNode) -> Vec<ExprId> {
     match n {
-        .Lit(_) | .RowField(_) | .RowStatus | .InputField(_) | .OldField(_) | .OldStatus | .NewField(_) | .NewStatus | .ChildRows { .. } => [],
+        .Lit(_) | .RowField(_) | .RowStatus | .InputField(_) | .OldField(_) | .OldStatus | .NewField(_) | .NewStatus | .ChildRows { .. }
+        | .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } => [],
         .CtxActingFor | .CtxUser | .CtxNow | .CtxOwnId | .CtxSender | .CtxMintedId | .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => [],
         // What a parameter stands for is an operand of the node that binds it.
         .Local { .. } => [],
@@ -183,5 +194,7 @@ pub fn ExprNode.operands(n: ExprNode) -> Vec<ExprId> {
         .Fold { coll, init, body, .. } => [coll, init, body],
         .Format { parts, .. } => parts.clone(),
         .ChildId { parent, part } => [parent, part],
+        .AsId { expr, .. } => [expr],
+        .IntRange { start, end, .. } => [start, end],
     }
 }

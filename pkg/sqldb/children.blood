@@ -29,21 +29,252 @@ priv fn read_children<E>(here: Here, rec: temper_ir.RecordIr, called: str, id: s
     out
 }
 
-/// `make`, with the records under this one that the move reads, and those that it writes there. A refusal of any of
-/// them is one of the move.
+/// An entity parameter row that has been locked and loaded for a move.
+priv struct LockedParam {
+    priv param: str,
+    priv record: str,
+    priv id: str,
+    priv mutable: bool,
+    priv stored: Stored,
+}
+
+/// The result of acquiring all row locks for a move in canonical sorted `(record, id)` order.
+priv struct LockedMove {
+    priv self_stored: Option<Stored>,
+    priv params: Vec<LockedParam>,
+    priv refused: Option<Refusal>,
+}
+
+/// Acquire locks for `self` (`FOR UPDATE`) and all `mv.entity_params` (`FOR SHARE` or `FOR UPDATE`)
+/// in canonical sorted `(record, id)` order, deduplicating targets and escalating `Share` -> `Update`.
+priv fn lock_for_move<E>(
+    here: Here, rec: temper_ir.RecordIr, id: str, called: str, inputs: Vec<temper_ir.FieldVal>,
+    lock: bool, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E,
+) -> LockedMove fails { StoreError, E } {
+    let targets: Vec<(str, str, LockMode)> = [(rec.name.clone(), id.clone(), if lock { .Update } else { .None })]
+    let param_ids: Vec<(temper_ir.EntityParamIr, str)> = []
+    let refused: Option<Refusal> = .None
+    if rec.find_wire_move(called) is .Some(mv) && !mv.entity_params.is_empty() {
+        let mut_targets: Vec<(str, str)> = [(rec.name.clone(), id.clone())]
+        for ep in mv.entity_params {
+            let pid_opt: Option<str> = .None
+            for iv in inputs {
+                if iv.name == ep.param {
+                    match iv.value {
+                        .VId(s) | .VStr(s) => { pid_opt = .Some(s.clone()) },
+                        _ => {},
+                    }
+                }
+            }
+            let .Some(pid) = pid_opt else { continue }
+            if ep.mutable {
+                if mut_targets.contains((ep.record.clone(), pid.clone())) {
+                    if refused.is_none() {
+                        refused = .Some(refusal(.InputRefused, "cannot pass ${ep.record} `$pid` as two mutable targets in `${mv.name}`", ep.param))
+                    }
+                } else {
+                    mut_targets.push((ep.record.clone(), pid.clone()))
+                }
+            }
+            param_ids.push((ep.clone(), pid.clone()))
+            let want: LockMode = if !lock { .None } else if ep.mutable { .Update } else { .Share }
+            let merged = false
+            for i in 0..targets.len() {
+                if targets[i].0 == ep.record && targets[i].1 == pid {
+                    if want is .Update { targets[i].2 = .Update }
+                    merged = true
+                    break
+                }
+            }
+            if !merged { targets.push((ep.record.clone(), pid, want)) }
+        }
+    }
+    if targets.len() > 1 {
+        targets.sort_by { a, b =>
+            let c = a.0.cmp(b.0)
+            if c == .Equal { a.1.cmp(b.1) } else { c }
+        }
+    }
+    let loaded: Vec<(str, str, Option<Stored>)> = []
+    for (trec_name, tid, mode) in targets {
+        let trec = here.record(trec_name)?
+        let got = read_first(trec, ask(here.load_mode(trec, tid, mode))?)?
+        loaded.push((trec_name.clone(), tid.clone(), got))
+    }
+    let self_stored: Option<Stored> = .None
+    for (trec_name, tid, got) in loaded {
+        if trec_name == rec.name && tid == id { self_stored = got.clone(); break }
+    }
+    let params: Vec<LockedParam> = []
+    for (ep, pid) in param_ids {
+        let found: Option<Stored> = .None
+        for (trec_name, tid, got) in loaded {
+            if trec_name == ep.record && tid == pid { found = got.clone(); break }
+        }
+        match found {
+            .Some(st) => params.push(LockedParam { param: ep.param.clone(), record: ep.record.clone(), id: pid.clone(), mutable: ep.mutable, stored: st }),
+            .None => if refused.is_none() {
+                refused = .Some(refusal(.NotFound, "there is no ${ep.record} `$pid`", ep.param))
+            },
+        }
+    }
+    LockedMove { self_stored, params, refused }
+}
+
+/// Extract SQL parameter tuple for a unique key on `rec` from `row`, or `.None` if any column is NULL.
+priv fn unique_key_params(rec: temper_ir.RecordIr, row: temper_ir.Row, cols: Vec<str>) -> Option<Vec<SqlParam>> {
+    let params: Vec<SqlParam> = []
+    for c in cols {
+        let p: SqlParam = if c == rec.status_field {
+            .Text(row.status.clone())
+        } else {
+            let f = rec.find_field(c)?
+            let v = row.get(c)?
+            to_param(v, f.ty)
+        }
+        if p is .Null { return .None }
+        params.push(p)
+    }
+    .Some(params)
+}
+
+/// Check all `@temper.unique` constraints for `(rec, id, row)` against the database and against other
+/// records being written in the same transaction (`batch`).
+priv fn check_unique_keys<E>(
+    here: Here, rec: temper_ir.RecordIr, id: str, row: temper_ir.Row,
+    batch: Vec<(str, str, temper_ir.Row)>,
+    ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E,
+) -> Option<Refusal> fails { StoreError, E } {
+    if rec.unique_keys.is_empty() { return .None }
+    for cols in rec.unique_keys {
+        let .Some(vals) = unique_key_params(rec, row, cols) else { continue }
+        for (brec, bid, brow) in batch {
+            if brec != rec.name || bid == id { continue }
+            if unique_key_params(rec, brow, cols) is .Some(bvals) && bvals == vals {
+                let key_names = std.text.join(cols, ", ")
+                return .Some(refusal(.UniqueConflict, "${rec.name} already has a record with that ($key_names)", key_names))
+            }
+        }
+        let w = Writer { dialect: here.dialect }
+        w.push("SELECT \"id\" FROM ${here.table(rec.name)} WHERE ")
+        for i in 0..cols.len() {
+            if i > 0 { w.push(" AND ") }
+            w.push("${column(cols[i], here.dialect)} = ")
+            w.bind(vals[i].clone())
+        }
+        w.push(" AND \"id\" != ")
+        w.bind(.Text(id.clone()))
+        w.push(" LIMIT 1")
+        let hits = ask(w.done())?
+        if !hits.is_empty() {
+            let key_names = std.text.join(cols, ", ")
+            return .Some(refusal(.UniqueConflict, "${rec.name} already has a record with that ($key_names)", key_names))
+        }
+    }
+    .None
+}
+
+/// `make`, with the records under this one that the move reads, and those that it writes there,
+/// plus any mutated entity parameters and atomically spawned records. A refusal of any of them is one of the move.
 priv fn attempt<E>(
     here: Here, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, rec: temper_ir.RecordIr, id: str, stored: Option<Stored>, called: str, inputs: Vec<temper_ir.FieldVal>, ctx: temper_ir.Ctx,
     lock: bool, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E,
+    locked_params: Vec<LockedParam> = [],
 ) -> Result<(Made, Vec<Child>), Refusal> fails { StoreError, E } {
     let tables = read_children<E>(here, rec, called, id, lock, { q => ask(q)? })?
-    let made = match move (try make(here.app, live, past, rec, id, stored, called, inputs, ctx, tables)) { .Ok(m) => m, .Err(why) => return .Err(why) }
-    let children: Vec<Child> = []
+    let param_rows: Vec<temper_step.ParamRow> = [
+        temper_step.ParamRow { param: lp.param.clone(), record: lp.record.clone(), id: lp.id.clone(), row: lp.stored.row.clone() }
+        for lp in locked_params
+    ]
+    let made = match move (try make(here.app, live, past, rec, id, stored, called, inputs, ctx, tables, param_rows)) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    let staged: Vec<Child> = []
+    let batch: Vec<(str, str, temper_ir.Row)> = [(rec.name.clone(), id.clone(), made.outcome.next_row.clone())]
+
     for c in made.outcome.children {
         let child = here.record(c.record)?
         let before = read_first(child, ask(here.load(child, c.id, lock))?)?
-        match move (try place(here.app, child, c, before, made.move_name, ctx)) { .Ok(placed) => children.push(placed), .Err(why) => return .Err(step_or_rule(rec, made.move_name, why)) }
+        match move (try place(here.app, child, c, before, made.move_name, ctx)) {
+            .Ok(placed) => {
+                batch.push((child.name.clone(), c.id.clone(), placed.made.outcome.next_row.clone()))
+                staged.push(placed)
+            },
+            .Err(why) => return .Err(step_or_rule(rec, made.move_name, why)),
+        }
     }
-    .Ok((made, children))
+    for pc in made.outcome.param_writes {
+        let target = here.record(pc.record)?
+        let found_old: Option<Stored> = .None
+        for lp in locked_params {
+            if lp.param == pc.param && lp.record == pc.record && lp.id == pc.id {
+                found_old = .Some(lp.stored.clone())
+                break
+            }
+        }
+        let .Some(old) = found_old else {
+            return .Err(refusal(.NotFound, "there is no ${pc.record} `${pc.id}`", pc.param))
+        }
+        match move (try place_param(here.app, target, pc, old, made.move_name, ctx)) {
+            .Ok(placed) => {
+                batch.push((target.name.clone(), pc.id.clone(), placed.made.outcome.next_row.clone()))
+                staged.push(placed)
+            },
+            .Err(why) => return .Err(step_or_rule(rec, made.move_name, why)),
+        }
+    }
+    let seen_spawns: Vec<(str, str)> = [(rec.name.clone(), id.clone())]
+    for lp in locked_params { seen_spawns.push((lp.record.clone(), lp.id.clone())) }
+    for sc in made.outcome.spawns {
+        if seen_spawns.contains((sc.record.clone(), sc.id.clone())) {
+            return .Err(step_refusal(rec, made.move_name, .SpawnExists { record: sc.record.clone(), id: sc.id.clone() }))
+        }
+        seen_spawns.push((sc.record.clone(), sc.id.clone()))
+        let target = here.record(sc.record)?
+        let before = read_first(target, ask(here.load(target, sc.id, lock))?)?
+        match move (try place_spawn(here.app, target, sc, before, made.move_name, ctx)) {
+            .Ok(placed) => {
+                batch.push((target.name.clone(), sc.id.clone(), placed.made.outcome.next_row.clone()))
+                staged.push(placed)
+            },
+            .Err(why) => return .Err(step_or_rule(rec, made.move_name, why)),
+        }
+    }
+
+    if check_unique_keys<E>(here, rec, id, made.outcome.next_row, batch, { q => ask(q)? })? is .Some(why) {
+        return .Err(why)
+    }
+    for st in staged {
+        let srec = here.record(st.made.entry.record)?
+        if check_unique_keys<E>(here, srec, st.work.id, st.made.outcome.next_row, batch, { q => ask(q)? })? is .Some(why) {
+            return .Err(why)
+        }
+    }
+    .Ok((made, staged))
+}
+
+/// Stage a mutated entity parameter, checking invariants and step rules on the target record.
+priv fn place_param(app: temper_ir.AppIr, target: temper_ir.RecordIr, pc: temper_step.ParamChange, old: Stored, move_name: str, by: temper_ir.Ctx) -> Child fails { Unplaced } {
+    let ctx = temper_ir.Ctx { own_id: pc.id.clone(), ..by.clone() }
+    hold(temper_step.check_invariants(app, target.name, pc.row)) catch { why => fail .Rule(why) }
+    hold(temper_step.check_step_rules(app, target.name, old.row, pc.row, ctx)) catch { why => fail .Rule(why) }
+    let was: Option<str> = .Some(old.row.status.clone())
+    let seq = old.seq + 1
+    let (arm_status_timers, cancel_status_timers) = temper_step.status_timers(target, was, pc.row.status)
+    let outcome = temper_step.StepOutcome { next_row: pc.row.clone(), follow: [], arm_status_timers, cancel_status_timers }
+    let entry = temper_step.event_entry(app.name, seq, old.head, target.name, pc.id, was, move_name, ctx, pc.row)
+    let work = Work { record: target.name.clone(), id: pc.id.clone(), moves: [], ctx, timer_taken: true }
+    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: old.created, updated: by.now_ms }, is_new: false }
+}
+
+/// Stage an atomically spawned record, rejecting duplicates and checking target invariants.
+priv fn place_spawn(app: temper_ir.AppIr, target: temper_ir.RecordIr, sc: temper_step.SpawnChange, before: Option<Stored>, move_name: str, by: temper_ir.Ctx) -> Child fails { Unplaced } {
+    if before.is_some() { fail .Step(.SpawnExists { record: sc.record.clone(), id: sc.id.clone() }) }
+    let ctx = temper_ir.Ctx { own_id: sc.id.clone(), ..by.clone() }
+    hold(temper_step.check_invariants(app, target.name, sc.row)) catch { why => fail .Rule(why) }
+    let (arm_status_timers, cancel_status_timers) = temper_step.status_timers(target, .None, sc.row.status)
+    let outcome = temper_step.StepOutcome { next_row: sc.row.clone(), follow: [], arm_status_timers, cancel_status_timers }
+    let entry = temper_step.event_entry(app.name, 1, "", target.name, sc.id, .None, move_name, ctx, sc.row)
+    let work = Work { record: target.name.clone(), id: sc.id.clone(), moves: [], ctx, timer_taken: true }
+    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: by.now_ms, updated: by.now_ms }, is_new: true }
 }
 
 /// Why a record under another one can't be written.

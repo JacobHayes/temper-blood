@@ -150,6 +150,11 @@ priv fn node_digest(n: ExprNode, exprs: Vec<str>) -> str {
         // What one of them is is said where the record type is declared.
         .ChildRows { record, .. } => { put_str(mut c, "child_rows"); put_str(mut c, record) },
         .ChildId { .. } => { put_str(mut c, "child_id"); put_operands(mut c, n, exprs) },
+        .ParamField { param, field } => { put_str(mut c, "param_field"); put_str(mut c, param); put_str(mut c, field) },
+        .ParamStatus(param) => { put_str(mut c, "param_status"); put_str(mut c, param) },
+        .RecordStatusLit { record, status } => { put_str(mut c, "record_status_lit"); put_str(mut c, record); put_str(mut c, status) },
+        .AsId { record, .. } => { put_str(mut c, "as_id"); put_str(mut c, record); put_operands(mut c, n, exprs) },
+        .IntRange { inclusive, .. } => { put_str(mut c, "int_range"); put_bool(mut c, inclusive); put_operands(mut c, n, exprs) },
     }
     finish(c)
 }
@@ -290,6 +295,16 @@ priv fn record_digest(r: RecordIr, exprs: Vec<str>) -> str {
     put_set(mut c, [mark_digest(m) for m in r.marks])
     put_named(mut c, [Named { name: t.name.clone(), digest: timer_digest(t, exprs) } for t in r.timers])
     put_named(mut c, [Named { name: t.name.clone(), digest: status_timer_digest(t) } for t in r.status_timers])
+    if !r.unique_keys.is_empty() {
+        put_str(mut c, "unique_keys")
+        put_set(mut c, [unique_key_digest(k) for k in r.unique_keys])
+    }
+    finish(c)
+}
+
+priv fn unique_key_digest(fields: Vec<str>) -> str {
+    let c = canon("unique_key")
+    put_list(mut c, fields)
     finish(c)
 }
 
@@ -319,6 +334,35 @@ priv fn move_digest(m: MoveIr, exprs: Vec<str>) -> str {
     if m.wire_name is .Some(name) { put_str(mut c, name) }
     // A move that writes no children has the digest it had before any could.
     if !m.children.is_empty() { put_str(mut c, "children"); put_list(mut c, [child_digest(w, exprs) for w in m.children]) }
+    if !m.entity_params.is_empty() {
+        put_str(mut c, "entity_params")
+        put_named(mut c, [Named { name: ep.param.clone(), digest: entity_param_digest(ep, exprs) } for ep in m.entity_params])
+    }
+    if !m.spawns.is_empty() {
+        put_str(mut c, "spawns")
+        put_list(mut c, [spawn_digest(w, exprs) for w in m.spawns])
+    }
+    finish(c)
+}
+
+priv fn entity_param_digest(ep: EntityParamIr, exprs: Vec<str>) -> str {
+    let c = canon("entity_param")
+    put_str(mut c, ep.param)
+    put_str(mut c, ep.record)
+    put_bool(mut c, ep.mutable)
+    put_bool(mut c, ep.next_status.is_some())
+    if ep.next_status is .Some(next) { put_expr(mut c, next, exprs) }
+    put_assigns(mut c, ep.updates, exprs)
+    finish(c)
+}
+
+priv fn spawn_digest(w: SpawnWrite, exprs: Vec<str>) -> str {
+    let c = canon("spawn")
+    put_str(mut c, w.record)
+    put_expr(mut c, w.key, exprs)
+    put_expr(mut c, w.row, exprs)
+    put_bool(mut c, w.cond.is_some())
+    if w.cond is .Some(cond) { put_expr(mut c, cond, exprs) }
     finish(c)
 }
 
@@ -411,6 +455,17 @@ priv fn follow_digest(f: FollowOn, exprs: Vec<str>) -> str {
             put_expr(mut c, cond, exprs)
             put_follow(mut c, then_f, exprs)
             put_follow(mut c, else_f, exprs)
+        },
+        .ForEach { coll, slot, limit, body, spawns } => {
+            put_str(mut c, "for_each")
+            put_expr(mut c, coll, exprs)
+            put_u64(mut c, slot.to_u64())
+            put_u64(mut c, limit)
+            put_follow(mut c, body, exprs)
+            if !spawns.is_empty() {
+                put_str(mut c, "spawns")
+                put_list(mut c, [spawn_digest(w, exprs) for w in spawns])
+            }
         },
     }
     finish(c)

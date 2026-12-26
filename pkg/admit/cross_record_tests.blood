@@ -1,0 +1,120 @@
+namespace temper_admit
+
+const CROSS_DB_SPEC_SAFE: str = r#"
+@temper.app(name: "cross_db", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Database moves [create]")
+@temper.statement("permit role(owner) on Branch moves [create, delete]")
+@temper.statement("permit role(owner) on Database read *")
+@temper.statement("permit role(owner) on Branch read *")
+
+pub enum DatabaseStatus {
+    Running,
+    Deleting,
+}
+
+pub enum BranchStatus {
+    Ready,
+    Deleted,
+}
+
+@derive(temper.Entity)
+pub struct Database {
+    pub status: DatabaseStatus,
+    pub active_branches: i64,
+}
+
+@derive(temper.Entity)
+@temper.unique(db, name)
+pub struct Branch {
+    pub status: BranchStatus,
+    pub db: temper.Id<Database>,
+    pub name: String,
+}
+
+@derive(temper.Transitions)
+impl Database {
+    @temper.invariant(name: "non_negative_branches", message: "Active branches cannot be negative.")
+    pub fn inv_non_negative_branches(self) -> bool {
+        self.active_branches >= 0
+    }
+
+    @temper.action
+    pub fn create() -> Database {
+        temper.spawn(Branch {
+            id: format("{}-main", self.id),
+            status: BranchStatus.Ready,
+            db: self.id,
+            name: "main",
+        })
+        Database {
+            status: DatabaseStatus.Running,
+            active_branches: 1,
+        }
+    }
+}
+
+@derive(temper.Transitions)
+impl Branch {
+    @temper.action
+    pub fn create(mut db: Database, name: String) -> Branch {
+        if db.status != DatabaseStatus.Running {
+            fail "Database must be running."
+        }
+        db.active_branches += 1
+        Branch {
+            status: BranchStatus.Ready,
+            db: db.id,
+            name: name,
+        }
+    }
+
+    @temper.action
+    pub fn delete(mut self, mut db: Database) {
+        if self.status != BranchStatus.Ready {
+            fail "Branch must be ready."
+        }
+        if db.active_branches <= 0 {
+            fail "No active branches to delete."
+        }
+        self.status = BranchStatus.Deleted
+        db.active_branches -= 1
+    }
+}
+"#
+
+test "BFS and SMT prove invariants preserved across mut entity parameter updates and atomic spawn" {
+    provide { std.sys.Host } {
+        let .Some(app) = parsed(CROSS_DB_SPEC_SAFE) else { return }
+        match move admit_app(app, AdmitConfig.default()) {
+            .Ok(_) => {},
+            .Err(e) => std.test.fail_msg("expected safe cross-record spec to admit, got: ${std.text.show(e)}"),
+        }
+        let proofs = rule_proofs(CROSS_DB_SPEC_SAFE, cvc5())
+        assert proofs.len() == 1
+        assert proofs[0].name == "inv_non_negative_branches"
+        // Obligations: Database.create + Branch.create(mut db) + Branch.delete(mut db) = 3 proved obligations!
+        assert proofs[0].verdict is .ProvedUnbounded { obligations_proved: 3, .. }
+    }
+}
+
+test "BFS and SMT reject unguarded mut entity parameter update that violates foreign invariant" {
+    provide { std.sys.Host } {
+        let broken = CROSS_DB_SPEC_SAFE.replace(
+            "        if db.active_branches <= 0 {\n            fail \"No active branches to delete.\"\n        }\n",
+            "",
+        )
+        let .Some(app) = parsed(broken) else { return }
+        match move admit_app(app, AdmitConfig.default()) {
+            .Err(.RuleViolated(ce)) => {
+                assert ce.record_name == "Branch"
+                assert ce.rule_name == "inv_non_negative_branches"
+            },
+            other => std.test.fail_msg("expected BFS RuleViolated on Database, got: ${std.text.show(other)}"),
+        }
+        let proofs = rule_proofs(broken, cvc5())
+        assert proofs.len() == 1
+        assert proofs[0].verdict is .Counterexample { move_name, .. } && move_name == "Branch.delete(mut db)"
+    }
+}

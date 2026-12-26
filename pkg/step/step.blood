@@ -35,6 +35,14 @@ pub enum EmittedFollowOn {
 @derive(Eq, Hash, Show)
 pub struct ChildChange { pub record: str, pub id: str, pub row: temper_ir.Row, pub makes: bool }
 
+/// Another record updated by a move via a `mut` entity parameter.
+@derive(Eq, Hash, Show)
+pub struct ParamChange { pub param: str, pub record: str, pub id: str, pub row: temper_ir.Row }
+
+/// An independent record atomically created by a move via `temper.spawn(...)`.
+@derive(Eq, Hash, Show)
+pub struct SpawnChange { pub record: str, pub id: str, pub row: temper_ir.Row }
+
 /// What a move does. Nothing has happened yet: the caller commits `next_row` and starts the rest.
 @derive(Eq, Hash, Show)
 pub struct StepOutcome {
@@ -44,6 +52,10 @@ pub struct StepOutcome {
     pub cancel_status_timers: Vec<str>,
     /// Each record that it writes under this one, once.
     pub children: Vec<ChildChange> = [],
+    /// Each `mut` entity parameter record updated by this move, once.
+    pub param_writes: Vec<ParamChange> = [],
+    /// Each independent record atomically created by this move via `temper.spawn(...)`.
+    pub spawns: Vec<SpawnChange> = [],
 }
 
 /// Why a move can't be made. The record stays as it is.
@@ -72,6 +84,14 @@ pub enum StepRefusal {
     NoSuchChild { record: str, id: str },
     /// The move writes a record that this one doesn't keep.
     NotItsChild { record: str, id: str },
+    /// A locked entity parameter was not found.
+    MissingEntityParam { param: str, record: str, id: str },
+    /// Two mutable targets (self or `mut` entity parameters) refer to the same record row.
+    AliasedMutableParam { param: str, record: str, id: str },
+    /// `temper.spawn` attempted to create a record with an id that already exists (or duplicated in the same move).
+    SpawnExists { record: str, id: str },
+    /// A `ForEach` fan-out exceeded its configured/hard limit (`MAX_FANOUT`).
+    FanoutExceeded { count: u64, limit: u64 },
     Eval(EvalError),
 }
 
@@ -89,8 +109,9 @@ pub fn step_move(
     inputs: Vec<temper_ir.FieldVal>,
     ctx: temper_ir.Ctx,
     children: Vec<ChildTable> = [],
+    entity_params: Vec<ParamRow> = [],
 ) -> Result<StepOutcome, StepRefusal> {
-    step_move_counted(app, record_name, current_row, move_name, inputs, ctx, mut 0u64, children)
+    step_move_counted(app, record_name, current_row, move_name, inputs, ctx, mut 0u64, children, entity_params)
 }
 
 /// `step_move`, with the steps its expressions took added to `spent`.
@@ -103,9 +124,10 @@ pub fn step_move_counted(
     ctx: temper_ir.Ctx,
     mut spent: u64,
     children: Vec<ChildTable> = [],
+    entity_params: Vec<ParamRow> = [],
 ) -> Result<StepOutcome, StepRefusal> {
     let memo = new_memo()
-    let made = try step(app, record_name, current_row, move_name, inputs, ctx, children, mut memo)
+    let made = try step(app, record_name, current_row, move_name, inputs, ctx, children, entity_params, mut memo)
     spent += memo.work
     made
 }
@@ -118,6 +140,7 @@ priv fn step(
     inputs: Vec<temper_ir.FieldVal>,
     ctx: temper_ir.Ctx,
     children: Vec<ChildTable>,
+    entity_params: Vec<ParamRow>,
     mut memo: Memo,
 ) -> StepOutcome fails { StepRefusal } {
     let .Some(record) = app.find_record(record_name) else { fail .UnknownRecord("$record_name") }
@@ -131,6 +154,7 @@ priv fn step(
         inputs,
         ctx: .Some(ctx),
         children: .Some(children),
+        entity_params: .Some(entity_params),
     }
     for i in 0..mv.guards.len() {
         if !holds(app.exprs, mv.guards[i].expr, env, mut memo)? {
@@ -138,12 +162,15 @@ priv fn step(
         }
     }
     let next_row = next_row_of(app.exprs, record, mv, row, env, mut memo)?
+    let param_writes = param_writes_of(app, mv, entity_params, env, mut memo)?
     let written = children_of(app, mv, ctx.own_id, env, mut memo)?
+    let spawns: Vec<SpawnChange> = []
+    emit_spawns(app, mv.spawns, env, mut memo, mut spawns)?
     let follow: Vec<EmittedFollowOn> = []
-    emit_all(app.exprs, record, mv.follow, next_row, env, mut memo, mut follow)?
+    emit_all(app, record, mv.follow, next_row, env, mut memo, mut follow, mut spawns)?
     let old_status: Option<str> = match current_row { .Some(r) => .Some(r.status.clone()), .None => .None }
     let (arm_status_timers, cancel_status_timers) = status_timers(record, old_status, next_row.status)
-    StepOutcome { next_row, follow, arm_status_timers, cancel_status_timers, children: written }
+    StepOutcome { next_row, follow, arm_status_timers, cancel_status_timers, children: written, param_writes, spawns }
 }
 
 /// The status timers that a record's way from the status `from`, or from nothing, to `to` arms, and the names of
@@ -152,6 +179,76 @@ pub fn status_timers(record: temper_ir.RecordIr, from: Option<str>, to: str) -> 
     if from is .Some(was) && was == to { return ([], []) }
     let armed = [t.clone() for t in record.status_timers if t.while_in == to]
     (armed, [t.name.clone() for t in record.status_timers if from is .Some(was) && was == t.while_in])
+}
+
+/// The updated rows for every `mut` entity parameter that `mv` modifies.
+priv fn param_writes_of(
+    app: temper_ir.AppIr,
+    mv: temper_ir.MoveIr,
+    entity_params: Vec<ParamRow>,
+    env: EvalEnv,
+    mut memo: Memo,
+) -> Vec<ParamChange> fails { StepRefusal } {
+    let out: Vec<ParamChange> = []
+    for ep in mv.entity_params {
+        if !ep.mutable || (ep.next_status.is_none() && ep.updates.is_empty()) { continue }
+        let .Some(target_rec) = app.find_record(ep.record) else { fail .UnknownRecord(ep.record.clone()) }
+        let .Some(at) = entity_params.find_index({ p => p.param == ep.param }) else {
+            let given_id: str = match find_input(env.inputs, ep.param) { .Some(.VId(s)) => s.clone(), _ => "" }
+            fail .MissingEntityParam { param: ep.param.clone(), record: ep.record.clone(), id: given_id }
+        }
+        let next = entity_params[at].row.clone()
+        if ep.next_status is .Some(st_id) {
+            match value_of(app.exprs, st_id, env, mut memo)? {
+                .VStatus(s) => next.status = s.clone(),
+                other => fail .Eval(mismatch("status", other)),
+            }
+            if !target_rec.statuses.contains(next.status) { fail .InvalidNextStatus(next.status.clone()) }
+        }
+        for u in ep.updates {
+            if target_rec.find_field(u.field) is .None { fail .UnknownField(u.field.clone()) }
+            next.set(u.field, value_of(app.exprs, u.expr, env, mut memo)?)
+        }
+        for f in target_rec.fields {
+            let .Some(v) = next.get(f.name) else { fail .IncompleteRow(f.name.clone()) }
+            if !v.fits(f.ty) { fail .BadRowFieldType { field: f.name.clone(), expected: f.ty.clone() } }
+        }
+        out.push(ParamChange { param: ep.param.clone(), record: ep.record.clone(), id: entity_params[at].id.clone(), row: next })
+    }
+    out
+}
+
+/// Evaluates `spawns` and appends each new record to `out`, rejecting duplicates and enforcing `MAX_FANOUT`.
+priv fn emit_spawns(
+    app: temper_ir.AppIr,
+    spawns: Vec<temper_ir.SpawnWrite>,
+    env: EvalEnv,
+    mut memo: Memo,
+    mut out: Vec<SpawnChange>,
+) -> () fails { StepRefusal } {
+    for w in spawns {
+        if w.cond is .Some(cond) && !holds(app.exprs, cond, env, mut memo)? { continue }
+        if out.len() >= temper_ir.MAX_FANOUT {
+            fail .FanoutExceeded { count: out.len() + 1, limit: temper_ir.MAX_FANOUT }
+        }
+        let .Some(target) = app.find_record(w.record) else { fail .UnknownRecord(w.record.clone()) }
+        let id = if app.exprs.node(w.key) is .CtxMintedId {
+            minted_spawn_id(env, out.len())?
+        } else {
+            id_of(app.exprs, w.key, env, mut memo)?
+        }
+        if id.is_empty() { fail .Eval(.BadId("")) }
+        if out.any({ s => s.record == w.record && s.id == id }) {
+            fail .SpawnExists { record: w.record.clone(), id }
+        }
+        let row = child_row(target, value_of(app.exprs, w.row, env, mut memo)?)?
+        out.push(SpawnChange { record: w.record.clone(), id, row })
+    }
+}
+
+priv fn minted_spawn_id(env: EvalEnv, place: u64) -> str fails { StepRefusal } {
+    let .Some(ctx) = env.ctx else { fail .Eval(.MissingCtx) }
+    "~${std.enc.hex_str(std.hash.blake3(std.bytes.of_str("${ctx.mint}/spawn/$place"))[0..16])}"
 }
 
 /// The records that the move writes under the record `own_id`. Each is worked out from what was there before the
@@ -249,14 +346,16 @@ priv fn next_row_of(
 
 /// Adds what `follow` starts to `out`, in order. `after` is the record as the move leaves it.
 priv fn emit_all(
-    pool: temper_ir.ExprPool,
+    app: temper_ir.AppIr,
     record: temper_ir.RecordIr,
     follow: Vec<temper_ir.FollowOn>,
     after: temper_ir.Row,
     env: EvalEnv,
     mut memo: Memo,
     mut out: Vec<EmittedFollowOn>,
+    mut spawns: Vec<SpawnChange>,
 ) -> () fails { StepRefusal } {
+    let pool = app.exprs
     for f in follow {
         match f {
             .Intent { move_name, inputs } => out.push(.Intent {
@@ -310,12 +409,52 @@ priv fn emit_all(
                 out.push(.ChangeGrant { take, holder: user, what: what.clone(), expiry_ms, paths: paths.clone() })
             },
             .If { cond, then_f, else_f } => if holds(pool, cond, env, mut memo)? {
-                emit_all(pool, record, then_f, after, env, mut memo, mut out)?
+                emit_all(app, record, then_f, after, env, mut memo, mut out, mut spawns)?
             } else {
-                emit_all(pool, record, else_f, after, env, mut memo, mut out)?
+                emit_all(app, record, else_f, after, env, mut memo, mut out, mut spawns)?
+            },
+            .ForEach { coll, slot, limit, body, spawns: loop_spawns } => {
+                let bound = std.num.min(limit, temper_ir.MAX_FANOUT)
+                let items = foreach_items(pool, coll, bound, env, mut memo)?
+                for item in items {
+                    let prev = bind_local(mut memo, slot, item.clone())
+                    emit_spawns(app, loop_spawns, env, mut memo, mut spawns)?
+                    emit_all(app, record, body, after, env, mut memo, mut out, mut spawns)?
+                    let _ = bind_local(mut memo, slot, prev)
+                }
             },
         }
     }
+}
+
+priv fn foreach_items(
+    pool: temper_ir.ExprPool,
+    coll: temper_ir.ExprId,
+    limit: u64,
+    env: EvalEnv,
+    mut memo: Memo,
+) -> Vec<temper_ir.Value> fails { StepRefusal } {
+    if pool.node(coll) is .IntRange { start, end, inclusive } {
+        let lo = match value_of(pool, start, env, mut memo)? { .VInt(n) => n, other => fail .Eval(mismatch("int", other)) }
+        let hi = match value_of(pool, end, env, mut memo)? { .VInt(n) => n, other => fail .Eval(mismatch("int", other)) }
+        let out: Vec<temper_ir.Value> = []
+        let cur = lo
+        loop {
+            if inclusive { if cur > hi { break } } else { if cur >= hi { break } }
+            if out.len() >= limit { fail .FanoutExceeded { count: limit + 1, limit } }
+            out.push(.VInt(cur))
+            if cur == std.i64.MAX { break }
+            cur += 1
+        }
+        return out
+    }
+    let items: Vec<temper_ir.Value> = match value_of(pool, coll, env, mut memo)? {
+        .VList(xs) => xs.clone(),
+        .VSet(xs) => xs.clone(),
+        other => fail .Eval(mismatch("list or set", other)),
+    }
+    if items.len() > limit { fail .FanoutExceeded { count: items.len(), limit } }
+    items
 }
 
 /// The id of the record that the move's follow-on number `place` makes. The same move made again gives the same id.
