@@ -534,3 +534,103 @@ test "an automaton gets another name, and nothing else of its source changes" {
         assert (renamed("app", "x")).is_err()
     }
 }
+
+
+test "egress params bracket-map, per-request headers, and extract specs parse and hash cleanly" {
+    let base = r#"
+@temper.app(name: "tl", roles: ["owner"])
+@temper.secret("tl_key")
+@temper.egress(
+    name: "tl_api",
+    scheme: "https",
+    host: "api.tensorlake.ai",
+    port: 443,
+    path_prefix: "/sandboxes/v2",
+    deadline_ms: 15000,
+    secrets: ["tl_key"],
+    params: [header_tl_key: "Authorization", prefix_tl_key: "Bearer "],
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Box moves [create, created, failed]")
+@temper.statement("permit role(owner) on Box read *")
+
+pub enum BoxStage { Creating, Ready, Failed }
+
+@derive(temper.Entity)
+pub struct Box {
+    pub stage: BoxStage,
+    pub sandbox_id: String,
+}
+
+@derive(temper.Transitions)
+impl Box {
+    @temper.action
+    pub fn create(name: String) -> Box {
+        temper.call_egress("tl_api", {
+            method: "POST",
+            path: "/sandboxes",
+            headers: { "X-Tensorlake-Sandbox-Id": name },
+            body: "{}",
+        }, applied: ["created"], failed: ["failed"])
+        Box { stage: BoxStage.Creating, sandbox_id: "" }
+    }
+
+    @temper.action
+    pub fn created(mut self, sandbox_id: String, ctx: temper.Context) {
+        if self.stage != BoxStage.Creating || !ctx.by_effect_answer() { fail "no" }
+        self.stage = BoxStage.Ready
+        self.sandbox_id = sandbox_id
+    }
+
+    @temper.action
+    pub fn failed(mut self, ctx: temper.Context) {
+        if self.stage != BoxStage.Creating || !ctx.by_effect_answer() { fail "no" }
+        self.stage = BoxStage.Failed
+    }
+}
+"#
+    let app = parsed(base)
+    assert app.egresses.len() == 1
+    assert app.egresses[0].signer == .None
+    assert app.egresses[0].params == [
+        temper_ir.ConfigParam { name: "header_tl_key", value: "Authorization" },
+        temper_ir.ConfigParam { name: "prefix_tl_key", value: "Bearer " },
+    ]
+    let hash_no_extract = temper_ir.bundle_hash(app)
+    // Brace-map syntax for params produces the exact same bundle_hash.
+    let brace_params = base.replace(
+        "params: [header_tl_key: \"Authorization\", prefix_tl_key: \"Bearer \"],",
+        "params: { header_tl_key: \"Authorization\", prefix_tl_key: \"Bearer \" },",
+    )
+    assert temper_ir.bundle_hash(parsed(brace_params)) == hash_no_extract
+
+    // Named `extract` argument on temper.call_egress
+    let with_extract = base.replace(
+        "applied: [\"created\"]",
+        "extract: { sandbox_id: \"sandboxes[0].sandbox_id | sandboxes[0].id | id\" }, applied: [\"created\"]",
+    )
+    let app_ext = parsed(with_extract)
+    assert app_ext.records[0].moves[0].follow[0] is .CallEgress { extract, .. }
+        && extract == [temper_ir.ConfigParam { name: "sandbox_id", value: "sandboxes[0].sandbox_id | sandboxes[0].id | id" }]
+    assert temper_ir.bundle_hash(app_ext) != hash_no_extract
+
+    // Inline `extract` inside inputs produces the exact same bundle_hash as named `extract`.
+    let inline_extract = base.replace(
+        "body: \"{}\",",
+        "body: \"{}\",\n            extract: { sandbox_id: \"sandboxes[0].sandbox_id | sandboxes[0].id | id\" },",
+    )
+    assert temper_ir.bundle_hash(parsed(inline_extract)) == temper_ir.bundle_hash(app_ext)
+
+    // Named `headers` argument produces the exact same CallEgress inputs as inline `headers`.
+    let named_headers = base
+        .replace("            headers: { \"X-Tensorlake-Sandbox-Id\": name },\n", "")
+        .replace("applied: [\"created\"]", "headers: { \"X-Tensorlake-Sandbox-Id\": name }, applied: [\"created\"]")
+    assert temper_ir.bundle_hash(parsed(named_headers)) == hash_no_extract
+
+    // Invalid extract paths are rejected at parse time.
+    for bad in ["", "sandboxes[].id", "a..b", ".a", "a.", "a | ", "sandboxes[abc].id"] {
+        let broken = base.replace("applied: [\"created\"]", "extract: { sandbox_id: \"$bad\" }, applied: [\"created\"]")
+        assert parse_spec(broken, 1).is_err()
+    }
+}

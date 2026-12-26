@@ -138,6 +138,8 @@ pub struct Outbound {
     /// The module that signs it first, with those keys.
     pub signer: Option<Signer>,
     pub deadline_ms: u64,
+    /// Optional JSON path extraction specs applied to a 2xx response before settling.
+    pub extract: Vec<temper_ir.ConfigParam> = [],
 }
 
 pub struct Signer { pub decl: temper_ir.ModuleDecl, pub params: Map<str, str> }
@@ -175,6 +177,7 @@ pub struct Way {
     priv idempotent: bool,
     priv keys: Map<str, str>,
     priv signer: Option<Signer>,
+    priv params: Map<str, str>,
     priv deadline_ms: u64,
 }
 
@@ -183,10 +186,11 @@ pub struct Way {
 priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
     let .Some(egress) = find_egress(app, name) else { fail CannotCall { why: "the automaton has no egress `$name`" } }
     let keys = keys_for(vault, egress.secrets) catch { NoSuchKey { key } => fail CannotCall { why: "the egress `$name` needs the secret `$key`, which this node does not have" } }
+    let params = params_map(egress.params)
     let signer: Option<Signer> = .None
     if egress.signer is .Some(by) {
         let .Some(decl) = find_module(app, by) else { fail CannotCall { why: "the automaton has no module `$by`" } }
-        signer = .Some(Signer { decl, params: params_map(egress.params) })
+        signer = .Some(Signer { decl, params: params.clone() })
     }
     Way {
         app: app.name.clone(),
@@ -196,6 +200,7 @@ priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Ma
         idempotent: egress.idempotent,
         keys,
         signer,
+        params,
         deadline_ms: egress.deadline_ms,
     }
 }
@@ -204,27 +209,54 @@ priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Ma
 fn Way.request(w: Way, ask: EgressAsk, once: str) -> Outbound fails { CannotCall } {
     let path = "${w.prefix}${ask.path}"
     if !stays_under(path, w.prefix) { fail CannotCall { why: "the request's path is not one an egress may be given" } }
+    for h in ask.headers {
+        if !is_header_token(h.name) { fail CannotCall { why: "the request's header name is not a valid HTTP token" } }
+        if !is_header_value(h.value) { fail CannotCall { why: "the request's header `${h.name}` has a character that no request may carry" } }
+    }
+    // Headers owned by the egress's auth/idempotency config cannot be spoofed by per-request headers.
+    let reserved: Vec<str> = []
+    if w.idempotent { reserved.push("Idempotency-Key") }
+    for key in w.keys.keys_view() { reserved.push(key_header(key)) }
+    for pname in w.params.keys_view() {
+        let parts = pname.split("_")
+        if parts[0] is "header" | "hmac" {
+            if w.params.lookup(pname) is .Some(hname) && !hname.is_empty() { reserved.push(hname) }
+        }
+    }
     // A signature may cover the host, so whoever signs is told it.
     let usual: u16 = if w.origin.scheme == "https" { 443 } else { 80 }
     let headers: Vec<temper_modules.Header> = [temper_modules.Header { name: "Host", value: if w.origin.port == usual { w.origin.host.clone() } else { "${w.origin.host}:${w.origin.port}" } }]
-    // The host is the egress's, and the connection and its framing are this server's.
-    headers.append_cloned([h.clone() for h in ask.headers if !["Host", "Connection", "Content-Length", "Transfer-Encoding"].any({ own => is_header(h.name, own) })])
+    // The host is the egress's, and the connection, framing and auth headers are this server's.
+    headers.append_cloned([h.clone() for h in ask.headers if !is_hop_header(h.name) && !reserved.any({ own => is_header(h.name, own) })])
     if w.idempotent {
         // Safe in a header whatever the record's id is.
         let hash = std.hash.blake3(std.bytes.of_str(once))
         headers.push(temper_modules.Header { name: "Idempotency-Key", value: std.enc.hex_str(hash[0..16]) })
     }
-    if w.signer.is_none() { for key in w.keys.keys_view() { headers.push(temper_modules.Header { name: key_header(key), value: w.keys.lookup(key) ?? "" }) } }
     let (body, body_base64) = temper_modules.body_parts(ask.body)
+    let wire_req = temper_modules.WireRequest { method: ask.verb.clone(), path, headers, body, body_base64 }
+    if w.signer.is_none() {
+        if !w.params.is_empty() {
+            let signed = temper_modules.sign_by_params(w.effect.target, wire_req, w.keys, w.params) catch { e => fail CannotCall { why: e.message() } }
+            wire_req = temper_modules.WireRequest { method: signed.method, path: signed.path, headers: signed.headers, body: signed.body, body_base64: signed.body_base64 }
+        } else {
+            for key in w.keys.keys_view() {
+                let val = w.keys.lookup(key) ?? ""
+                if !is_header_value(val) { fail CannotCall { why: "a secret has a character that no request may carry" } }
+                wire_req.headers.push(temper_modules.Header { name: key_header(key), value: val })
+            }
+        }
+    }
     Outbound {
         app: w.app.clone(),
         effect: w.effect.clone(),
         site: "${w.origin.scheme}://${w.origin.host}:${w.origin.port}",
         prefix: w.prefix.clone(),
-        request: temper_modules.WireRequest { method: ask.verb.clone(), path, headers, body, body_base64 },
+        request: wire_req,
         keys: w.keys.clone(),
         signer: w.signer.clone(),
         deadline_ms: w.deadline_ms,
+        extract: ask.extract.clone(),
     }
 }
 
@@ -268,9 +300,30 @@ priv fn params_map(params: Vec<temper_ir.ConfigParam>) -> Map<str, str> {
 priv fn key_header(key: str) -> str { "X-Key-${key.replace("_", "-")}" }
 
 /// What an automaton or a module of it asks of an egress.
-priv struct EgressAsk { verb: str = "GET", path: str = "/", headers: Vec<temper_modules.Header> = [], body: Vec<u8> = [] }
+priv struct EgressAsk {
+    verb: str = "GET",
+    path: str = "/",
+    headers: Vec<temper_modules.Header> = [],
+    body: Vec<u8> = [],
+    extract: Vec<temper_ir.ConfigParam> = [],
+}
 
 priv fn is_method(verb: str) -> bool { verb is "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" }
+
+priv fn is_header_token(text: str) -> bool {
+    let marks = std.bytes.of_str(r"!#$%&'*+-.^_`|~")
+    !text.is_empty() && std.bytes.of_str(text).all { b =>
+        (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || marks.contains(b)
+    }
+}
+
+priv fn is_header_value(text: str) -> bool {
+    !std.bytes.of_str(text).any { b => (b < ' ' && b != '	') || b == 127 }
+}
+
+priv fn is_hop_header(name: str) -> bool {
+    ["Host", "Connection", "Content-Length", "Transfer-Encoding", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade"].any { own => is_header(name, own) }
+}
 
 priv fn read_ask(inputs: str) -> EgressAsk fails { CannotCall } {
     let doc = std.json.Doc.parse(inputs) catch { std.json.Bad { .. } => fail CannotCall { why: "the request does not read back" } }
@@ -279,18 +332,45 @@ priv fn read_ask(inputs: str) -> EgressAsk fails { CannotCall } {
     let members = root.fields()
     while members.next(root) is .Some(member) {
         let name = member.key_str()
+        if name == "headers" {
+            if !member.value.is_object() { fail CannotCall { why: "the request's `headers` is not an object" } }
+            let hmembers = member.value.fields()
+            while hmembers.next(member.value) is .Some(hm) {
+                let hname = hm.key_str()
+                let .Some(hval) = hm.value.as_str() else { fail CannotCall { why: "the request's header `$hname` is not a text" } }
+                if !is_header_token(hname) { fail CannotCall { why: "the request's header name is not a valid HTTP token" } }
+                if !is_header_value(hval) { fail CannotCall { why: "the request's header `$hname` has a character that no request may carry" } }
+                if !is_hop_header(hname) { ask.headers.push(temper_modules.Header { name: hname, value: hval }) }
+            }
+            continue
+        }
+        if name == "extract" {
+            if !member.value.is_object() { fail CannotCall { why: "the request's `extract` is not an object" } }
+            let emembers = member.value.fields()
+            while emembers.next(member.value) is .Some(em) {
+                let ename = em.key_str()
+                let .Some(epath) = em.value.as_str() else { fail CannotCall { why: "the request's extract `$ename` is not a text" } }
+                if ename.is_empty() || epath.trim().is_empty() { fail CannotCall { why: "the request's extract `$ename` is empty" } }
+                ask.extract.push(temper_ir.ConfigParam { name: ename, value: epath })
+            }
+            continue
+        }
         let .Some(text) = member.value.as_str() else { fail CannotCall { why: "the request's `$name` is not a text" } }
         match name {
             "method" => { ask.verb = text },
             "path" => { ask.path = text },
             "body" => ask.body.push_bytes(std.bytes.of_str(text)),
-            _ => fail CannotCall { why: "a request has a method, a path and a body, and no `$name`" },
+            _ => fail CannotCall { why: "a request has a method, a path, a body, headers and extract, and no `$name`" },
         }
     }
     if !is_method(ask.verb) { fail CannotCall { why: "the request's method is not one this server sends" } }
     if !ask.path.starts_with("/") { fail CannotCall { why: "the request's path does not start with a slash" } }
-    ask.headers.push(temper_modules.Header { name: "Accept", value: "application/json" })
-    if !ask.body.is_empty() { ask.headers.push(temper_modules.Header { name: "Content-Type", value: "application/json" }) }
+    if !ask.headers.any({ h => is_header(h.name, "Accept") }) {
+        ask.headers.push(temper_modules.Header { name: "Accept", value: "application/json" })
+    }
+    if !ask.body.is_empty() && !ask.headers.any({ h => is_header(h.name, "Content-Type") }) {
+        ask.headers.push(temper_modules.Header { name: "Content-Type", value: "application/json" })
+    }
     ask
 }
 

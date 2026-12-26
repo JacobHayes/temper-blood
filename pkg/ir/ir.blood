@@ -61,7 +61,8 @@ pub enum FollowOn {
         paths: EffectPaths,
     },
     /// `egress` names an `EgressDecl` in `AppIr.egresses`.
-    CallEgress { egress: str, inputs: Vec<FieldAssign>, paths: EffectPaths },
+    /// `extract` maps callback move input names to pipe-separated fallback JSON paths.
+    CallEgress { egress: str, inputs: Vec<FieldAssign>, paths: EffectPaths, extract: Vec<ConfigParam> = [] },
     /// `mod_name` names one of the automaton's `modules`.
     RunModule { mod_name: str, inputs: Vec<FieldAssign>, paths: EffectPaths },
     /// Gives the user `holder` what is granted, or with `take` takes it back. `expiry` is an option of the time it ends.
