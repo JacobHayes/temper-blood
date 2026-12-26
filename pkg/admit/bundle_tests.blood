@@ -10,7 +10,7 @@ priv fn with_file(file: str) -> str needs { std.sys.Fs, std.test.Asserts } fails
 
 priv fn with_sources(source: str, modules: Vec<(str, str)>) -> Result<AdmittedApp, AdmitError> {
     let all = [ModuleSource { file: file.clone(), source: text.clone() } for (file, text) in modules]
-    admit_quint(source, 1, AdmitConfig { modules: all, ..AdmitConfig.default() })
+    admit_spec(source, 1, AdmitConfig { modules: all, ..AdmitConfig.default() })
 }
 
 test "an app is bound to the source of its modules, not to their names" {

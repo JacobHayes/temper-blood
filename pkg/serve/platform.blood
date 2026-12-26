@@ -228,7 +228,7 @@ priv fn Engine.look_after_once(mut e: Engine, work: PlatformWork, caller: Caller
             }
         },
         .Make { tenant, readable_name, key } => {
-            let row = temper_sqldb.Automaton { name: new_id()?, version: 0, bundle_hash: "", quint_source: "", admitted_at: e.now().to_i64(), tenant: tenant.clone(), readable_name: readable_name.clone(), maker: caller.principal().acting_for() ?? "" }
+            let row = temper_sqldb.Automaton { name: new_id()?, version: 0, bundle_hash: "", spec_source: "", admitted_at: e.now().to_i64(), tenant: tenant.clone(), readable_name: readable_name.clone(), maker: caller.principal().acting_for() ?? "" }
             match e.stores.create_app(row, key)? {
                 .Made { name } => Answer { status: 200, body: object([("app", std.json.encode(name))]) },
                 .NameTaken => coded(409, "name_taken", "the name `$readable_name` is taken", readable_name),

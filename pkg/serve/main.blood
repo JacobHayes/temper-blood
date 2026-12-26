@@ -2,9 +2,9 @@
 namespace temper_serve
 
 priv const HELP: str = """
-temper-blood: runs automatons written in Blood or Quint
+temper-blood: runs automatons written in Blood
 
-  temper-blood admit [--smt [--keep-proofs <new dir>]] <automaton.blood | automaton.qnt>
+  temper-blood admit [--smt [--keep-proofs <new dir>]] <automaton.blood>
       Check an automaton. Prints its policy and what was proved of it, or the run that breaks a rule.
       --smt also has the cvc5 on the PATH look for any value at all that breaks a rule. It has to prove that
       there is none, and the carcara on the PATH checks that proof. One that it rejects makes this fail, and
@@ -221,7 +221,7 @@ priv fn admit(path: str, smt: bool, keep: Option<str>) -> u8 needs { std.sys.Clo
     let source = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("cannot read $path as text") }
     let modules = modules_beside(path, source)
     let start = std.sys.Clock.now()
-    let admitted = temper_admit.admit_quint(source, 1, admit_with(modules))
+    let admitted = temper_admit.admit_spec(source, 1, admit_with(modules))
     let took = ms_since(start)
     match admitted {
         .Ok(a) => {

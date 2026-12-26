@@ -154,7 +154,7 @@ priv fn club_acts() -> Vec<(Act, str)> {
 
 /// The club as `name`, with nothing in it that needs a module.
 priv fn club_app(name: str) -> temper_ir.AppIr needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    parsed(source("pkg/parse/testdata/club.qnt")?.replace("module club {", "module $name {"))
+    parsed(source("fixtures/club.blood")?.replace("@temper.app(name: \"club\"", "@temper.app(name: \"$name\""))
 }
 
 test "a move writes the records under its own with it or not at all, and gives grants, in a file" {
@@ -230,7 +230,7 @@ test "several that write under one record at once in Postgres never write the sa
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
         clear(config, "club_race")?
-        let app = parsed(source("pkg/parse/testdata/club.qnt")?.replace("module club {", "module club_race {").replace("v.self.notes < 3", "v.self.notes < 99"))
+        let app = parsed(source("fixtures/club.blood")?.replace("@temper.app(name: \"club\"", "@temper.app(name: \"club_race\"").replace("self.notes >= 3", "self.notes >= 99"))
         let s = dial(config, app)?
         defer s.close()
         let _ = s.apply_move("Room", "r1", "start", [], owner(1), .None)?

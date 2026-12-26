@@ -5,70 +5,120 @@ namespace temper_serve
 /// A parcel is sent by a module that asks a courier. The courier's egress is signed for with a secret, and a second egress
 /// is not the module's.
 const PARCELS: str = r#"
-module parcel_record {
-  import temper.* from "./temper"
+@temper.app(name: "parcels", roles: ["owner"])
+@temper.module(name: "carrier", source_hash: "", form: Calling, egresses: ["courier"], input: "CarrierIn", answer: "CarrierOut")
+@temper.module(name: "bearer", source_hash: "", form: Signing)
+@temper.secret("shop_key")
+@temper.egress(
+    name: "courier",
+    scheme: "http",
+    host: "courier.example.com",
+    port: 80,
+    path_prefix: "/v1",
+    deadline_ms: 10000,
+    idempotent: false,
+    at_most_once: true,
+    signer: "bearer",
+    secrets: ["shop_key"],
+)
+@temper.egress(
+    name: "bank",
+    scheme: "http",
+    host: "bank.example.com",
+    port: 80,
+    path_prefix: "/",
+    deadline_ms: 10000,
+    idempotent: false,
+    at_most_once: true,
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Parcel moves [send, sent, lost, unsure]")
+@temper.statement("permit role(owner) on Parcel read *")
 
-  type ParcelId = Id
-  type Stage = Sending | Sent | Lost | Unsure
-  type Row = { stage: Stage, place: str, status: int, said: str }
-  type Msg = NoMsgs
-  type Ask = AskCarrier({ place: str })
-  type SendIn = { place: str }
-  type SentIn = { came: { Answered: { status: int, headers: List[List[str]], body: str } } }
-
-  pure val record: RecordDecl = { name: "Parcel", status: "stage" }
-  pure val moves: List[MoveDecl[Stage]] = [
-    { name: "send", from: FirstMove },
-    { name: "sent", from: Statuses([Sending]) },
-    { name: "lost", from: Statuses([Sending]) },
-    { name: "unsure", from: Statuses([Sending]) },
-  ]
-  pure val paths: ModulePaths = { applied: ["sent"], failed: ["lost"], unknown: ["unsure"], refused: ["lost"] }
-
-  pure def send_guard(i: SendIn, c: Ctx): bool = require(i.place != "", "A parcel goes somewhere.")
-  pure def send_apply(i: SendIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { stage: Sending, place: i.place, status: 0, said: "" },
-    follow: [RunModule({ mod: "carrier", input: AskCarrier({ place: i.place }), paths: paths })],
-  }
-  pure def sent_guard(t: Row, i: SentIn, c: Ctx): bool = require(by_module_answer(c), "The carrier sends it.")
-  pure def sent_apply(t: Row, i: SentIn, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Sent, status: i.came.Answered.status, said: i.came.Answered.body }, follow: [] }
-  pure def lost_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_module_answer(c), "Only the carrier loses it.")
-  pure def lost_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Lost }, follow: [] }
-  pure def unsure_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_module_answer(c), "Only the carrier is unsure.")
-  pure def unsure_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, stage: Unsure }, follow: [] }
-
-  val placed: bool = rule(every(parcel_record_rows, p => p.place != ""), "Every parcel goes somewhere.")
+pub struct CarrierIn {
+    pub place: String,
 }
 
-module parcels {
-  import temper.* from "./temper"
-  import parcel_record as parcel_record
+pub struct Answered {
+    pub status: i64,
+    pub headers: Vec<Vec<String>>,
+    pub body: String,
+}
 
-  type CarrierIn = { place: str }
-  type CarrierOut = { came: { Answered: { status: int, headers: List[List[str]], body: str } } }
-  pure val roles: List[str] = ["owner"]
-  pure val modules: List[ModuleDecl] = [
-    { name: "carrier", source_hash: "", form: CallingModule(["courier"]), input: "CarrierIn", answer: "CarrierOut", constraints: [] },
-    { name: "bearer", source_hash: "", form: SigningModule, input: "", answer: "" },
-  ]
-  pure val integrations: List[IntegrationDecl] = [
-    Secret({ name: "shop_key" }),
-    Egress({
-      name: "courier", deadline: seconds(10), idempotent: false, may_carry_personal_data: false, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "courier.example.com", port: 80, path_prefix: "/v1" }),
-      signer: Some("bearer"), secrets: ["shop_key"],
-    }),
-    Egress({
-      name: "bank", deadline: seconds(10), idempotent: false, may_carry_personal_data: false, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "bank.example.com", port: 80, path_prefix: "/" }), signer: None, secrets: [],
-    }),
-  ]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Parcel", moves: ["send", "sent", "lost", "unsure"] }), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ReadsOf({ record: "Parcel", fields: AllFields }), when: Always },
-  ]
+pub struct Came {
+    pub Answered: Answered,
+}
+
+pub struct CarrierOut {
+    pub came: Came,
+}
+
+pub enum ParcelStage {
+    Sending,
+    Sent,
+    Lost,
+    Unsure,
+}
+
+@derive(temper.Entity)
+pub struct Parcel {
+    pub stage: ParcelStage,
+    pub place: String,
+    pub status: i64,
+    pub said: String,
+}
+
+@derive(temper.Transitions)
+impl Parcel {
+    @temper.action
+    pub fn send(place: String) -> Parcel {
+        if place == "" {
+            fail "A parcel goes somewhere."
+        }
+        temper.run_module("carrier", { place: place }, applied: ["sent"], failed: ["lost"], unknown: ["unsure"], refused: ["lost"])
+        Parcel { stage: ParcelStage.Sending, place: place, status: 0, said: "" }
+    }
+
+    @temper.action
+    pub fn sent(mut self, came: Came, ctx: temper.Context) {
+        if self.stage != ParcelStage.Sending {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The carrier sends it."
+        }
+        self.stage = ParcelStage.Sent
+        self.status = came.Answered.status
+        self.said = came.Answered.body
+    }
+
+    @temper.action
+    pub fn lost(mut self, ctx: temper.Context) {
+        if self.stage != ParcelStage.Sending {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only the carrier loses it."
+        }
+        self.stage = ParcelStage.Lost
+    }
+
+    @temper.action
+    pub fn unsure(mut self, ctx: temper.Context) {
+        if self.stage != ParcelStage.Sending {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only the carrier is unsure."
+        }
+        self.stage = ParcelStage.Unsure
+    }
+
+    @temper.invariant("Every parcel goes somewhere.")
+    pub fn placed(self) -> bool {
+        self.place != ""
+    }
 }
 "#
 

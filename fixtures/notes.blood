@@ -1,0 +1,61 @@
+// A kind of note that kim and lee read different halves of. A judge reads none that is sealed, by a rule
+// about the note itself.
+@temper.app(name: "notes", roles: ["owner", "scribe", "judge"], groups: ["lefts", "rights", "others"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app delete")
+@temper.statement("permit role(scribe) on Note moves [write]")
+@temper.statement("permit role(scribe) on Note moves [seal] when is_writer")
+@temper.statement("permit role(scribe) on Note read *")
+@temper.statement("permit group(lefts) on Note read [title, mark, left]")
+@temper.statement("permit group(rights) on Note read [title, right]")
+@temper.statement("permit group(others) on Note read [mark]")
+@temper.statement("permit role(judge) on Note read * when is_open")
+
+pub enum NotePlace {
+    Open,
+    Sealed,
+}
+
+@derive(temper.Entity)
+pub struct Note {
+    pub place: NotePlace,
+    pub title: String,
+    pub mark: i64,
+    pub left: String,
+    pub right: String,
+    pub writer: User,
+}
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.predicate
+    pub fn is_open(self, ctx: temper.Context) -> bool {
+        self.place == NotePlace.Open
+    }
+
+    @temper.predicate
+    pub fn is_writer(self, ctx: temper.Context) -> bool {
+        Some(self.writer) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn write(title: String, mark: i64, ctx: temper.Context) -> Note {
+        Note {
+            place: NotePlace.Open,
+            title: title,
+            mark: mark,
+            left: "L",
+            right: "R",
+            writer: ctx.user(),
+        }
+    }
+
+    @temper.action
+    pub fn seal(mut self) {
+        if self.place != NotePlace.Open {
+            fail "invalid status"
+        }
+        self.place = NotePlace.Sealed
+    }
+}

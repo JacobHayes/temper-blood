@@ -1,8 +1,8 @@
-/// `pkg/parse/testdata/arena.qnt` on a whole node: records that open themselves and that are copied in, work done as
+/// `fixtures/arena.blood` on a whole node: records that open themselves and that are copied in, work done as
 /// whoever set it off, names for callers, and cases that carry something as JSON.
 namespace temper_serve
 
-priv fn arena() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("pkg/parse/testdata/arena.qnt")? }
+priv fn arena() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/arena.blood")? }
 
 priv fn game(id: str) -> Place { Place { app: "arena", record: "Match", id: id.clone() } }
 
@@ -77,12 +77,12 @@ test "a record copied in keeps its times, its status and its case, and is made o
 
 test "a move by itself is made as whoever set it off, or on the automaton's account, and a Forbid on either stops it" {
     let source = provide { std.sys.Host } { arena()? }
-    let line = "    { decide: Permit, who: CallerPerson, what: MovesOf({ record: \"Hall\", moves: [\"report\", \"tidy\"] }), when: Always },"
+    let line = "@temper.statement(\"permit person on Hall moves [report, tidy]\")"
     for (rule, told) in [
-        ("{ decide: Permit, who: HasRole(\"owner\"), what: MovesOf({ record: \"Hall\", moves: [\"report\"] }), when: Always },", true)
-        ("{ decide: Permit, who: CallerAgent, what: MovesOf({ record: \"Hall\", moves: [\"report\"] }), when: Always },", false)
-        ("$line { decide: Forbid, who: CallerApp, what: MovesOf({ record: \"Hall\", moves: [\"report\"] }), when: Always },", false)
-        ("$line { decide: Forbid, who: CallerPerson, what: MovesOf({ record: \"Hall\", moves: [\"report\"] }), when: Always },", false)
+        ("@temper.statement(\"permit role(owner) on Hall moves [report]\")", true)
+        ("@temper.statement(\"permit agent on Hall moves [report]\")", false)
+        ("$line\n@temper.statement(\"forbid app on Hall moves [report]\")", false)
+        ("$line\n@temper.statement(\"forbid person on Hall moves [report]\")", false)
     ] {
         provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
             set_clock()
@@ -112,7 +112,7 @@ test "the stream is for those an automaton names, if it names any" {
 
 test "an automaton's document has the names callers use and a schema for each case" {
     let source = provide { std.sys.Host } { arena()? }
-    let .Ok(app) = temper_parse.parse_quint(source, 1) else { std.test.fail_msg("refused"); return }
+    let .Ok(app) = temper_parse.parse_spec(source, 1) else { std.test.fail_msg("refused"); return }
     let text = api_document(app, "d1")
     assert has(text, ["/apps/arena/Match('{id}')/App.Fire\"", "/tdata/Match('{id}')/App.Import\"", "/App.open\""])
     assert !text.contains("App.shoot") && !text.contains("App.copy_in")

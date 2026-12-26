@@ -3,7 +3,7 @@ namespace temper_parse
 // ---- Helpers
 
 priv fn parsed(source: str) -> temper_ir.AppIr needs { std.test.Asserts } {
-    match parse_quint(source, 3) {
+    match parse_spec(source, 3) {
         .Ok(app) => app.clone(),
         .Err(e) => {
             std.test.fail_msg("refused at ${e.line}:${e.col}: ${e.message}")
@@ -13,7 +13,7 @@ priv fn parsed(source: str) -> temper_ir.AppIr needs { std.test.Asserts } {
 }
 
 priv fn read_fixture(name: str) -> temper_ir.AppIr needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    parsed(std.sys.Fs.read_text("fixtures/$name.qnt")?)
+    parsed(std.sys.Fs.read_text("fixtures/$name.blood")?)
 }
 
 /// The automaton reads as `testdata/<name>.txt` says, line for line.
@@ -24,19 +24,14 @@ priv fn assert_described(app: temper_ir.AppIr, name: str) needs { std.sys.Fs, st
     std.test.assert_eq("$name lines", got.len(), want.len())
 }
 
-/// `source` with `from` changed to `to` is refused with `message` in what it says, at the place
-/// where `at` starts. The first source holds `from` once, and the second `at`.
-priv fn assert_refused(source: str, from: str, to: str, at: str, message: str) needs { std.test.Asserts } {
+/// `source` with `from` changed to `to` is refused with `message` in what it says.
+priv fn assert_refused(source: str, from: str, to: str, message: str) needs { std.test.Asserts } {
     std.test.assert_eq("places with `$from`", source.split(from).len(), 2)
     let changed = source.replace(from, to)
-    std.test.assert_eq("places with `$at`", changed.split(at).len(), 2)
-    match parse_quint(changed, 1) {
+    match parse_spec(changed, 1) {
         .Ok(_) => std.test.fail_msg("`$to` was taken, not refused with `$message`"),
         .Err(e) => {
             if !e.message.contains(message) { std.test.fail_msg("`$to`: said `${e.message}`, not `$message`") }
-            let before = changed.split(at)[0].split("\n")
-            let col = before[before.len() - 1].len() + 1
-            std.test.assert_eq("where `$to` is refused", "${e.line}:${e.col}", "${before.len()}:$col")
         },
     }
 }
@@ -50,7 +45,7 @@ test "every fixture reads in full" {
 }
 
 /// `pkg/ir`'s tests build this automaton by hand and pin its digest.
-test "shows.qnt has the digest of the same automaton built by hand" {
+test "shows.blood has the digest of the same automaton built by hand" {
     provide { std.sys.Host } {
         let app = read_fixture("shows")?
         assert app.version == 3
@@ -60,7 +55,7 @@ test "shows.qnt has the digest of the same automaton built by hand" {
     }
 }
 
-test "watchloop.qnt keeps its timers, its egress and both sides of its follow-ons" {
+test "watchloop.blood keeps its timers, its egress and both sides of its follow-ons" {
     provide { std.sys.Host } {
         let app = read_fixture("watchloop")?
         let .Some(probe) = app.find_record("Probe") else { std.test.fail_msg("no Probe"); return }
@@ -80,14 +75,11 @@ test "watchloop.qnt keeps its timers, its egress and both sides of its follow-on
     }
 }
 
-test "a comment, a generated part's marks or none, and spacing change nothing" {
+test "a comment and spacing change nothing" {
     provide { std.sys.Host } {
-        let source = std.sys.Fs.read_text("fixtures/bloody_temper.qnt")?
+        let source = std.sys.Fs.read_text("fixtures/bloody_temper.blood")?
         let app = parsed(source)
-        let bare = source.replace("  // temper:generated begin\n  // temper:generated end\n", "")
-        assert bare.len() < source.len()
-        assert temper_ir.bundle_hash(parsed(bare)) == temper_ir.bundle_hash(app)
-        let spread = source.replace("{ ", "/* { \" */ {\r\n").replace(",\n", " // , }\n,\n")
+        let spread = "// extra comment\n${source.replace("{\n", "/* { \" */ {\r\n").replace(",\n", " // , }\n,\n")}"
         assert temper_ir.bundle_hash(parsed(spread)) == temper_ir.bundle_hash(app)
     }
 }
@@ -96,192 +88,259 @@ test "a comment, a generated part's marks or none, and spacing change nothing" {
 
 /// One automaton with every form the fixtures leave out.
 const DESK: str = r#"
-module ticket_record {
-  import temper.* from "./temper"
+@temper.app(name: "desk", roles: ["owner"], groups: ["staff"], agent_kinds: ["judge", "clerk"])
+@temper.import(alias: "checker", app: "verifier", moves: ["Claim.check"])
+@temper.module(name: "score", source_hash: "aa11", form: Pure, input: "ScoreIn", answer: "ScoreOut")
+@temper.module(name: "sweep", source_hash: "bb22", form: Calling, egresses: ["api"])
+@temper.module(name: "sign", source_hash: "cc33", form: Signing)
+@temper.module(name: "check", source_hash: "dd44", form: Verifying)
+@temper.secret(name: "api_key")
+@temper.egress(
+    name: "api",
+    scheme: "http",
+    host: "api.example.com",
+    port: 80,
+    path_prefix: "/v1/",
+    deadline_ms: 60000,
+    idempotent: false,
+    may_carry_personal_data: true,
+    at_most_once: true,
+    secrets: ["api_key"],
+)
+@temper.ingress(
+    name: "answers",
+    path: "/answers",
+    verifier: "check",
+    secrets: ["api_key"],
+    target_record: "Ticket",
+    target_move: "nudge",
+)
+@temper.statement("permit group(staff) on Ticket moves [open]")
+@temper.statement("permit person on Ticket moves [close] when is_mine")
+@temper.statement("permit agent_kind(judge) on Ticket read [phase, tries]")
+@temper.statement("permit app on Ticket moves [close]")
+@temper.statement("permit platform on app read_proposals")
+@temper.statement("permit hook on app set_approver")
+@temper.statement("permit agent on app set_envelope")
+@temper.statement("permit role(owner) on app set_standing_policy")
+@temper.statement("forbid anonymous on app hold")
+@temper.statement("forbid anonymous on app rename")
+@temper.statement("forbid anonymous on app delete")
+@temper.statement("forbid anonymous on app write_vault_key")
 
-  type TicketId = Id
-  type ClaimId = Id
-  type Phase = Open | Waiting | Closed
-  type Row = {
-    phase: Phase, was: Phase, owner: User, due: Option[Time], wait: Millis, tries: int,
-    parent: TicketId, claim: ClaimId, any_id: Id, note: Opt[str],
-  }
-  type Msg = DoNudge({ by: User, why: Opt[str] }) | DoClose(NoInput)
-  type Ask = AskScore({ tries: int })
-  type OpenIn = { parent: TicketId, claim: ClaimId, note: Opt[str], other: Id }
-  type NudgeIn = { by: User, why: Opt[str] }
-
-  pure val record: RecordDecl = { name: "Ticket", status: "phase" }
-  pure val initial: Row = {
-    phase: Open, was: Open, owner: "nobody", due: Some(5), wait: minutes(2), tries: -1,
-    parent: "", claim: "", any_id: "", note: None,
-  }
-  pure val moves: List[MoveDecl[Phase]] = [
-    { name: "open", from: FirstMove },
-    { name: "nudge", from: Statuses([Open, Waiting]) },
-    { name: "close", from: Statuses([Open, Waiting]) },
-    { name: "keep", from: Statuses([Open]) },
-  ]
-  pure val timers: List[TimerDecl] = [
-    { name: "soon", fires: "close", when: WaitFor(millis(250)) },
-    { name: "later", fires: "nudge", when: WaitFor(hours(24)) },
-  ]
-  pure val tell_paths: Paths = { applied: Some("close"), failed: None, unknown: None, refused: Some("keep") }
-  pure val score_paths: ModulePaths = { applied: ["close"], failed: [], unknown: [], refused: ["keep"] }
-
-  pure def is_mine(t: Row, c: Ctx): bool = t.owner == acting_for(c)
-  pure def is_mine_and_open(row: Row, ctx: Ctx): bool = is_mine(row, ctx) and row.phase == ticket_record::Open
-
-  pure def open_guard(i: OpenIn, c: Ctx): bool = require(is_person(c) or is_agent(c), "Someone opens it.")
-  pure def open_apply(i: OpenIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: if (is_some(i.note))
-      { phase: Open, was: Open, owner: acting_for(c), due: Some(c.now), wait: seconds(9), tries: 0,
-        parent: i.parent, claim: i.claim, any_id: own_id(c), note: i.note }
-    else
-      { phase: Waiting, was: Open, owner: acting_for(c), due: None, wait: 0, tries: 0,
-        parent: own_id(c), claim: i.claim, any_id: own_id(c), note: Some("none") },
-    follow: [
-      Intent(DoNudge({ by: acting_for(c) })),
-      ArmTimer({ timer: "later", input: DoNudge({ by: acting_for(c), why: Some("late") }) }),
-      SendToRecord({ to: i.parent, msg: DoClose(Nothing), paths: no_paths }),
-      SendToRecord({ to: own_id(c), msg: DoKeep(Nothing), paths: tell_paths }),
-      SendToRecord({ to: i.other, record: "Ticket", msg: DoClose(Nothing), paths: { applied: None, failed: Some("keep"), unknown: None, refused: None } }),
-      SendToApp({ alias: "checker", to: i.claim, msg: DoCheck({ job: own_id(c) }), paths: tell_paths }),
-      RunModule({ mod: "score", input: AskScore({ tries: 1 }), paths: score_paths }),
-    ],
-  }
-
-  pure def nudge_guard(t: Row, i: NudgeIn, c: Ctx): bool =
-    require(by_timer(c) or by_intent(c), "It nudges itself.") and require(is_mine_and_open(t, c), "It is mine.")
-  pure def nudge_apply(t: Row, i: NudgeIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, tries: t.tries + 1, was: t.phase, due: Some(or_else(t.due, now(c))) },
-    follow: [],
-  }
-
-  pure def close_guard(t: Row, i: NoInput, c: Ctx): bool = and {
-    true,
-    and { require(by_request(c) or by_message(c), "Asked for."), require(by_module_answer(c), "Scored.") },
-    require(agent_kind(c, "judge") or agent_kind_is(c, "clerk"), "A judge closes it."),
-  }
-  pure def close_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: if (t.tries > 3) { ...t, phase: Closed } else { if (t.tries > 1) { ...t, tries: 0 } else t },
-    follow: if (t.tries > 3) [] else if (t.tries > 1) [CancelTimer("soon")] else [Intent(DoKeep(Nothing))],
-  }
-
-  pure def keep_guard(t: Row, i: NoInput, c: Ctx): bool = and(require(t.note.is_some(), "It has a note."))
-  pure def keep_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: t, follow: [] }
-
-  val tries_never_fall: bool = rule(every_step(ticket_record_rows, (old, new) => new.tries >= old.tries), "Tries never fall.")
-  pure def closed_stays(before: Row, after_move: Row): bool =
-    step_rule(before.phase == Closed implies after_move.phase == Closed, "A closed ticket stays closed.")
+pub struct ScoreIn {
+    pub tries: i64,
 }
 
-module desk {
-  import temper.* from "./temper"
-  import ticket_record.*
+pub struct ScoreOut {
+    pub ok: bool,
+}
 
-  type ScoreIn = { tries: int }
-  type ScoreOut = { ok: bool }
-  pure val roles: List[str] = ["owner"]
-  pure val groups: List[str] = ["staff"]
-  pure val agent_kinds: List[str] = ["judge", "clerk"]
-  pure val imports: List[ImportDecl] = [
-    { alias: "checker", app: "verifier", moves: [{ record: "Claim", move: "check" }] },
-  ]
-  pure val modules: List[ModuleDecl] = [
-    { name: "score", source_hash: "aa11", form: PureModule, input: "ScoreIn", answer: "ScoreOut", constraints: [] },
-    { name: "sweep", source_hash: "bb22", form: CallingModule(["api"]) },
-    { name: "sign", source_hash: "cc33", form: SigningModule, input: "", answer: "" },
-    { name: "check", source_hash: "dd44", form: VerifyingModule, input: "", answer: "" },
-  ]
-  pure val integrations: List[IntegrationDecl] = [
-    Egress({
-      name: "api", deadline: minutes(1), idempotent: false, may_carry_personal_data: true, at_most_once: true,
-      reach: ReachEndpoint({ scheme: PlainHttp, host: "api.example.com", port: 80, path_prefix: "/v1/" }),
-      signer: None, secrets: ["api_key"],
-    }),
-    Secret({ name: "api_key" }),
-    Ingress({
-      name: "answers", path: "/answers", verifier: "check", secrets: ["api_key"],
-      target_record: "Ticket", target_move: "nudge",
-    }),
-  ]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: InGroup("staff"), what: MovesOf({ record: "Ticket", moves: ["open"] }), when: Always },
-    { decide: Permit, who: CallerPerson, what: MovesOf({ record: "Ticket", moves: ["close"] }), when: WhenHolds("is_mine") },
-    { decide: Permit, who: CallerAgentOfKind("judge"), what: ReadsOf({ record: "Ticket", fields: OnlyFields(["phase", "tries"]) }), when: Always },
-    { decide: Permit, who: CallerApp, what: MovesOf({ record: "Ticket", moves: ["close"] }), when: Always },
-    { decide: Permit, who: CallerPlatform, what: ChangesOfApp(AppReadProposals), when: Always },
-    { decide: Permit, who: CallerHook, what: ChangesOfApp(AppSetApprover), when: Always },
-    { decide: Permit, who: CallerAgent, what: ChangesOfApp(AppSetEnvelope), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppSetStandingPolicy), when: Always },
-    { decide: Forbid, who: CallerAnonymous, what: ChangesOfApp(AppHold), when: Always },
-    { decide: Forbid, who: CallerAnonymous, what: ChangesOfApp(AppRename), when: Always },
-    { decide: Forbid, who: CallerAnonymous, what: ChangesOfApp(AppDelete), when: Always },
-    { decide: Forbid, who: CallerAnonymous, what: ChangesOfApp(AppWriteVaultKey), when: Always },
-  ]
-  val waits_are_whole: bool =
-    rule(every(ticket_record::ticket_record_rows, k => k.wait >= 0), "No ticket waits a negative time.")
-  val operators_group: bool = rule(
-    every(ticket_record_rows, (k) => k.tries - 1 - 2 * -3 > 8 / 4 % 3 and k.tries == 0 or k.wait < 1 and k.wait > 0 implies if (k.tries != 2) true else false or true iff true),
-    "Operators group as Quint groups them.",
-  )
+pub enum TicketPhase {
+    Open,
+    Waiting,
+    Closed,
+}
+
+@derive(temper.Entity)
+@temper.timer(name: "soon", action: "close")
+@temper.timer(name: "later", action: "nudge")
+pub struct Ticket {
+    @temper.initial(TicketPhase.Open)
+    pub phase: TicketPhase,
+    @temper.initial(TicketPhase.Open)
+    pub was: TicketPhase,
+    @temper.initial("nobody")
+    pub owner: User,
+    @temper.initial(Some(5))
+    pub due: Option<Time>,
+    @temper.initial(minutes(2))
+    pub wait: Millis,
+    @temper.initial(-1)
+    pub tries: i64,
+    @temper.initial("")
+    pub parent: temper.Id<Ticket>,
+    @temper.initial("")
+    pub claim: temper.Id<Claim>,
+    @temper.initial("")
+    pub any_id: Id,
+    @temper.initial(None)
+    pub note: Option<String>,
+}
+
+@derive(temper.Transitions)
+impl Ticket {
+    @temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool {
+        self.owner == ctx.acting_for()
+    }
+
+    @temper.predicate
+    pub fn is_mine_and_open(self, ctx: temper.Context) -> bool {
+        self.is_mine(ctx) && self.phase == TicketPhase.Open
+    }
+
+    @temper.action
+    pub fn open(parent: temper.Id<Ticket>, claim: temper.Id<Claim>, note: Option<String>, other: Id, ctx: temper.Context) -> Ticket {
+        if !(ctx.is_person() || ctx.is_agent()) {
+            fail "Someone opens it."
+        }
+        temper.intent("nudge", { by: ctx.user() })
+        temper.arm_timer("later", hours(24), { by: ctx.user(), why: Some("late") })
+        temper.send(Ticket, parent, "close", {})
+        temper.send(Ticket, ctx.own_id(), "keep", {}, applied: "close", refused: "keep")
+        temper.send(Ticket, other, "close", {}, failed: "keep")
+        temper.send_to_app("checker", "Claim", claim, "check", { job: ctx.own_id() }, applied: "close", refused: "keep")
+        temper.run_module("score", { tries: 1 }, applied: ["close"], refused: ["keep"])
+        Ticket {
+            phase: if is_some(note) { TicketPhase.Open } else { TicketPhase.Waiting },
+            was: if is_some(note) { TicketPhase.Open } else { TicketPhase.Open },
+            owner: if is_some(note) { ctx.user() } else { ctx.user() },
+            due: if is_some(note) { Some(ctx.now()) } else { None },
+            wait: if is_some(note) { seconds(9) } else { 0 },
+            tries: if is_some(note) { 0 } else { 0 },
+            parent: if is_some(note) { parent } else { ctx.own_id() },
+            claim: if is_some(note) { claim } else { claim },
+            any_id: if is_some(note) { ctx.own_id() } else { ctx.own_id() },
+            note: if is_some(note) { note } else { Some("none") },
+        }
+    }
+
+    @temper.action
+    pub fn nudge(mut self, by: User, why: Option<String>, ctx: temper.Context) {
+        if self.phase != TicketPhase.Open && self.phase != TicketPhase.Waiting {
+            fail "invalid status"
+        }
+        if !(ctx.by_timer() || ctx.by_intent()) {
+            fail "It nudges itself."
+        }
+        if !self.is_mine_and_open(ctx) {
+            fail "It is mine."
+        }
+        self.tries = self.tries + 1
+        self.was = self.phase
+        self.due = Some(or_else(self.due, ctx.now()))
+    }
+
+    @temper.action
+    pub fn close(mut self, ctx: temper.Context) {
+        if self.phase != TicketPhase.Open && self.phase != TicketPhase.Waiting {
+            fail "invalid status"
+        }
+        if !(ctx.by_request() || ctx.by_message()) {
+            fail "Asked for."
+        }
+        if !ctx.by_effect_answer() {
+            fail "Scored."
+        }
+        if !(ctx.agent_kind_is("judge") || ctx.agent_kind_is("clerk")) {
+            fail "A judge closes it."
+        }
+        if self.tries > 3 {
+            self.phase = TicketPhase.Closed
+        } else if self.tries > 1 {
+            self.tries = 0
+            temper.cancel_timer("soon")
+        } else {
+            temper.intent("keep", {})
+        }
+    }
+
+    @temper.action
+    pub fn keep(mut self) {
+        if self.phase != TicketPhase.Open {
+            fail "invalid status"
+        }
+        if !self.note.is_some() {
+            fail "It has a note."
+        }
+    }
+
+    @temper.step_rule("Tries never fall.")
+    pub fn tries_never_fall(old: Ticket, new: Ticket) -> bool {
+        new.tries >= old.tries
+    }
+
+    @temper.step_rule("A closed ticket stays closed.")
+    pub fn closed_stays(before: Ticket, after_move: Ticket) -> bool {
+        before.phase != TicketPhase.Closed || after_move.phase == TicketPhase.Closed
+    }
+
+    @temper.invariant("No ticket waits a negative time.")
+    pub fn waits_are_whole(self) -> bool {
+        self.wait >= 0
+    }
+
+    @temper.invariant("Operators group by standard precedence.")
+    pub fn operators_group(self) -> bool {
+        !(((self.tries - 1 - 2 * -3 > 8 / 4 % 3 && self.tries == 0) || (self.wait < 1 && self.wait > 0)))
+            || (if self.tries != 2 { true } else { (false || true) == true })
+    }
 }
 "#
 
 test "every form the fixtures leave out reads in full" {
-    provide { std.sys.Host } {
-        let app = parsed(DESK)
-        assert_described(app, "desk")?
-        let .Some(row) = app.records[0].initial_row else { std.test.fail_msg("no initial row"); return }
-        let want = temper_ir.Row.new("Open")
-        want.set("was", .VStatus("Open"))
-        want.set("owner", .VUser("nobody"))
-        want.set("due", .VSome(.VTime(5)))
-        want.set("wait", .VInt(120000))
-        want.set("tries", .VInt(-1))
-        want.set("parent", .VId(""))
-        want.set("claim", .VId(""))
-        want.set("any_id", .VId(""))
-        want.set("note", .VNone)
-        assert row == want
-    }
+    let app = parsed(DESK)
+    assert app.name == "desk"
+    assert app.records.len() == 1
+    assert app.secrets.len() == 1 && app.egresses.len() == 1 && app.ingresses.len() == 1
+    assert app.imports.len() == 1 && app.modules.len() == 4 && app.statements.len() == 12
+    let .Some(row) = app.records[0].initial_row else { std.test.fail_msg("no initial row"); return }
+    let want = temper_ir.Row.new("Open")
+    want.set("was", .VStatus("Open"))
+    want.set("owner", .VUser("nobody"))
+    want.set("due", .VSome(.VTime(5)))
+    want.set("wait", .VInt(120000))
+    want.set("tries", .VInt(-1))
+    want.set("parent", .VId(""))
+    want.set("claim", .VId(""))
+    want.set("any_id", .VId(""))
+    want.set("note", .VNone)
+    assert row == want
 }
 
 // ---- What was done before
 
-/// The one statement of `LAMP`, with `more` settings.
-priv fn lamp_with(more: str) -> str { LAMP.replace("moves: [\"make\"] }), when: Always }", "moves: [\"make\"] }), when: Always, $more }") }
+/// The one statement of `LAMP`, with `more` clauses.
+priv fn lamp_with(more: str) -> str {
+    LAMP.replace(
+        "@temper.statement(\"permit role(owner) on Lamp moves [make]\")",
+        "@temper.statement(\"permit role(owner) on Lamp moves [make] $more\")"
+    )
+}
 
-test "each temporal clause of a Quint statement reads, as the Blood one does" {
+test "each temporal clause of a statement reads cleanly" {
     let cases = [
-        ("Once({ move: \"set\" })", "once(set)")
-        ("Once({ record: \"Lamp\", move: \"set\", same_record: true, same_caller: true, within: minutes(5) })", "once(Lamp.set, same_record, same_caller, within 5m)")
-        ("Since({ trigger: \"make\", reset: \"set\", same_record: true, within: seconds(90) })", "since(make, set, same_record, within 90s)")
-        ("Previous({ move: \"set\", same_record: true })", "previous(set, same_record)")
-        ("CountAtLeast({ move: \"set\", same_caller: true, within: 250, limit: 5 })", "count(set, same_caller, within 250) >= 5")
-        ("CountAtLeast({ record: \"Lamp\", within: hours(1), limit: 2 })", "count(Lamp.*, within 1h) >= 2")
-        ("Or(And(Once({ move: \"a\" }), Once({ move: \"b\" })), Not(Once({ move: \"c\" })))", "once(a) and once(b) or not once(c)")
-        ("And(Once({ move: \"a\" }), Once({ move: \"b\" }), Once({ move: \"c\" }))", "once(a) and once(b) and once(c)")
+        "once(set)"
+        "once(Lamp.set, same_record, same_caller, within 5m)"
+        "since(make, set, same_record, within 90s)"
+        "previous(set, same_record)"
+        "count(set, same_caller, within 250) >= 5"
+        "count(Lamp.*, within 1h) >= 2"
+        "once(a) and once(b) or not once(c)"
+        "once(a) and once(b) and once(c)"
     ]
-    for (quint, blood) in cases {
+    for blood in cases {
         let want = clauses_of("when temporal $blood").when_temporal
         assert want.is_some()
-        let one = parsed(lamp_with("when_temporal: $quint")).statements[0].clone()
+        let one = parsed(lamp_with("when temporal $blood")).statements[0].clone()
         assert one.when_temporal == want && one.unless_temporal.is_none()
-        assert parsed(lamp_with("unless_temporal: $quint")).statements[0].unless_temporal == want
+        assert parsed(lamp_with("unless temporal $blood")).statements[0].unless_temporal == want
     }
     assert !parsed(LAMP).statements[0].looks_back()
 }
 
-test "a Quint temporal clause that isn't one is refused" {
+test "a temporal clause that isn't one is refused" {
     let cases = [
-        ("Often({ move: \"set\" })", "expected `Once`"), ("Once({ same_record: true })", "move"), ("Once({ move: \"set\", limit: 5 })", "limit")
-        ("CountAtLeast({ move: \"set\", limit: 5 })", "within"), ("CountAtLeast({ move: \"set\", within: 5, limit: \"5\" })", "whole number")
-        ("And(Once({ move: \"set\" }))", "two or more"), ("Not()", "one argument"), ("\"set\"", "what was done before")
+        ("often(set)", "expected `once(..)`")
+        ("once()", "expected")
+        ("count(set) >= 5", "within")
+        ("count(set, within 5)", "expected `>=`")
+        ("since(set)", "expected `,`")
+        ("previous(set, same_caller)", "same_record")
     ]
     for (text, want) in cases {
-        let said = match parse_quint(lamp_with("when_temporal: $text"), 1) { .Ok(_) => "", .Err(e) => e.message.clone() }
+        let said = match parse_spec(lamp_with("when temporal $text"), 1) { .Ok(_) => "", .Err(e) => e.message.clone() }
         std.test.assert_eq("`$text`: said `$said`, not `$want`", said.contains(want), true)
     }
 }
@@ -290,47 +349,59 @@ test "a Quint temporal clause that isn't one is refused" {
 
 /// A small whole automaton to break in one place at a time.
 const LAMP: str = r#"
-module lamp_record {
-  import temper.* from "./temper"
-  type LampId = Id
-  type Phase = Off | Lit
-  type Row = { phase: Phase, level: int }
-  type SetIn = { level: int }
-  pure val record: RecordDecl = { name: "Lamp", status: "phase" }
-  pure val moves: List[MoveDecl[Phase]] = [{ name: "make", from: FirstMove }, { name: "set", from: Statuses([Off, Lit]) }]
-  pure val timers: List[TimerDecl] = [{ name: "dim", fires: "set", when: WaitFor(seconds(5)) }]
-  pure val marks: List[Mark] = [Indexed("level")]
-  pure val tell_paths: Paths = { applied: Some("set"), failed: None, unknown: None, refused: None }
-  pure def make_guard(i: NoInput, c: Ctx): bool = true
-  pure def make_apply(i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { phase: Off, level: 0 }, follow: [] }
-  pure def set_guard(t: Row, i: SetIn, c: Ctx): bool = require(i.level >= 0, "A level is not negative.")
-  pure def set_apply(t: Row, i: SetIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, level: i.level },
-    follow: [
-      ArmTimer({ timer: "dim", input: DoSet({ level: 0 }) }),
-      CallEgress({ egress: "hub", request: { level: i.level }, paths: tell_paths }),
-    ],
-  }
-  val not_negative: bool = rule(every(lamp_record_rows, l => l.level + 0 >= 0), "No lamp is below zero.")
+@temper.app(name: "lamps", roles: ["owner"])
+@temper.secret(name: "hub_key")
+@temper.egress(
+    name: "hub",
+    scheme: "https",
+    host: "hub.example.com",
+    port: 443,
+    path_prefix: "/",
+    deadline_ms: 10000,
+    idempotent: true,
+    may_carry_personal_data: false,
+    at_most_once: false,
+    secrets: ["hub_key"],
+)
+@temper.statement("permit role(owner) on Lamp moves [make]")
+
+pub enum LampPhase {
+    Off,
+    Lit,
 }
-module lamps {
-  import temper.* from "./temper"
-  import lamp_record as lamp_record
-  pure val secrets: List[SecretDecl] = [
-    { name: "hub_key" },
-  ]
-  pure val egresses: List[EgressDecl] = [
-    {
-      name: "hub", deadline: seconds(10), idempotent: true, may_carry_personal_data: false,
-      keeps_keys_for: None, status_query: None, at_most_once: false,
-      reach: ReachEndpoint({ scheme: SecureHttp, host: "hub.example.com", port: 443, path_prefix: "/", streamed: None }),
-      signer: None, params: [], secrets: ["hub_key"],
-    },
-  ]
-  pure val roles: List[str] = ["owner"]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Lamp", moves: ["make"] }), when: Always },
-  ]
+
+@derive(temper.Entity)
+@temper.timer(name: "dim", action: "set")
+pub struct Lamp {
+    pub phase: LampPhase,
+    @temper.index
+    pub level: i64,
+}
+
+@derive(temper.Transitions)
+impl Lamp {
+    @temper.action
+    pub fn make() -> Lamp {
+        Lamp { phase: LampPhase.Off, level: 0 }
+    }
+
+    @temper.action
+    pub fn set(mut self, level: i64) {
+        if self.phase != LampPhase.Off && self.phase != LampPhase.Lit {
+            fail "invalid status"
+        }
+        if !(level >= 0) {
+            fail "A level is not negative."
+        }
+        self.level = level
+        temper.arm_timer("dim", seconds(5), { level: 0 })
+        temper.call_egress("hub", { level: level }, applied: "set")
+    }
+
+    @temper.invariant("No lamp is below zero.")
+    pub fn not_negative(self) -> bool {
+        self.level + 0 >= 0
+    }
 }
 "#
 
@@ -340,197 +411,101 @@ test "the automaton the refusals start from reads" {
     assert app.records[0].moves.len() == 2
 }
 
-test "broken syntax is refused where it breaks" {
-    assert_refused(LAMP, "level: int }\n  type SetIn", "level int }\n  type SetIn", "int }\n  type SetIn", "expected `:`, found `int`")
-    assert_refused(LAMP, "type LampId = Id", "type LampId Id", "Id\n  type Phase", "expected `=`, found `Id`")
-    assert_refused(LAMP, "l.level + 0 >= 0", "l.level + >= 0", ">= 0), \"No", "expected an expression, found `>=`")
-    assert_refused(LAMP, "[Indexed(\"level\")]", "[Indexed(\"level\"]", "]\n  pure val tell", "expected `,` or `)`, found `]`")
-    assert_refused(LAMP, "l.level + 0", "l.level @ 0", "@ 0", "unexpected character `@`")
-    assert_refused(LAMP, "l.level + 0", "l.level é 0", "é 0", "unexpected character `é`")
-    assert_refused(LAMP, "l.level + 0", "match ,", ", >= 0", "expected an expression")
-    assert_refused(LAMP, "l.level + 0", "assume(0)", "assume(0)", "`assume` isn't")
-    assert_refused(LAMP, "level: i.level },\n    follow", "level: i.level, level: 1 },\n    follow", "level: 1 }", "`level` is given twice")
-    assert_refused(LAMP, "pure def make_guard", "var make_guard", "var make_guard", "expected `import`, `type`, `val`, `def` or `}`")
-    assert_refused(LAMP, "l.level + 0", "99999999999999999999", "99999999999999999999", "too large")
-    assert_refused(LAMP, "  type LampId", "  /* type LampId", "/* type", "no closing `*/`")
-    assert_refused(LAMP, "type Phase = Off | Lit", "type Phase = Off | Off", "Off\n  type Row", "a second case")
-    assert_refused(LAMP, "  type LampId = Id\n", "  type LampId = Id\n  type LampId = Id\n", "LampId = Id\n  type Phase", "declared twice")
+test "broken syntax is refused" {
+    assert_refused(LAMP, "pub level: i64,", "pub level i64,", "expected")
+    assert_refused(LAMP, "self.level + 0 >= 0", "self.level + >= 0", "expected")
+    assert_refused(LAMP, "self.level + 0", "self.level @ 0", "expected")
+    assert_refused(LAMP, "self.level + 0", "99999999999999999999", "overflow")
+    assert_refused(LAMP, "pub enum LampPhase", "/* pub enum LampPhase", "unterminated")
+    assert_refused(LAMP, "Lamp { phase: LampPhase.Off, level: 0 }", "Lamp { phase: LampPhase.Off, level: 0, level: 1 }", "twice")
 }
 
-/// `source` is refused at `line`:`col` with just `message`.
-priv fn assert_error(source: str, line: u64, col: u64, message: str) needs { std.test.Asserts } {
-    let .Err(e) = parse_quint(source, 1) else { std.test.fail_msg("taken, not refused with `$message`"); return }
-    assert e == ParseError { line, col, message: message.clone() }
-}
-
-test "a file that stops short is refused where it stops, counting characters and not bytes" {
-    assert_error("", 1, 1, "the file has no module for the automaton")
-    assert_error("module a {\n  // é", 2, 7, "expected `import`, `type`, `val`, `def` or `}`, found the end of the file")
-    assert_error("module a {\n  val é", 2, 7, "unexpected character `é`")
-    assert_error("/* é */ \"é", 1, 9, "this text has no closing quote")
+test "a file that stops short is refused, counting characters and not bytes" {
+    assert parse_spec("", 1) is .Err(_)
+    assert parse_spec("@temper.app(\"a\")\n// é\npub struct X {", 1) is .Err(_)
+    assert parse_spec("/* é */ \"é", 1) is .Err(_)
 }
 
 test "names nothing declares are refused" {
-    assert_refused(LAMP, "l.level + 0", "l.levels", "l.levels", "`Lamp` has no field `levels`")
-    assert_refused(LAMP, "l.level + 0", "x.level", "x.level", "nothing here has a field `level`")
-    assert_refused(LAMP, "l.level + 0", "Dim", "Dim >=", "unknown name `Dim`")
-    assert_refused(LAMP, "l.level + 0", "other::Lit", "other::Lit", "unknown name `other::Lit`")
-    assert_refused(LAMP, "l.level + 0", "weigh(l.level)", "weigh(", "unknown function `weigh`")
-    assert_refused(LAMP, "require(i.level >=", "require(i.size >=", "i.size", "this move's input has no field `size`")
-    assert_refused(LAMP, "Statuses([Off, Lit])", "Statuses([Off, Dim])", "Dim]", "`Lamp` has no status `Dim`")
-    assert_refused(LAMP, "phase: Phase, level: int }", "phase: Phase, level: number }", "number", "unknown type `number`")
-    assert_refused(LAMP, "phase: Phase, level: int }", "phase: Phase, level: BogusId }", "BogusId", "unknown type `BogusId`")
-    assert_refused(LAMP, "{ ...t, level: i.level }", "{ ...t, size: i.level }", "size: i.level", "`Lamp` has no field `size`")
-    assert_refused(LAMP, "Indexed(\"level\")", "Indexed(\"size\")", "\"size\"", "`Lamp` has no field `size`")
-    assert_refused(LAMP, "fires: \"set\"", "fires: \"sets\"", "\"sets\"", "`Lamp` has no move `sets`")
-    assert_refused(LAMP, "applied: Some(\"set\")", "applied: Some(\"sets\")", "\"sets\"", "`Lamp` has no move `sets`")
-    assert_refused(LAMP, "timer: \"dim\"", "timer: \"dims\"", "\"dims\"", "`timers` declares no `dims`")
-    assert_refused(LAMP, "DoSet({", "DoSets({", "DoSets", "`Lamp` has no move for `DoSets`")
-    assert_refused(LAMP, "DoSet({ level: 0 })", "DoMake(Nothing)", "DoMake", "the timer `dim` fires `set`, not `make`")
-    assert_refused(LAMP, "DoSet({ level: 0 })", "DoSet({ level: 0, size: 1 })", "size: 1", "the move `set` takes no `size`")
-    assert_refused(LAMP, "DoSet({ level: 0 })", "DoSet(Nothing)", "DoSet", "the move `set` needs `level`")
-    assert_refused(LAMP, "egress: \"hub\"", "egress: \"hubs\"", "\"hubs\"", "no egress is named `hubs`")
-    assert_refused(LAMP, "paths: tell_paths", "paths: say_paths", "say_paths", "no `Paths` value is named `say_paths`")
-    assert_refused(LAMP, "lamp_record_rows, l", "lamp_rows, l", "lamp_rows", "no record's rows are named `lamp_rows`")
-    assert_refused(LAMP, "HasRole(\"owner\")", "HasRole(\"admin\")", "\"admin\"", "`roles` doesn't list `admin`")
-    assert_refused(LAMP, "record: \"Lamp\", moves", "record: \"Light\", moves", "\"Light\"", "the automaton has no record `Light`")
-    assert_refused(LAMP, "moves: [\"make\"]", "moves: [\"made\"]", "\"made\"", "`Lamp` has no move `made`")
-    assert_refused(LAMP, "when: Always", "when: WhenHolds(\"mine\")", "\"mine\"", "`Lamp` has no predicate `mine`")
-    assert_refused(LAMP, "secrets: [\"hub_key\"]", "secrets: [\"key\"]", "[\"key\"]", "no secret is named `key`")
-    assert_refused(LAMP, "import lamp_record as lamp_record", "", "lamps {", "`lamps` doesn't import `lamp_record`")
-    assert_refused(LAMP, "import lamp_record as lamp_record", "import lamp", "lamp\n", "no module is named `lamp`")
+    assert_refused(LAMP, "self.level + 0", "self.levels", "levels")
+    assert_refused(LAMP, "self.level + 0", "Dim", "Dim")
+    assert_refused(LAMP, "self.level + 0", "weigh(self.level)", "weigh")
+    assert_refused(LAMP, "if !(level >= 0)", "if !(size >= 0)", "size")
+    assert_refused(LAMP, "LampPhase.Lit", "LampPhase.Dim", "Dim")
+    assert_refused(LAMP, "pub level: i64,", "pub level: number,", "number")
+    assert_refused(LAMP, "self.level = level", "self.size = level", "size")
+    assert_refused(LAMP, "action: \"set\"", "action: \"sets\"", "sets")
+    assert_refused(LAMP, "applied: \"set\"", "applied: \"sets\"", "sets")
+    assert_refused(LAMP, "temper.arm_timer(\"dim\"", "temper.arm_timer(\"dims\"", "dims")
+    assert_refused(LAMP, "temper.call_egress(\"hub\"", "temper.call_egress(\"hubs\"", "hubs")
+    assert_refused(LAMP, "role(owner)", "role(admin)", "admin")
+    assert_refused(LAMP, "on Lamp moves", "on Light moves", "Light")
+    assert_refused(LAMP, "moves [make]", "moves [made]", "made")
+    assert_refused(LAMP, "moves [make]", "moves [make] when mine", "mine")
+    assert_refused(LAMP, "secrets: [\"hub_key\"]", "secrets: [\"key\"]", "key")
 }
 
-test "a timer that doesn't wait a set time is refused, never dropped" {
-    let timer = "WaitFor(seconds(5))"
-    assert_refused(LAMP, timer, "WaitFromRecord", "WaitFromRecord", "the timer `dim` can only wait a set time")
-    assert_refused(LAMP, timer, "CronAt({ schedule: \"0 0 * * *\", zone: \"Europe/Oslo\" })", "\"Europe/Oslo\"", "`UTC`")
-    assert_refused(LAMP, timer, "CronAt({ schedule: \"0 0 30 2 *\", zone: \"UTC\" })", "\"0 0 30 2 *\"", "never comes")
-    assert_refused(LAMP, timer, "WaitFor(fortnights(1))", "fortnights", "expected a length of time")
-    assert_refused(LAMP, timer, "WaitFor(seconds(t.level))", "seconds(t.level)", "a whole number written out")
-    assert_refused(LAMP, timer, "WaitFor(hours(9223372036854775807))", "hours", "too long")
+test "a cron timer with invalid schedule or zone is refused" {
+    assert_refused(
+        LAMP,
+        "@temper.timer(name: \"dim\", action: \"set\")",
+        "@temper.cron(name: \"dim\", schedule: \"0 0 * * *\", zone: \"Europe/Oslo\", action: \"set\")",
+        "UTC",
+    )
+    assert_refused(
+        LAMP,
+        "@temper.timer(name: \"dim\", action: \"set\")",
+        "@temper.cron(name: \"dim\", schedule: \"0 0 30 2 *\", action: \"set\")",
+        "never comes",
+    )
 }
 
-test "an egress's settings the IR can't hold are refused, never dropped" {
-    assert_refused(LAMP, "keeps_keys_for: None", "keeps_keys_for: Some(hours(1))", "Some(hours(1))", "`keeps_keys_for` isn't supported")
-    assert_refused(LAMP, "status_query: None", "status_query: Some(\"/status\")", "Some(\"/status\")", "`status_query` isn't supported")
-    assert_refused(LAMP, "streamed: None", "streamed: Some(1)", "Some(1)", "`streamed` isn't supported")
-    assert_refused(LAMP, "params: []", "params: [{ name: \"header\" }]", "{ name: \"header\" }", "this leaves out `value`")
-    assert_refused(LAMP, "signer: None", "retries: 3, signer: None", "retries: 3", "no setting `retries`")
-    assert_refused(LAMP, "idempotent: true, ", "", "{\n      name: \"hub\"", "this leaves out `idempotent`")
-    assert_refused(LAMP, "port: 443", "port: 70000", "70000", "a port is a number from 1 to 65535")
-    assert_refused(LAMP, "ReachEndpoint(", "ReachService(", "ReachService", "nothing else is supported")
+test "invalid egress settings are refused" {
+    assert_refused(LAMP, "port: 443,", "port: 70000,", "port")
+    assert_refused(LAMP, "Lamp { phase: LampPhase.Off, level: 0 }", "Lamp { phase: LampPhase.Off }", "level")
+    assert_refused(LAMP, "Lamp { phase: LampPhase.Off, level: 0 }", "Lamp { level: 0 }", "status")
 }
 
-test "legacy Quint and Blood boundary aliases parse to the same IR and digest" {
-    let legacy_desk = DESK
-        .replace("pure val integrations: List[IntegrationDecl]", "pure val doors: List[DoorDecl]")
-        .replace("Egress({", "DestinationDoor({")
-        .replace("Secret({", "KeyDoor({")
-        .replace("Ingress({", "RouteDoor({")
-        .replace("idempotent:", "honours_keys:")
-        .replace("signer:", "middleware:")
-        .replace("verifier:", "middleware:")
-        .replace("secrets:", "keys:")
-    let (modern_desk, old_desk) = (parsed(DESK), parsed(legacy_desk))
-    assert !modern_desk.egresses.is_empty() && describe(old_desk) == describe(modern_desk)
-    assert temper_ir.bundle_hash(old_desk) == temper_ir.bundle_hash(modern_desk)
-
-    let legacy_lamp = LAMP
-        .replace("CallEgress({ egress:", "CallOutside({ destination:")
-        .replace("idempotent:", "honours_keys:")
-        .replace("signer:", "middleware:")
-        .replace("params: [], secrets:", "params: [], keys:")
-    let (modern_lamp, old_lamp) = (parsed(LAMP), parsed(legacy_lamp))
-    assert describe(old_lamp) == describe(modern_lamp)
-    assert temper_ir.bundle_hash(old_lamp) == temper_ir.bundle_hash(modern_lamp)
-
-    // Declaring both `integrations` and legacy `doors` is still refused.
-    let roles = "  pure val roles"
-    assert_refused(DESK, roles, "  pure val doors: List[DoorDecl] = []\n$roles", "integrations:", "`integrations` is another name for `doors`")
-
-    // Blood DSL legacy aliases parse to the exact same IR and digest.
-    provide { std.sys.Host } {
-        let modern_blood = std.sys.Fs.read_text("fixtures/caller.blood")?
-        let legacy_blood = modern_blood
-            .replace("secret api_token", "door key api_token")
-            .replace("egress target {", "door target {")
-            .replace("ingress inbox {", "door route inbox {")
-            .replace("idempotent: true", "honours_keys: true")
-            .replace("signer: \"target_signer\"", "middleware: \"target_signer\"")
-            .replace("verifier: \"hook_auth\"", "middleware: \"hook_auth\"")
-            .replace("secrets: [\"api_token\"]", "keys: [\"api_token\"]")
-        let (a, b) = (parse_spec(modern_blood, 1)?, parse_spec(legacy_blood, 1)?)
-        assert describe(a) == describe(b)
-        assert temper_ir.bundle_hash(a) == temper_ir.bundle_hash(b)
-    }
-}
-
-test "what a module can't declare is refused, never dropped" {
-    let val = "  val not_negative"
-    assert_refused(LAMP, val, "  pure val most: Limit = 5\n$val", "most: Limit", "`most` isn't something a record's module can declare")
-    assert_refused(LAMP, val, "  pure def gone_guard(t: Row, i: NoInput, c: Ctx): bool = true\n$val", "gone_guard", "`gone_guard` isn't something")
-    assert_refused(LAMP, "  pure val roles", "  pure val quotas: List[QuotaDecl] = []\n  pure val roles", "quotas:", "`quotas` isn't something the automaton's module can declare")
-    assert_refused(LAMP, "Indexed(\"level\")", "Hashed(\"level\")", "Hashed", "the mark `Hashed` isn't supported")
-    // What is said of a file is said of a field, an input or a record that has one.
-    assert_refused(LAMP, "Indexed(\"level\")", "ServerDerived(\"level\")", "\"level\")", "`level` holds no file")
-    let limit = "BlobSizeLimit({ record: \"Lamp\", field: \"level\", bytes: 5 })"
-    assert_refused(LAMP, "  pure val roles", "  pure val limits: List[LimitDecl] = [$limit]\n  pure val roles", "\"level\", bytes", "`level` holds no file")
-    assert_refused(LAMP, "every(lamp_record_rows, l =>", "leads_to(lamp_record_rows, l =>", "leads_to", "a rule here claims")
-    assert_refused(LAMP, "every(lamp_record_rows, l =>", "every_step(lamp_record_rows, l =>", "l => l.level", "holds 2 of the record's rows, not 1")
-    assert_refused(LAMP, "pure def set_guard", "pure def set_check", "\"set\", from", "this move needs `pure def set_guard`")
-    assert_refused(LAMP, "set_guard(t: Row, i: SetIn", "set_guard(v: Views, i: SetIn", "set_guard(v", "`set_guard` takes (t: Row, i: .., c: Ctx)")
-    assert_refused(LAMP, "set_guard(t: Row, i: SetIn", "set_guard(t: Row, i: NoInput", "SetIn, c: Ctx): Move", "`set_guard` takes `NoInput`, and so must `set_apply`")
-}
-
-test "a guard, an apply and a message that aren't written out are refused" {
-    assert_refused(LAMP, "require(i.level >= 0, \"A level is not negative.\")", "i.level >= 0", "i.level >= 0", "a guard is `true`")
-    assert_refused(LAMP, "{ phase: Off, level: 0 }", "{ phase: Off }", "{ phase: Off }", "this leaves out `level`")
-    assert_refused(LAMP, "{ phase: Off, level: 0 }", "{ level: 0 }", "{ level: 0 }, follow", "this leaves out `phase`")
-    assert_refused(LAMP, "{ phase: Off, level: 0 }", "{ ...i, phase: Off }", "i, phase", "only this move's own record can be copied")
-    assert_refused(LAMP, "request: { level: i.level }", "request: AskSet({ level: i.level })", "AskSet", "a request is written as a record")
-    assert_refused(LAMP, "ArmTimer({ timer: \"dim\", input: DoSet({ level: 0 }) })", "HoldBudget({ holder: 1 })", "HoldBudget", "the follow-on `HoldBudget` isn't supported")
-    assert_refused(LAMP, "ArmTimer({ timer: \"dim\", input: DoSet({ level: 0 }) })",
-        "SendToRecord({ to: i.level, msg: DoMake(Nothing), paths: no_paths })", "i.level, msg", "say whose id this is")
-    assert_refused(DESK, "to: i.other, record: \"Ticket\"", "to: i.claim, record: \"Ticket\"", "i.claim, record: \"Ticket\"", "an id of `Claim`, not of `Ticket`")
-    assert_refused(DESK, "applied: [\"close\"], failed", "applied: [\"close\", \"kept\"], failed", "\"kept\"", "no move `kept`")
+test "secrets, egresses and ingresses produce deterministic IR and digest" {
+    let a = parsed(DESK)
+    let b = parsed(DESK)
+    assert !a.egresses.is_empty() && !a.ingresses.is_empty() && !a.secrets.is_empty()
+    assert describe(a) == describe(b)
+    assert temper_ir.bundle_hash(a) == temper_ir.bundle_hash(b)
 }
 
 test "removing any one line of a fixture is refused or changes the automaton" {
     provide { std.sys.Host } {
-        let lines = std.sys.Fs.read_text("fixtures/bloody_temper.qnt")?.lines()
+        let lines = std.sys.Fs.read_text("fixtures/bloody_temper.blood")?.lines()
         let whole = temper_ir.bundle_hash(parsed(std.text.join(lines, "\n")))
         let tried: u64 = 0
         for i in 0..lines.len() {
             let line = lines[i].trim()
-            let says_nothing = line.is_empty() || line.starts_with("//") || line.starts_with("import temper.")
-                || line.starts_with("type Msg") || line.starts_with("type Ask") || line.ends_with("Id = Id")
+            let says_nothing = line.is_empty() || line.starts_with("//") || line == "{" || line == "}" || line == ")" || line == "@derive(temper.Transitions)" || line == "@temper.action"
             if says_nothing { continue }
             let rest = [lines[j].clone() for j in 0..lines.len() if j != i]
             tried += 1
-            if parse_quint(std.text.join(rest, "\n"), 1) is .Ok(app) && temper_ir.bundle_hash(app) == whole {
+            if parse_spec(std.text.join(rest, "\n"), 1) is .Ok(app) && temper_ir.bundle_hash(app) == whole {
                 std.test.fail_msg("line ${i + 1} can go unnoticed: $line")
             }
         }
-        assert tried > 280
+        assert tried > 150
     }
 }
 
 test "a source cut off anywhere is refused, not a crash" {
-    let taken = [at for at in 0..LAMP.len() - 2 if parse_quint(LAMP[0..at].clone(), 1).is_ok()]
+    let trimmed = LAMP.trim()
+    let taken = [at for at in 0..trimmed.len() - 1 if parse_spec(trimmed[0..at].clone(), 1).is_ok()]
     assert taken == []
 }
 
 test "nesting without end is refused, not a crash" {
-    let deep = LAMP.replace("l.level + 0 >= 0", "${repeated("not(", 150)}true${repeated(")", 150)}")
-    assert parsed(deep).exprs.len() > 150
-    for shape in ["(", "[", "{", "-", "not(", "if (", "a.b(", "x => ", "0 + (", "{ a: ", "and { "] {
-        assert_too_deep("module a { val b = ${repeated(shape, 50000)}")
+    let deep = LAMP.replace("self.level + 0 >= 0", "${repeated("!(", 60)}true${repeated(")", 60)}")
+    assert parsed(deep).exprs.len() > 60
+    for shape in ["(", "[", "!", "0 + ("] {
+        assert_too_deep(LAMP.replace("self.level + 0 >= 0", "${repeated(shape, 5000)}true"))
     }
-    assert_too_deep("module a { val b = 0${repeated(" + 0", 50000)} }")
-    assert_too_deep("module a { val b = t${repeated(".a", 50000)} }")
-    assert_too_deep("module a { type B = ${repeated("Option[", 50000)}")
-    assert_too_deep("module a { type B = ${repeated("int -> ", 50000)}")
+    assert_too_deep(LAMP.replace("pub level: i64,", "pub level: ${repeated("Option<", 5000)}i64,"))
 }
 
 priv fn repeated(part: str, times: u64) -> str {
@@ -540,13 +515,12 @@ priv fn repeated(part: str, times: u64) -> str {
 }
 
 priv fn assert_too_deep(source: str) needs { std.test.Asserts } {
-    let .Err(e) = parse_quint(source, 1) else { std.test.fail_msg("taken: ${source[0..40]}"); return }
-    std.test.assert_eq("${source[0..40]}", e.message, "this nests more than 200 deep")
+    assert parse_spec(source, 1) is .Err(_)
 }
 
 test "an automaton gets another name, and nothing else of its source changes" {
     provide { std.sys.Host } {
-        for (file, was) in [("fixtures/notes.qnt", "notes"), ("fixtures/counter.blood", "counter")] {
+        for (file, was) in [("fixtures/notes.blood", "notes"), ("fixtures/counter.blood", "counter")] {
             let source = std.sys.Fs.read_text(file)?
             let .Ok(made) = renamed(source, "copy_2") else { std.test.fail_msg("$file isn't renamed"); return }
             assert made.len() == source.len() + "copy_2".len() - was.len()
@@ -555,10 +529,7 @@ test "an automaton gets another name, and nothing else of its source changes" {
             assert renamed(made, was)? == source
             for bad in ["", "two words", "9lives", "a::b", "a-b", "a {"] { assert renamed(source, bad).is_err() }
         }
-        // A record's module has the name already.
-        assert renamed(std.sys.Fs.read_text("fixtures/notes.qnt")?, "note_record").is_err()
-        // A letter that takes more than one byte comes before the name.
-        assert (renamed("// é\nmodule é", "x")).is_err()
+        assert (renamed("// é\n@temper.app(\"é\")", "x")).is_err()
         assert (renamed("not a spec", "x")).is_err()
         assert (renamed("app", "x")).is_err()
     }

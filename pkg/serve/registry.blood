@@ -312,7 +312,7 @@ pub fn Proposal.judge(p: Proposal) -> Result<Candidate, Answer> needs { std.sys.
 priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs { std.sys.Clock } {
     let start = std.sys.Clock.now()
     let config = admit_with(p.modules)
-    let judged = if p.old is .Some(old) { temper_admit.admit_evolution(old, p.source, p.base, config) } else { temper_admit.admit_quint(p.source, 1, config) }
+    let judged = if p.old is .Some(old) { temper_admit.admit_evolution(old, p.source, p.base, config) } else { temper_admit.admit_spec(p.source, 1, config) }
     let admitted = match move judged { .Ok(a) => a, .Err(why) => return .Err(not_admitted(why)) }
     let admit_ms = ms_since(start)
     let its = admitted.app
@@ -325,7 +325,7 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
         name: its.name.clone(),
         version: its.version,
         bundle_hash: admitted.bundle_hash.clone(),
-        quint_source: p.source.clone(),
+        spec_source: p.source.clone(),
         admitted_at: p.now_ms,
         tenant: p.tenant.clone(),
         modules: object([(m.file.clone(), std.json.encode(m.source)) for m in p.modules]),

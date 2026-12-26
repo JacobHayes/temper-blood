@@ -48,8 +48,8 @@ record Wave in wave_record: phase of [Queued, Running, Shipped, Paused]
     status = Running
   Invariant counts_non_negative of Wave: (((t.tests_passed Ge 0) And (t.states_proved Ge 0)) And (t.lines_of_blood Ge 0)): Verified test, proof, and line counts never drop below zero.
   Invariant shipped_has_ref of Wave: ((t.<status> Eq Shipped) Implies (t.repo_ref Ne '')): A shipped wave always carries a commit or artifact reference.
-  mark Indexed { 0: wave_order }
   mark Indexed { 0: title }
+  mark Indexed { 0: wave_order }
   mark Indexed { 0: headline }
   mark StatusSays { status: Queued, says: Queued }
   mark StatusSays { status: Running, says: Running }

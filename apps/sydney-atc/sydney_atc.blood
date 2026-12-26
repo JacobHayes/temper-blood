@@ -1,0 +1,855 @@
+// Sydney air traffic control: who may be cleared where, and who holds the crossing runways 34L and 07/25.
+//
+// Sector('SYD') is one sector of sky. It holds the radar picture, the runways, the emergency and the path of
+// every clearance in force. A Clearance is one instruction to one flight, from proposal to read-back.
+//
+//   Clearance   Proposed -> Checking -> Verified -> Approved -> Active -> Completed
+//                                   \-> ConflictRefused               \-> Cancelled
+//
+// A clearance never brings its own traffic. It asks its Sector (brief), the Sector answers with what it knows
+// (check), and `sepcheck`, a pure Blood module, follows the path for 300 s against that. Approval is a second
+// round trip (grant), because only the Sector can say in one step that both runways are free and take one.
+
+@temper.app(name: "sydney_atc", roles: ["owner", "feeder"])
+// The hash is the BLAKE3 of wasm/sepcheck.wasm, and the runner runs no other file.
+@temper.module(
+    name: "sepcheck",
+    source_hash: "a3158c07b88cf2d5e18068463f5e5c45d57784dc850d23a105f230e190544b2d",
+    form: Pure,
+    input: "SepIn",
+    answer: "SepOut",
+)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+// Only the radar feed brings live traffic and live emergencies. A visitor brings both to a drill of their own.
+@temper.statement("permit role(feeder) on Sector moves [open_sector, sweep, declare_emergency]")
+@temper.statement("permit person on Sector moves [sweep, declare_emergency] when is_own_drill")
+@temper.statement("permit person on Sector moves [open_drill, clear_emergency, brief, grant, keep_track, release]")
+@temper.statement("permit person on Clearance moves [propose, check, sep_passed, sep_failed, check_lost, approve, granted, grant_refused, grant_lost, readback, complete, cancel]")
+@temper.statement("permit person on Sector read *")
+@temper.statement("permit person on Clearance read *")
+@temper.statement("permit role(feeder) on Sector read *")
+
+pub struct SepIn {
+    pub now_ms: Time,
+    pub radar_ms: Time,
+    pub callsign: String,
+    pub role: String,
+    pub source: String,
+    pub alt: i64,
+    pub hdg: i64,
+    pub spd: i64,
+    pub planes_json: String,
+    pub active: Map<String, String>,
+    pub emergency: bool,
+    pub emergency_cs: String,
+    pub clr_version: i64,
+}
+
+pub struct SepOut {
+    pub approved: bool,
+    pub why: String,
+    pub conflict_source: String,
+    pub conflict_with: String,
+    pub conflict_step: i64,
+    pub min_sep_nm_x100: i64,
+    pub min_sep_ft: i64,
+    pub closest_with: String,
+    pub closest_at_s: i64,
+    pub track_json: String,
+}
+
+pub enum TriageLevel {
+    @temper.says("Quiet")
+    Quiet,
+    @temper.says("Aircraft close together")
+    Watch,
+    @temper.says("Emergency")
+    Escalate,
+}
+
+@derive(temper.Entity)
+pub struct Sector {
+    pub triage_level: TriageLevel,
+    pub triage_seq: i64,
+    // A drill is a sector that a visitor opened, with traffic they put there. Nothing in it is live.
+    pub drill: bool,
+    pub opened_by: User,
+    pub planes_json: String,
+    // Where the picture is from, as its reader should be told: live, a recording, or a drill.
+    pub picture_source: String,
+    pub plane_count: i64,
+    pub radar_ts: Time,
+    pub sweep_seq: i64,
+    pub proximity_alerts: i64,
+    pub runway_34l_flight: String,
+    pub runway_34l_clearance: String,
+    pub runway_0725_flight: String,
+    pub runway_0725_clearance: String,
+    pub last_wake_ts: Option<Time>,
+    pub emergency_active: bool,
+    pub emergency_callsign: String,
+    pub emergency_squawk: i64,
+    pub curfew_active: bool,
+    // The checked path of every clearance in force, by the clearance's id.
+    pub active_clearances_json: Map<String, String>,
+    // Goes up with every clearance that comes into force, so a check that didn't know of one can be told.
+    pub active_seq: i64,
+    pub grants: i64,
+}
+
+@derive(temper.Transitions)
+impl Sector {
+    pub fn is_emergency_squawk(code: i64) -> bool {
+        code == 7700 || code == 7600 || code == 7500
+    }
+
+    pub fn level_of(emergency: bool, close_pairs: i64) -> TriageLevel {
+        if emergency { TriageLevel.Escalate }
+        else if close_pairs > 0 { TriageLevel.Watch }
+        else { TriageLevel.Quiet }
+    }
+
+    pub fn bump(yes: bool) -> i64 {
+        if yes { 1 } else { 0 }
+    }
+
+    pub fn waits_for_wake(self, ctx: temper.Context) -> bool {
+        match self.last_wake_ts {
+            Some(at) => ctx.now() < at + seconds(120),
+            None => false,
+        }
+    }
+
+    pub fn holder(self) -> String {
+        if self.runway_34l_flight != "" { self.runway_34l_flight } else { self.runway_0725_flight }
+    }
+
+    // Why this clearance can't come into force now, or "".
+    pub fn refusal(self, callsign: String, runway: String, active_seq: i64, ctx: temper.Context) -> String {
+        if self.emergency_active && callsign != self.emergency_callsign { "emergency_hold" }
+        else if runway != "" && (self.runway_34l_flight != "" || self.runway_0725_flight != "") { "crossing_runway" }
+        else if runway != "" && self.curfew_active && !self.emergency_active { "curfew" }
+        else if runway != "" && self.waits_for_wake(ctx) && !self.emergency_active { "wake" }
+        else if active_seq != self.active_seq { "changed" }
+        else { "" }
+    }
+
+    pub fn in_words(self, source: String) -> String {
+        if source == "emergency_hold" {
+            format("{} has declared an emergency, and routine clearances wait for it.", [self.emergency_callsign])
+        } else if source == "crossing_runway" {
+            format("Runways 34L and 07/25 cross, and {} holds {}.", [self.holder(), if self.runway_34l_flight != "" { "34L" } else { "07/25" }])
+        } else if source == "curfew" {
+            "Sydney's curfew runs from 23:00 to 06:00, and only an emergency gets a runway."
+        } else if source == "wake" {
+            "Wake turbulence: 120 s have to pass between two runway clearances."
+        } else {
+            "Another clearance came into force after this one was checked. Propose it again."
+        }
+    }
+
+    @temper.predicate
+    pub fn is_own_drill(self, ctx: temper.Context) -> bool {
+        self.drill && Some(self.opened_by) == ctx.acting_for()
+    }
+
+    @temper.action
+    pub fn open_sector(planes_json: String, picture_source: String, plane_count: i64, radar_ts: Time, ctx: temper.Context) -> Sector {
+        if plane_count < 0 {
+            fail "A picture has no fewer than 0 aircraft."
+        }
+        if radar_ts > ctx.now() {
+            fail "A radar picture is not from the future."
+        }
+        Sector {
+            triage_level: TriageLevel.Quiet,
+            triage_seq: 0,
+            drill: false,
+            opened_by: ctx.user(),
+            planes_json: planes_json,
+            picture_source: picture_source,
+            plane_count: plane_count,
+            radar_ts: radar_ts,
+            sweep_seq: 0,
+            proximity_alerts: 0,
+            runway_34l_flight: "",
+            runway_34l_clearance: "",
+            runway_0725_flight: "",
+            runway_0725_clearance: "",
+            last_wake_ts: None,
+            emergency_active: false,
+            emergency_callsign: "",
+            emergency_squawk: 0,
+            curfew_active: false,
+            active_clearances_json: Map(),
+            active_seq: 0,
+            grants: 0,
+        }
+    }
+
+    @temper.action
+    pub fn open_drill(planes_json: String, picture_source: String, plane_count: i64, radar_ts: Time, ctx: temper.Context) -> Sector {
+        if plane_count < 0 {
+            fail "A picture has no fewer than 0 aircraft."
+        }
+        if radar_ts > ctx.now() {
+            fail "A radar picture is not from the future."
+        }
+        Sector {
+            triage_level: TriageLevel.Quiet,
+            triage_seq: 0,
+            drill: true,
+            opened_by: ctx.user(),
+            planes_json: planes_json,
+            picture_source: "drill",
+            plane_count: plane_count,
+            radar_ts: radar_ts,
+            sweep_seq: 0,
+            proximity_alerts: 0,
+            runway_34l_flight: "",
+            runway_34l_clearance: "",
+            runway_0725_flight: "",
+            runway_0725_clearance: "",
+            last_wake_ts: None,
+            emergency_active: false,
+            emergency_callsign: "",
+            emergency_squawk: 0,
+            curfew_active: false,
+            active_clearances_json: Map(),
+            active_seq: 0,
+            grants: 0,
+        }
+    }
+
+    // A squawk of 7500, 7600 or 7700 in the picture is an emergency by itself. Only a controller ends one.
+    @temper.says("Take in a radar sweep")
+    @temper.action
+    pub fn sweep(
+        mut self,
+        planes_json: String,
+        picture_source: String,
+        plane_count: i64,
+        radar_ts: Time,
+        proximity_alerts: i64,
+        curfew_active: bool,
+        squawk_callsign: String,
+        squawk: i64,
+        ctx: temper.Context,
+    ) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !(plane_count >= 0 && proximity_alerts >= 0) {
+            fail "A picture counts from 0."
+        }
+        if radar_ts <= self.radar_ts {
+            fail "This picture is no newer than the one the sector has."
+        }
+        if radar_ts > ctx.now() {
+            fail "A radar picture is not from the future."
+        }
+        if !(squawk == 0 || (self.is_emergency_squawk(squawk) && squawk_callsign != "")) {
+            fail "An emergency squawk is 7700, 7600 or 7500, and is some flight's."
+        }
+        let begins = squawk != 0 && !self.emergency_active
+        let level = self.level_of(self.emergency_active || begins, proximity_alerts)
+        self.planes_json = planes_json
+        self.picture_source = if self.drill { "drill" } else { picture_source }
+        self.plane_count = plane_count
+        self.radar_ts = radar_ts
+        self.sweep_seq = self.sweep_seq + 1
+        self.proximity_alerts = proximity_alerts
+        self.curfew_active = curfew_active
+        self.emergency_active = self.emergency_active || begins
+        self.emergency_callsign = if begins { squawk_callsign } else { self.emergency_callsign }
+        self.emergency_squawk = if begins { squawk } else { self.emergency_squawk }
+        self.triage_level = level
+        self.triage_seq = self.triage_seq + self.bump(level != self.triage_level)
+    }
+
+    @temper.says("Declare an emergency")
+    @temper.action
+    pub fn declare_emergency(mut self, callsign: String, squawk: i64) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if self.emergency_active {
+            fail "This sector already has an emergency."
+        }
+        if callsign == "" {
+            fail "An emergency is some flight's."
+        }
+        if !self.is_emergency_squawk(squawk) {
+            fail "An emergency squawk is 7700, 7600 or 7500."
+        }
+        self.emergency_active = true
+        self.emergency_callsign = callsign
+        self.emergency_squawk = squawk
+        self.triage_level = TriageLevel.Escalate
+        self.triage_seq = self.triage_seq + self.bump(self.triage_level != TriageLevel.Escalate)
+    }
+
+    @temper.says("End the emergency")
+    @temper.action
+    pub fn clear_emergency(mut self, callsign: String, controller_role: String) {
+        if self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !self.emergency_active {
+            fail "This sector has no emergency."
+        }
+        if callsign != self.emergency_callsign {
+            fail "Name the flight whose emergency it is."
+        }
+        if controller_role != "EMG" {
+            fail "Only the emergency controller ends an emergency."
+        }
+        self.emergency_active = false
+        self.emergency_callsign = ""
+        self.emergency_squawk = 0
+        self.triage_level = self.level_of(false, self.proximity_alerts)
+        self.triage_seq = self.triage_seq + 1
+    }
+
+    // What the separation check is to be made against. The clearance that asks has no say in it.
+    @temper.action
+    pub fn brief(mut self, ctx: temper.Context) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "Only a clearance asks to be checked."
+        }
+        temper.send(Clearance, ctx.sender(), "check", {
+            now_ms: ctx.now(),
+            radar_ms: self.radar_ts,
+            planes_json: self.planes_json,
+            active: self.active_clearances_json,
+            emergency: self.emergency_active,
+            emergency_cs: self.emergency_callsign,
+            active_seq: self.active_seq,
+        })
+    }
+
+    @temper.action
+    pub fn grant(mut self, id: String, callsign: String, runway: String, active_seq: i64, track_json: String, ctx: temper.Context) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "Only an approved clearance asks for a runway."
+        }
+        if callsign == "" {
+            fail "A clearance is some flight's."
+        }
+        if !(runway == "" || runway == "34L" || runway == "07/25") {
+            fail "The runways are 34L and 07/25."
+        }
+        let ref_why = self.refusal(callsign, runway, active_seq, ctx)
+        if ref_why == "" {
+            self.runway_34l_flight = if runway == "34L" { callsign } else { self.runway_34l_flight }
+            self.runway_34l_clearance = if runway == "34L" { id } else { self.runway_34l_clearance }
+            self.runway_0725_flight = if runway == "07/25" { callsign } else { self.runway_0725_flight }
+            self.runway_0725_clearance = if runway == "07/25" { id } else { self.runway_0725_clearance }
+            self.last_wake_ts = if runway == "" { self.last_wake_ts } else { Some(ctx.now()) }
+            self.active_seq = self.active_seq + 1
+            self.grants = self.grants + 1
+            temper.send(Sector, ctx.own_id(), "keep_track", { id: id, track_json: track_json })
+            temper.send(Clearance, ctx.sender(), "granted", {})
+        } else {
+            temper.send(Clearance, ctx.sender(), "grant_refused", {
+                source: ref_why,
+                reason: self.in_words(ref_why),
+            })
+        }
+    }
+
+    // The other half of a grant. A message is delivered in the transaction of the move that sends it, so nobody
+    // sees the runway given and the path not yet there. The solver isn't told of maps, and with the map in a move
+    // of its own it knows everything that `grant` does to the runways.
+    @temper.action
+    pub fn keep_track(mut self, id: String, track_json: String, ctx: temper.Context) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !(ctx.by_message() && ctx.sender() == ctx.own_id()) {
+            fail "The sector keeps its own paths."
+        }
+        self.active_clearances_json = self.active_clearances_json.put(id, track_json)
+    }
+
+    // Frees what this clearance held, which may be nothing.
+    @temper.action
+    pub fn release(mut self, id: String, ctx: temper.Context) {
+        if self.triage_level != TriageLevel.Quiet && self.triage_level != TriageLevel.Watch && self.triage_level != TriageLevel.Escalate {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "A clearance gives back its own runway."
+        }
+        if id == "" {
+            fail "Name the clearance."
+        }
+        self.runway_34l_flight = if self.runway_34l_clearance == id { "" } else { self.runway_34l_flight }
+        self.runway_34l_clearance = if self.runway_34l_clearance == id { "" } else { self.runway_34l_clearance }
+        self.runway_0725_flight = if self.runway_0725_clearance == id { "" } else { self.runway_0725_flight }
+        self.runway_0725_clearance = if self.runway_0725_clearance == id { "" } else { self.runway_0725_clearance }
+        self.active_clearances_json = self.active_clearances_json.remove(id)
+    }
+
+    @temper.invariant("Runways 34L and 07/25 cross, and are never both held.")
+    pub fn crossing_runway_exclusive(self) -> bool {
+        self.runway_34l_flight == "" || self.runway_0725_flight == ""
+    }
+
+    @temper.invariant("An emergency squawks 7700, 7600 or 7500.")
+    pub fn emergency_squawk_valid(self) -> bool {
+        !self.emergency_active || self.emergency_squawk == 7700 || self.emergency_squawk == 7600 || self.emergency_squawk == 7500
+    }
+
+    @temper.invariant("A sector is at Escalate for as long as it has an emergency, and no longer.")
+    pub fn emergency_escalates(self) -> bool {
+        self.emergency_active == (self.triage_level == TriageLevel.Escalate)
+    }
+
+    @temper.step_rule("The counts of sweeps and of triage changes never go back.")
+    pub fn monotonic_sweep_and_triage(before: Sector, after: Sector) -> bool {
+        after.sweep_seq >= before.sweep_seq && after.triage_seq >= before.triage_seq
+    }
+
+    @temper.step_rule("In an emergency only its own flight is given a runway, and no clearance ends the emergency.")
+    pub fn routine_cannot_override_emergency(before: Sector, after: Sector) -> bool {
+        !before.emergency_active || (
+            (after.runway_34l_flight == before.runway_34l_flight || after.runway_34l_flight == "" || after.runway_34l_flight == before.emergency_callsign)
+            && (after.runway_0725_flight == before.runway_0725_flight || after.runway_0725_flight == "" || after.runway_0725_flight == before.emergency_callsign)
+            && (after.grants == before.grants || (after.emergency_active && after.emergency_callsign == before.emergency_callsign))
+        )
+    }
+}
+
+pub enum ClearanceStatus {
+    Proposed,
+    Checking,
+    Verified,
+    @temper.says("Refused")
+    ConflictRefused,
+    Approved,
+    Active,
+    Completed,
+    Cancelled,
+}
+
+@derive(temper.Entity)
+pub struct Clearance {
+    pub status: ClearanceStatus,
+    pub sector: temper.Id<Sector>,
+    @temper.index
+    pub callsign: String,
+    pub controller_role: String,
+    pub proposed_by: User,
+    pub proposed_at: Time,
+    pub approved_by: Option<User>,
+    pub target_alt_ft: i64,
+    // -1 keeps the heading or the speed that the flight has.
+    pub target_hdg_deg: i64,
+    pub target_spd_kt: i64,
+    pub runway: String,
+    pub is_emergency: bool,
+    pub active_seq: i64,
+    pub sep_verified: bool,
+    pub verified_at: Option<Time>,
+    // The least separation the check found, both of one moment. 99999 with nobody else in the sky.
+    pub min_sep_nm_x100: i64,
+    pub min_sep_ft: i64,
+    pub closest_with: String,
+    // In how many seconds that moment comes, or -1.
+    pub closest_at_s: i64,
+    pub conflict_source: String,
+    pub conflict_with: String,
+    pub conflict_step: i64,
+    pub conflict_reason: String,
+    pub track_json: String,
+    pub readback_confirmed: bool,
+}
+
+@derive(temper.Transitions)
+impl Clearance {
+    pub fn is_role(role: String) -> bool {
+        role == "APP" || role == "TWR" || role == "DEP" || role == "EMG"
+    }
+
+    pub fn is_separated(nm_x100: i64, ft: i64) -> bool {
+        nm_x100 >= 500 || ft >= 1000
+    }
+
+    // Asked for, and the Sector has not answered yet.
+    pub fn is_waiting(self) -> bool {
+        self.status == ClearanceStatus.Verified && self.approved_by != None
+    }
+
+    pub fn is_in_force(self) -> bool {
+        self.status == ClearanceStatus.Approved || self.status == ClearanceStatus.Active
+    }
+
+    @temper.says("Propose a clearance")
+    @temper.action
+    pub fn propose(
+        sector: temper.Id<Sector>,
+        callsign: String,
+        controller_role: String,
+        target_alt_ft: i64,
+        target_hdg_deg: i64,
+        target_spd_kt: i64,
+        runway: String,
+        ctx: temper.Context,
+    ) -> Clearance {
+        if callsign == "" {
+            fail "A clearance is some flight's."
+        }
+        if !self.is_role(controller_role) {
+            fail "The controllers are APP, TWR, DEP and EMG."
+        }
+        if !(target_alt_ft >= 0 && target_alt_ft <= 60000) {
+            fail "A target altitude is 0 to 60,000 ft."
+        }
+        if !(runway == "" || runway == "34L" || runway == "07/25") {
+            fail "The runways are 34L and 07/25."
+        }
+        if !(runway == "" || controller_role == "TWR" || controller_role == "EMG") {
+            fail "Only the tower and the emergency controller give a runway."
+        }
+        temper.send(
+            Sector,
+            sector,
+            "brief",
+            {},
+            failed: ["check_lost"],
+            unknown: ["check_lost"],
+            refused: ["check_lost"],
+        )
+        Clearance {
+            status: ClearanceStatus.Proposed,
+            sector: sector,
+            callsign: callsign,
+            controller_role: controller_role,
+            proposed_by: ctx.user(),
+            proposed_at: ctx.now(),
+            approved_by: None,
+            target_alt_ft: target_alt_ft,
+            target_hdg_deg: target_hdg_deg,
+            target_spd_kt: target_spd_kt,
+            runway: runway,
+            is_emergency: false,
+            active_seq: 0,
+            sep_verified: false,
+            verified_at: None,
+            min_sep_nm_x100: 0,
+            min_sep_ft: 0,
+            closest_with: "",
+            closest_at_s: -1,
+            conflict_source: "",
+            conflict_with: "",
+            conflict_step: -1,
+            conflict_reason: "",
+            track_json: "",
+            readback_confirmed: false,
+        }
+    }
+
+    @temper.action
+    pub fn check(
+        mut self,
+        now_ms: Time,
+        radar_ms: Time,
+        planes_json: String,
+        active: Map<String, String>,
+        emergency: bool,
+        emergency_cs: String,
+        active_seq: i64,
+        ctx: temper.Context,
+    ) {
+        if self.status != ClearanceStatus.Proposed {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The sector says what to check against."
+        }
+        self.status = ClearanceStatus.Checking
+        self.is_emergency = emergency && emergency_cs == self.callsign
+        self.active_seq = active_seq
+        temper.run_module(
+            "sepcheck",
+            {
+                now_ms: now_ms,
+                radar_ms: radar_ms,
+                callsign: self.callsign,
+                // The module was written for APP, TWR, DEP and FLOW. The emergency controller asks as FLOW.
+                role: if self.controller_role == "EMG" { "FLOW" } else { self.controller_role },
+                source: "controller",
+                alt: self.target_alt_ft,
+                hdg: self.target_hdg_deg,
+                spd: self.target_spd_kt,
+                planes_json: planes_json,
+                active: active,
+                emergency: emergency,
+                emergency_cs: emergency_cs,
+                clr_version: active_seq,
+            },
+            applied: ["sep_passed", "sep_failed", "check_lost"],
+            failed: ["check_lost"],
+            unknown: ["check_lost"],
+            refused: ["check_lost"],
+        )
+    }
+
+    @temper.action
+    pub fn sep_passed(
+        mut self,
+        approved: bool,
+        why: String,
+        conflict_source: String,
+        conflict_with: String,
+        conflict_step: i64,
+        min_sep_nm_x100: i64,
+        min_sep_ft: i64,
+        closest_with: String,
+        closest_at_s: i64,
+        track_json: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != ClearanceStatus.Checking {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only the separation check passes a clearance."
+        }
+        if !approved {
+            fail "The separation check refused it."
+        }
+        if !self.is_separated(min_sep_nm_x100, min_sep_ft) {
+            fail "A clearance keeps 5 nm or 1,000 ft."
+        }
+        self.status = ClearanceStatus.Verified
+        self.sep_verified = true
+        self.verified_at = Some(ctx.now())
+        self.min_sep_nm_x100 = min_sep_nm_x100
+        self.min_sep_ft = min_sep_ft
+        self.closest_with = closest_with
+        self.closest_at_s = closest_at_s
+        self.conflict_reason = ""
+        self.track_json = track_json
+    }
+
+    @temper.action
+    pub fn sep_failed(
+        mut self,
+        approved: bool,
+        why: String,
+        conflict_source: String,
+        conflict_with: String,
+        conflict_step: i64,
+        min_sep_nm_x100: i64,
+        min_sep_ft: i64,
+        closest_with: String,
+        closest_at_s: i64,
+        track_json: String,
+        ctx: temper.Context,
+    ) {
+        if self.status != ClearanceStatus.Checking {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "Only the separation check refuses a clearance."
+        }
+        if approved {
+            fail "The separation check approved it."
+        }
+        self.status = ClearanceStatus.ConflictRefused
+        self.min_sep_nm_x100 = min_sep_nm_x100
+        self.min_sep_ft = min_sep_ft
+        self.closest_with = closest_with
+        self.closest_at_s = closest_at_s
+        self.conflict_source = conflict_source
+        self.conflict_with = conflict_with
+        self.conflict_step = conflict_step
+        self.conflict_reason = why
+    }
+
+    @temper.action
+    pub fn check_lost(mut self, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Proposed && self.status != ClearanceStatus.Checking {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "A check is lost when no answer comes."
+        }
+        self.status = ClearanceStatus.ConflictRefused
+        self.conflict_source = "not_checked"
+        self.conflict_reason = "The separation check gave no answer, so nothing is cleared."
+    }
+
+    // One person may both propose and approve as the same controller. Under another controller's name it takes
+    // another person.
+    @temper.says("Approve")
+    @temper.action
+    pub fn approve(mut self, controller_role: String, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Verified {
+            fail "invalid status"
+        }
+        if !self.is_role(controller_role) {
+            fail "The controllers are APP, TWR, DEP and EMG."
+        }
+        if !self.sep_verified {
+            fail "Separation has not been verified."
+        }
+        if !(self.target_alt_ft >= 3000 || self.is_emergency) {
+            fail "Sydney's minimum safe altitude is 3,000 ft."
+        }
+        if self.approved_by != None {
+            fail "The sector is already being asked."
+        }
+        if !(controller_role == self.controller_role || ctx.user() != self.proposed_by) {
+            fail "Another controller's approval has to come from another person."
+        }
+        if !(match self.verified_at { Some(at) => ctx.now() <= at + seconds(90), None => false }) {
+            fail "The check is older than 90 s. Propose it again."
+        }
+        self.status = ClearanceStatus.Verified
+        self.approved_by = Some(ctx.user())
+        temper.send(
+            Sector,
+            self.sector,
+            "grant",
+            {
+                id: as_text(ctx.own_id()),
+                callsign: self.callsign,
+                runway: self.runway,
+                active_seq: self.active_seq,
+                track_json: self.track_json,
+            },
+            failed: ["grant_lost"],
+            unknown: ["grant_lost"],
+            refused: ["grant_lost"],
+        )
+    }
+
+    @temper.action
+    pub fn granted(mut self, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Verified {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The sector grants a clearance."
+        }
+        if self.approved_by == None {
+            fail "Nobody approved this."
+        }
+        self.status = ClearanceStatus.Approved
+    }
+
+    @temper.action
+    pub fn grant_refused(mut self, source: String, reason: String, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Verified {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "The sector refuses a clearance."
+        }
+        if self.approved_by == None {
+            fail "Nobody approved this."
+        }
+        self.status = ClearanceStatus.ConflictRefused
+        self.approved_by = None
+        self.conflict_source = source
+        self.conflict_reason = reason
+    }
+
+    // The Sector may have granted it all the same, so it is told to take it back.
+    @temper.action
+    pub fn grant_lost(mut self, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Verified {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "A grant is lost when no answer comes."
+        }
+        if self.approved_by == None {
+            fail "Nobody approved this."
+        }
+        self.status = ClearanceStatus.ConflictRefused
+        self.approved_by = None
+        self.conflict_source = "not_granted"
+        self.conflict_reason = "The sector gave no answer, so nothing is cleared."
+        temper.send(Sector, self.sector, "release", { id: as_text(ctx.own_id()) })
+    }
+
+    @temper.says("The pilot read it back")
+    @temper.action
+    pub fn readback(mut self) {
+        if self.status != ClearanceStatus.Approved {
+            fail "invalid status"
+        }
+        self.status = ClearanceStatus.Active
+        self.readback_confirmed = true
+    }
+
+    @temper.says("Done")
+    @temper.action
+    pub fn complete(mut self, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Active {
+            fail "invalid status"
+        }
+        self.status = ClearanceStatus.Completed
+        temper.send(Sector, self.sector, "release", { id: as_text(ctx.own_id()) })
+    }
+
+    @temper.says("Cancel")
+    @temper.action
+    pub fn cancel(mut self, ctx: temper.Context) {
+        if self.status != ClearanceStatus.Proposed
+            && self.status != ClearanceStatus.Checking
+            && self.status != ClearanceStatus.Verified
+            && self.status != ClearanceStatus.Approved
+            && self.status != ClearanceStatus.Active
+        {
+            fail "invalid status"
+        }
+        if self.is_waiting() {
+            fail "The sector is being asked. Cancel it when the answer is here."
+        }
+        if self.is_in_force() {
+            temper.send(Sector, self.sector, "release", { id: as_text(ctx.own_id()) })
+        }
+        self.status = ClearanceStatus.Cancelled
+        self.readback_confirmed = false
+    }
+
+    // The first two also hold while the Sector is being asked, so what it grants is in order already.
+    @temper.invariant("Every routine clearance in force is at 3,000 ft or above.")
+    pub fn active_clearance_msa_floor(self) -> bool {
+        !(self.is_in_force() || self.is_waiting()) || self.is_emergency || self.target_alt_ft >= 3000
+    }
+
+    @temper.invariant("Every clearance in force passed the separation check, with 5 nm or 1,000 ft.")
+    pub fn active_clearance_sep_verified(self) -> bool {
+        (!(self.is_in_force() || self.is_waiting()) || self.sep_verified)
+            && (!self.sep_verified || self.min_sep_nm_x100 >= 500 || self.min_sep_ft >= 1000)
+    }
+
+    @temper.invariant("A pilot reads back only a clearance that was approved.")
+    pub fn readback_only_approved(self) -> bool {
+        !self.readback_confirmed || self.status == ClearanceStatus.Active || self.status == ClearanceStatus.Completed
+    }
+
+    @temper.invariant("Somebody approved every clearance in force.")
+    pub fn in_force_was_approved(self) -> bool {
+        !self.is_in_force() || self.approved_by != None
+    }
+
+    @temper.invariant("Nothing is verified or approved before its check is done.")
+    pub fn checked_before_approved(self) -> bool {
+        (self.status != ClearanceStatus.Proposed && self.status != ClearanceStatus.Checking)
+            || (!self.sep_verified && self.approved_by == None)
+    }
+}

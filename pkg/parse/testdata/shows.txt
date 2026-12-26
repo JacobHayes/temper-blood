@@ -16,9 +16,9 @@ record Show in show_record: phase of [Selling, SoldOut, Cancelled]
     status = Cancelled
   Invariant never_oversold of Show: (t.sold Le t.capacity): A show never sells more seats than it has.
   Invariant sold_is_never_negative of Show: (t.sold Ge 0): A show's seats sold are never below zero.
-  mark MoveSays { move_name: sell, says: Sell seats to the show. }
-  mark StatusSays { status: SoldOut, says: No seats left }
   mark Indexed { 0: sold }
+  mark StatusSays { status: SoldOut, says: No seats left }
+  mark MoveSays { move_name: sell, says: Sell seats to the show. }
 roles [owner], groups [], agent kinds []
 Permit HasRole { 0: owner } ChangesOfApp { 0: AppPropose } Always
 Permit HasRole { 0: owner } ChangesOfApp { 0: AppDeploy } Always

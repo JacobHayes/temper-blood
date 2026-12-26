@@ -152,9 +152,9 @@ fn Engine.load(mut e: Engine, name: str) -> u64 needs { Outside } fails { Turned
     let .Some(found) = whole else { fail Turned { answer: no_automaton(name) } }
     let modules = modules_of(found)
     // What was proved of this source when it was deployed is in the registry, and holds on every node.
-    if temper_admit.recall(found.quint_source, found.version, modules, found.bundle_hash, found.admitted_json) is .Some(a) && a.app.name == name { return e.keep(a, found) }
+    if temper_admit.recall(found.spec_source, found.version, modules, found.bundle_hash, found.admitted_json) is .Some(a) && a.app.name == name { return e.keep(a, found) }
     // Nobody wrote it down, or not in a way that this node can use. This keeps the node busy, but only once.
-    let why: str = match move temper_admit.admit_quint(found.quint_source, found.version, admit_with(modules)) {
+    let why: str = match move temper_admit.admit_spec(found.spec_source, found.version, admit_with(modules)) {
         .Ok(a) => {
             if a.bundle_hash == found.bundle_hash && a.app.name == name {
                 // If it can't be written now, the next node to load it tries again.
@@ -195,7 +195,7 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
             if decl.source_hash == temper_ir.module_hash(m.source) && !e.edges.wasm_dir.is_empty() { temper_modules.keep_source(e.edges.wasm_dir, decl, m.source) ?? () }
         }
     }
-    let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.quint_source, modules)) } else { row.digest.clone() }
+    let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.spec_source, modules)) } else { row.digest.clone() }
     let next = Loaded { admitted: admitted.clone(), digest, held: row.held }
     e.broken.retain { b => b.row.name != admitted.app.name }
     if e.place_of(admitted.app.name) is .Some(i) { e.loaded[i] = next; return i }

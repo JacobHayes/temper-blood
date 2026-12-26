@@ -76,7 +76,7 @@ priv fn Engine.replicate_once(mut e: Engine, name: str, new_name: str, caller: C
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(answer) { fail Turned { answer } }
     let .Some(row) = e.stores.find(name)? else { fail Turned { answer: no_automaton(name) } }
     let bad = coded(400, "bad_name", "an automaton can't be called `$new_name`", "new_name")
-    let source = match temper_parse.renamed(row.quint_source, new_name) { .Ok(text) => text.clone(), .Err(_) => fail Turned { answer: bad } }
+    let source = match temper_parse.renamed(row.spec_source, new_name) { .Ok(text) => text.clone(), .Err(_) => fail Turned { answer: bad } }
     let .Ok(app) = temper_parse.parse_spec(source, 1) else { fail Turned { answer: bad } }
     if (try temper_sqldb.schema_ddl(app, e.stores.backend.dialect())) is .Err(_) { fail Turned { answer: bad } }
     // Asked again when it is deployed.

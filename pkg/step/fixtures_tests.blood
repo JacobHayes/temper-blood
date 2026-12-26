@@ -94,7 +94,7 @@ priv fn ctx_with(cause: temper_ir.Cause) -> temper_ir.Ctx {
 
 priv fn by_request() -> temper_ir.Ctx { ctx_with(.ByRequest) }
 
-/// `fixtures/shows.qnt`: its record, moves and rules, and a predicate and a step rule besides.
+/// `fixtures/shows.blood`: its record, moves and rules, and a predicate and a step rule besides.
 priv fn shows_app() -> temper_ir.AppIr {
     let app = temper_ir.AppIr.new("shows", "Seats for shows.", 1)
     let p = temper_ir.ExprPool.new()
@@ -158,7 +158,7 @@ priv fn arm_poll() -> temper_ir.FollowOn { .ArmTimer { timer_name: "poll_cycle",
 
 priv fn cancel_poll() -> temper_ir.FollowOn { .CancelTimer { timer_name: "poll_cycle" } }
 
-/// `fixtures/watchloop.qnt`: its record, moves, timers and rules.
+/// `fixtures/watchloop.blood`: its record, moves, timers and rules.
 priv fn watchloop_app() -> temper_ir.AppIr {
     let app = temper_ir.AppIr.new("watchloop", "A watchdog with a budget.", 1)
     let p = temper_ir.ExprPool.new()

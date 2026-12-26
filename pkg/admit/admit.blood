@@ -106,8 +106,8 @@ pub enum AdmitError {
 /// Checks `app`'s policy and its types, then walks every record type with its rules checked at each step.
 pub fn admit_app(app: temper_ir.AppIr, config: AdmitConfig) -> Result<AdmittedApp, AdmitError> { try admit(app, config) }
 
-/// Reads a source, a Blood spec or Quint, as version `version` of an automaton and admits it.
-pub fn admit_quint(source: str, version: u64, config: AdmitConfig) -> Result<AdmittedApp, AdmitError> {
+/// Reads a Blood automaton spec as version `version` of an automaton and admits it.
+pub fn admit_spec(source: str, version: u64, config: AdmitConfig) -> Result<AdmittedApp, AdmitError> {
     try { admit(read(source, version, config.modules)?, config)? }
 }
 

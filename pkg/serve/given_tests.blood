@@ -216,7 +216,7 @@ priv fn versions_hold(mut a: Engine, mut b: Engine, source: str) needs { Outside
     let kim = bearer("kim")
     let first = member(ask_as(mut a, 200, "GET /automatons/$app/versions", rita), "versions")
     let hash = member(first[1..first.len() - 1], "bundle_hash")
-    let next = edited(source, "{ next: { ...t, place: Sealed }, follow: [] }", "{ next: { ...t, place: Sealed, mark: 0 }, follow: [] }")
+    let next = edited(source, "self.place = NotePlace.Sealed", "self.place = NotePlace.Sealed\n        self.mark = 0")
     assert a.evolve(app, 1, next, owner()).status == 200
     let _ = ask_as(mut a, 200, "POST /apps/$app/surface", "$rita\r\nContent-Type: text/html", "<p>notes</p>")
 
@@ -226,7 +226,7 @@ priv fn versions_hold(mut a: Engine, mut b: Engine, source: str) needs { Outside
     for gone in ["0", "9", "9999999999999999999"] { assert has(ask_as(mut b, 404, "POST /automatons/$app/rewind", rita, "{\"target_version\":$gone}"), ["\"code\":\"no_such_version\""]) }
     assert has(ask_as(mut b, 200, "POST /automatons/$app/rewind", rita, "{\"target_version\":1}"), ["\"version\":3", "\"bundle_hash\":\"$hash\""])
     let all = ask_as(mut a, 200, "GET /apps/$app/versions", rita)
-    assert has(all, ["\"ok\":true,\"automaton\":\"$app\",\"current_version\":3", "\"version\":1,\"bundle_hash\":\"$hash\"", "\"version\":2,", "\"version\":3,\"bundle_hash\":\"$hash\"", "mark: 0 }"])
+    assert has(all, ["\"ok\":true,\"automaton\":\"$app\",\"current_version\":3", "\"version\":1,\"bundle_hash\":\"$hash\"", "\"version\":2,", "\"version\":3,\"bundle_hash\":\"$hash\"", "self.mark = 0"])
     let _ = ask_as(mut a, 403, "GET /apps/$app/versions", kim)
     // Records and their logs go on.
     let scribe = bearer("ned", ",\"roles\":[\"scribe\"]")
@@ -254,7 +254,7 @@ test "roles, verdicts and versions hold on every node of either database" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-given")?
         defer std.r#test.TempDir.close(move dir)?
-        let source = edited(fixture("notes")?, "module notes {", "module ${NAMES[0]} {")
+        let source = edited(fixture("notes")?, "@temper.app(name: \"notes\"", "@temper.app(name: \"${NAMES[0]}\"")
         for at in stores_there()? {
             let a = node("a", at, dir.join("sql")?)?
             defer Engine.close(move a)
@@ -336,7 +336,7 @@ test "a client is told of a change as it happens on either node, and of nothing 
         let dir = std.r#test.TempDir.with_prefix("temper-changes")?
         defer std.r#test.TempDir.close(move dir)?
         let app: str = CHANGING
-        let source = edited(fixture("notes")?, "module notes {", "module $app {")
+        let source = edited(fixture("notes")?, "@temper.app(name: \"notes\"", "@temper.app(name: \"$app\"")
         for at in stores_there()? {
             let b = node("b", at, dir.join("sql")?)?
             defer Engine.close(move b)

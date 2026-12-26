@@ -1,7 +1,7 @@
-/// Collections in JSON, and `dispatch_queue.qnt` served by whole nodes that share a database.
+/// Collections in JSON, and `dispatch_queue.blood` served by whole nodes that share a database.
 namespace temper_serve
 
-priv fn dispatch_queue() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/dispatch_queue.qnt")? }
+priv fn dispatch_queue() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/dispatch_queue.blood")? }
 
 priv fn queue(id: str) -> Place { Place { app: "dispatch_queue", record: "Queue", id: id.clone() } }
 
@@ -117,8 +117,8 @@ test "an automaton whose types are wrong is answered with every one of them" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         let a = engine("a")?
         defer Engine.close(move a)
-        let once = edited(source, "queued: t.queued + 1", "queued: t.title + 1")
-        let answer = a.admit(edited(once, "t.pending.append(i.job)", "t.pending.append(1)"))
+        let once = edited(source, "self.queued = self.queued + 1", "self.queued = self.title + 1")
+        let answer = a.admit(edited(once, "self.pending.append(job)", "self.pending.append(1)"))
         assert answer.status == 422 && has(answer.body, [
             "\"code\":\"TypeErrors\"", "\"code\":\"TypeError\"", "Queue, `enqueue`: `append` takes str here, and gets `1` (int)",
             "Queue, `enqueue`: `+` takes two ints",

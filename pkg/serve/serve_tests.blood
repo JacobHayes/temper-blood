@@ -1,4 +1,4 @@
-/// The server from the outside: whole engines that share a database and run real Quint automatons, the HTTP
+/// The server from the outside: whole engines that share a database and run real Blood automatons, the HTTP
 /// bytes and routes, and one server over real sockets. In most of these the test moves the clock and
 /// plays the egresses. `scripts/demo_watchloop.sh` does the same with processes and `kill -9`.
 namespace temper_serve
@@ -11,10 +11,10 @@ priv bundle Idle = { std.sys.Dns.Live, std.sys.Net.Live, std.sys.Poll.Live, std.
 
 // ---- Helpers
 
-/// The automaton in `fixtures/<name>.qnt`.
-priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/$name.qnt")? }
+/// The automaton in `fixtures/<name>.blood`.
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/$name.blood")? }
 
-priv fn watchloop() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/watchloop.qnt")? }
+priv fn watchloop() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/watchloop.blood")? }
 
 /// `source` with the one place that says `from` saying `to`.
 priv fn edited(source: str, from: str, to: str) -> str needs { std.test.Asserts } {
@@ -24,73 +24,107 @@ priv fn edited(source: str, from: str, to: str) -> str needs { std.test.Asserts 
 
 /// `watchloop` with one more field, which stored records get a value for.
 priv fn with_note(source: str) -> str needs { std.test.Asserts } {
-    let typed = edited(source, "    last_score: int,\n  }", "    last_score: int,\n    note: str,\n  }")
-    let made = edited(typed, "      last_score: 100,\n", "      last_score: 100,\n      note: \"\",\n")
-    edited(made, "  val within_budget: bool", "  pure val initial: Row = {
-    phase: Idle, title: \"\", budget: 0, spent: 0, retries: 0, max_retries: 1, halted: false, last_score: 100, note: \"added\",
-  }
-
-  val within_budget: bool")
+    let typed = edited(source, "    pub last_score: i64,\n}", "    pub last_score: i64,\n    @temper.initial(\"added\")\n    pub note: String,\n}")
+    let headed = edited(typed, "pub struct Probe {\n", "@temper.initial_status(Idle)\npub struct Probe {\n")
+    edited(headed, "            last_score: 100,\n", "            last_score: 100,\n            note: \"\",\n")
 }
 
 /// Records that write to each other and to themselves, with a field not everyone may read.
 const NOTES: str = r#"
-module note_record {
-  import temper.* from "./temper"
+@temper.app(name: "notes", roles: ["owner"], agent_kinds: ["judge"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on Note moves [open, tell, hear, count, told_it, not_told, close]")
+@temper.statement("permit person on Note read [phase, heard, counted, told, untold]")
+@temper.statement("permit agent_kind(judge) on Note read *")
 
-  type NoteId = Id
-  type Phase = Open | Done
-  type Row = { phase: Phase, heard: int, counted: int, told: int, untold: int, secret: str }
-  type Msg = NoMsgs
-  type Ask = NoAsks
-  type OpenIn = { secret: str }
-  type TellIn = { to: NoteId }
-
-  pure val record: RecordDecl = { name: "Note", status: "phase" }
-  pure val moves: List[MoveDecl[Phase]] = [
-    { name: "open", from: FirstMove },
-    { name: "tell", from: Statuses([Open]) },
-    { name: "hear", from: Statuses([Open]) },
-    { name: "count", from: Statuses([Open]) },
-    { name: "told_it", from: Statuses([Open]) },
-    { name: "not_told", from: Statuses([Open]) },
-    { name: "close", from: Statuses([Open]) },
-  ]
-  pure val tell_paths: Paths = { applied: Some("told_it"), failed: Some("not_told"), unknown: None, refused: None }
-
-  pure def open_guard(i: OpenIn, c: Ctx): bool = true
-  pure def open_apply(i: OpenIn, c: Ctx): Move[Row, Do, Msg, Ask] =
-    { next: { phase: Open, heard: 0, counted: 0, told: 0, untold: 0, secret: i.secret }, follow: [] }
-  pure def tell_guard(t: Row, i: TellIn, c: Ctx): bool = true
-  pure def tell_apply(t: Row, i: TellIn, c: Ctx): Move[Row, Do, Msg, Ask] =
-    { next: t, follow: [Intent(DoCount(Nothing)), SendToRecord({ to: i.to, msg: DoHear(Nothing), paths: tell_paths })] }
-  pure def hear_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_message(c), "Another note says it.")
-  pure def hear_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, heard: t.heard + 1 }, follow: [] }
-  pure def count_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_intent(c), "It counts by itself.")
-  pure def count_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, counted: t.counted + 1 }, follow: [] }
-  pure def told_it_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The other note answers.")
-  pure def told_it_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, told: t.told + 1 }, follow: [] }
-  pure def not_told_guard(t: Row, i: NoInput, c: Ctx): bool = require(by_effect_answer(c), "The other note answers.")
-  pure def not_told_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, untold: t.untold + 1 }, follow: [] }
-  pure def close_guard(t: Row, i: NoInput, c: Ctx): bool = true
-  pure def close_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, phase: Done }, follow: [] }
-
-  val heard_counts: bool = rule(every(note_record_rows, n => n.heard >= 0), "A note never hears less than nothing.")
+pub enum NotePhase {
+    Open,
+    Done,
 }
 
-module notes {
-  import temper.* from "./temper"
-  import note_record as note_record
+@derive(temper.Entity)
+pub struct Note {
+    pub phase: NotePhase,
+    pub heard: i64,
+    pub counted: i64,
+    pub told: i64,
+    pub untold: i64,
+    pub secret: String,
+}
 
-  pure val roles: List[str] = ["owner"]
-  pure val agent_kinds: List[str] = ["judge"]
-  pure val statements: List[Statement] = [
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppPropose), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: ChangesOfApp(AppDeploy), when: Always },
-    { decide: Permit, who: HasRole("owner"), what: MovesOf({ record: "Note", moves: ["open", "tell", "hear", "count", "told_it", "not_told", "close"] }), when: Always },
-    { decide: Permit, who: CallerPerson, what: ReadsOf({ record: "Note", fields: OnlyFields(["phase", "heard", "counted", "told", "untold"]) }), when: Always },
-    { decide: Permit, who: CallerAgentOfKind("judge"), what: ReadsOf({ record: "Note", fields: AllFields }), when: Always },
-  ]
+@derive(temper.Transitions)
+impl Note {
+    @temper.action
+    pub fn open(secret: String) -> Note {
+        Note { phase: NotePhase.Open, heard: 0, counted: 0, told: 0, untold: 0, secret: secret }
+    }
+
+    @temper.action
+    pub fn tell(mut self, to: temper.Id<Note>) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        temper.intent("count", {})
+        temper.send(Note, to, "hear", {}, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn hear(mut self, ctx: temper.Context) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_message() {
+            fail "Another note says it."
+        }
+        self.heard = self.heard + 1
+    }
+
+    @temper.action
+    pub fn count(mut self, ctx: temper.Context) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_intent() {
+            fail "It counts by itself."
+        }
+        self.counted = self.counted + 1
+    }
+
+    @temper.action
+    pub fn told_it(mut self, ctx: temper.Context) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The other note answers."
+        }
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn not_told(mut self, ctx: temper.Context) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        if !ctx.by_effect_answer() {
+            fail "The other note answers."
+        }
+        self.untold = self.untold + 1
+    }
+
+    @temper.action
+    pub fn close(mut self) {
+        if self.phase != NotePhase.Open {
+            fail "invalid status"
+        }
+        self.phase = NotePhase.Done
+    }
+
+    @temper.invariant("A note never hears less than nothing.")
+    pub fn heard_counts(self) -> bool {
+        self.heard >= 0
+    }
 }
 "#
 
@@ -310,7 +344,7 @@ test "a new version is one conditional write that every node follows, and old re
 
         assert b.evolve("watchloop", 1, with_note(source), Caller {}).status == 403
         assert b.evolve("nope", 1, source, owner()).status == 404
-        assert b.evolve("watchloop", 1, "module x {", owner()).status == 422
+        assert b.evolve("watchloop", 1, "pub struct {", owner()).status == 422
         assert b.evolve("watchloop", 1, NOTES, owner()).status == 422
         let next = b.evolve("watchloop", 1, with_note(source), owner())
         assert next.status == 200 && has(next.body, ["\"version\":2"])
@@ -321,7 +355,7 @@ test "a new version is one conditional write that every node follows, and old re
         assert has(look(mut a, probe("p")), ["\"app_version\":2", "\"note\":\"added\""])
         assert has(make(mut a, probe("p"), "halt", "", "{}").body, ["\"app_version\":2", "\"note\":\"added\"", "\"event_seq\":2"])
         assert has(a.ask(probe("p"), .Events { caller: owner() }).body, ["\"chain_valid\":true"])
-        assert a.stores.find("watchloop")? is .Some(kept) && kept.version == 2 && kept.quint_source == with_note(source)
+        assert a.stores.find("watchloop")? is .Some(kept) && kept.version == 2 && kept.spec_source == with_note(source)
         assert a.health().automatons == ["watchloop"] && a.health().apps == ["watchloop"]
         assert has(a.status().body, ["\"ok\":true", "\"node\":\"a\"", "\"backend\":\"sqlite\"", "\"automatons\":[{\"name\":\"watchloop\",\"version\":2,"])
     }
@@ -332,7 +366,7 @@ test "an automaton that breaks its own rule is refused with the run that breaks 
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         let a = engine("a")?
         defer Engine.close(move a)
-        let guard = "    require(t.spent + i.cost <= t.budget, \"Remediation cannot exceed the hard budget ceiling.\"),\n"
+        let guard = "        if self.spent + cost > self.budget {\n            fail \"Remediation cannot exceed the hard budget ceiling.\"\n        }\n"
         let refused = a.admit(edited(source, guard, ""))
         assert refused.status == 422 && has(refused.body, ["\"rule\":\"within_budget\"", "\"move\":\"remediate\""])
         assert a.health().apps.is_empty()
@@ -359,7 +393,7 @@ test "a changed event breaks the chain, and a changed automaton is not run" {
         meddle("watchloop", "UPDATE \"__events\" SET \"cause\" = 'timer' WHERE \"seq\" = 2")?
         assert has(a.ask(probe("p"), .Events { caller: owner() }).body, ["\"chain_valid\":false"])
 
-        meddle("_registry", "UPDATE \"__temper_automatons\" SET \"quint_source\" = replace(\"quint_source\", 'cost must be positive', 'costs something')")?
+        meddle("_registry", "UPDATE \"__temper_automatons\" SET \"spec_source\" = replace(\"spec_source\", 'cost must be positive', 'costs something')")?
         let b = engine("b")?
         defer Engine.close(move b)
         assert b.sheet("watchloop").status == 503 && b.sheet("watchloop").status == 503
@@ -383,7 +417,7 @@ priv fn shown_call(call: Outbound) -> str {
 
 /// The request `watchloop`'s egress gets for these inputs, or why there is none.
 priv fn request_for(source: str, edges: Edges, inputs: str) -> str needs { std.test.Asserts } {
-    let .Ok(a) = temper_admit.admit_quint(source, 1, temper_admit.AdmitConfig.default()) else { std.test.fail_msg("not admitted"); return "" }
+    let .Ok(a) = temper_admit.admit_spec(source, 1, temper_admit.AdmitConfig.default()) else { std.test.fail_msg("not admitted"); return "" }
     let effect = temper_sqldb.Effect {
         record: "Probe", id: "p", seq: 1, n: 0, kind: .CallEgress, target: "target_health", target_record: "", target_id: "", move_name: "", inputs: inputs.clone(), paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
@@ -408,7 +442,7 @@ test "an egress's request carries its secret and stays on its path" {
     assert sent.starts_with("POST http://localhost:81/health\nHost: localhost:81\n") && sent.ends_with("\n{}")
     // The key goes to the module that signs, and it is not in the request yet.
     assert has(sent, ["\ntarget_signer gets probe_token: s3cret\n", "\nIdempotency-Key: "]) && !sent.contains("never sent") && !sent.contains("X-Key")
-    let bare = request_for(edited(source, "signer: Some(\"target_signer\")", "signer: None"), edges, ask)
+    let bare = request_for(edited(source, "    signer: \"target_signer\",\n", ""), edges, ask)
     assert has(bare, ["\nX-Key-probe-token: s3cret\n"]) && !bare.contains("gets")
     for path in ["health", "/../admin", "/%2e%2e/admin", "/a b", "/a\\r\\nX: y", "/a#b"] {
         assert request_for(source, edges, "{\"method\":\"GET\",\"path\":\"$path\",\"body\":\"\"}").starts_with("cannot: ")
@@ -469,8 +503,8 @@ test "each path means one thing" {
     let caller = Caller { person: .Some("rita"), roles: ["owner", "staff"] }
     let place = Place { app: "w", record: "Probe", id: "a/b:c" }
     assert meaning("GET", "/health", [], "") == .Ok(.Health) && meaning("GET", "/status", [], "") == .Ok(.Status) && meaning("POST", "/status", [], "") == .Err(405)
-    assert meaning("POST", "/apps", [], "module x {}") == .Ok(.Admit { source: "module x {}" })
-    assert meaning("POST", "/apps", [], "{\"source\":\"module x {}\"}") == .Ok(.Admit { source: "module x {}" })
+    assert meaning("POST", "/apps", [], "@temper.app(\"x\")") == .Ok(.Admit { source: "@temper.app(\"x\")" })
+    assert meaning("POST", "/apps", [], "{\"source\":\"@temper.app(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.app(\"x\")" })
     assert meaning("GET", "/apps/w/sheet", [], "") == .Ok(.Sheet { app: "w" })
     assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\"}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone() })
     assert meaning("GET", "/apps/w/Probe/a%2Fb:c", as_owner, "") == .Ok(.Tell { place: place.clone(), command: .Read { caller: caller.clone() } })
@@ -489,7 +523,7 @@ test "each path means one thing" {
 
 test "an automaton is found under both of its paths" {
     for (method, rest, body) in [
-        ("POST", "", "module x {}")
+        ("POST", "", "@temper.app(\"x\")")
         ("GET", "/w/sheet", "")
         ("GET", "/w/$$sheet", "")
         ("GET", "/w/openapi.json", "")
@@ -508,7 +542,7 @@ test "an automaton is found under both of its paths" {
     ] {
         assert meaning(method, "/automatons$rest", [], body) == meaning(method, "/apps$rest", [], body)
     }
-    assert meaning("POST", "/automatons", [], "module x {}") == .Ok(.Admit { source: "module x {}" })
+    assert meaning("POST", "/automatons", [], "@temper.app(\"x\")") == .Ok(.Admit { source: "@temper.app(\"x\")" })
     assert meaning("DELETE", "/tenants/t/automatons/w", [], "") == .Ok(.Retire { app: "w", caller: Caller {} })
 }
 
@@ -632,7 +666,7 @@ test "over real sockets, clients are answered and egresses are called" {
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         // A poll every fifth of a second, so the test does not take long.
-        let source = edited(watchloop()?, "WaitFor(seconds(5))", "WaitFor(millis(200))")
+        let source = watchloop()?.replace("seconds(5)", "millis(200)")
         let ended = scope {
             let crew = fork { do_jobs(jobs, done, bell, temper_modules.RunnerConfig.Disabled) }
             let heard = try talk_over_sockets(mut server, jobs, done, client, listener, source)

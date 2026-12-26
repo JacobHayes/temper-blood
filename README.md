@@ -2,12 +2,12 @@
 
 A Blood-native implementation of Temper: a governed state machine for each kind of record, checked before it is deployed and kept in SQL. It is all Blood `v0.0.20`: the checker is `vendor/verify`, and the drivers are `vendor/bsqlite` for SQLite and `vendor/pg` for Postgres.
 
-What Temper deploys is an **automaton**: record types, their moves, the policy that says who may make them, and the secrets, egresses, ingresses, timers and modules they use, in one file of Blood or Quint. An automaton has a schema of its own in Postgres, or a file of its own in SQLite, with a typed table for each record type.
+What Temper deploys is an **automaton**: record types, their moves, the policy that says who may make them, and the secrets, egresses, ingresses, timers and modules they use, in one file of Blood (`.blood`). An automaton has a schema of its own in Postgres, or a file of its own in SQLite, with a typed table for each record type.
 
 ## Packages
 
 - `pkg/ir` — Immutable Temper IR, value model, bundle digest, and optimistic evolution compatibility checks.
-- `pkg/parse` — Direct parsers of Blood (`.blood`) and Quint (`.qnt`) automatons and their lowering to IR (no `// temper:generated` text-pasting), and the static type checker.
+- `pkg/parse` — Direct parser of Blood (`.blood`) automatons and their lowering to IR (no `// temper:generated` text-pasting), and the static type checker.
 - `pkg/policy` — Default-deny Cedar-style policy evaluator (`Permit` / `Forbid`), with Dogwood-style clauses on what was done before, the same policy for one caller as a SQL `WHERE`, and sealed secret/integration non-disclosure boundary.
 - `pkg/step` — Deterministic guard/apply evaluator, follow-ons, and hash-chained per-record event log.
 - `pkg/admit` — Millisecond admission using Blood's `pkg/verify` BFS directly over `temper_step` + Policy & Proof Sheet output.
@@ -27,17 +27,17 @@ Needs Blood `v0.0.20` on the `PATH`. The demo also needs `curl`, `python3` and p
 blood build pkg/serve --release -o /tmp/temper-blood
 
 # Check an automaton: its policy and proofs (exit 0), or the run that breaks a rule (exit 1)
-/tmp/temper-blood admit fixtures/watchloop.qnt
+/tmp/temper-blood admit fixtures/watchloop.blood
 /tmp/temper-blood admit fixtures/order.blood
 
 # The same, and then have cvc5 prove each rule for every value, not only the sampled ones, and Carcara check the proofs
-/tmp/temper-blood admit --smt fixtures/watchloop.qnt
+/tmp/temper-blood admit --smt fixtures/watchloop.blood
 
 # Work the certificates out again, and then have the solver lie in each way there is. And have Lean prove the rewrites
 node scripts/verify_proof_certificates.mjs /tmp/temper-blood
 node scripts/prove_rules.mjs
 
-# Run watchloop.qnt on two nodes, kill -9 one, trip the breaker, evolve it to version 2
+# Run watchloop.blood on two nodes, kill -9 one, trip the breaker, evolve it to version 2
 bash scripts/demo_watchloop.sh /tmp/temper-blood
 
 # Run two nodes and a gateway, and try what an automaton is given while it runs at both
@@ -57,7 +57,7 @@ mkdir -p /tmp/tb && (umask 077; echo 'probe_token=some-key' > /tmp/tb/vault)
 /tmp/temper-blood serve --node n1 --port 18001 --sql-dir /tmp/tb/sql \
   --egress-override target_health=http://127.0.0.1:18080 --vault-file /tmp/tb/vault &
 
-curl -X POST --data-binary @fixtures/watchloop.qnt http://127.0.0.1:18001/automatons
+curl -X POST --data-binary @fixtures/watchloop.blood http://127.0.0.1:18001/automatons
 curl -X POST -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
   -d '{"title":"api","budget":100,"max_retries":2,"req_id":"c1"}' \
   http://127.0.0.1:18001/automatons/watchloop/Probe/p1/create
@@ -101,7 +101,7 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 
 ### Egress, ingress, secrets and modules
 
-- An egress goes to the address it declares, over `http` or `https`. `--egress-override <egress>=http[s]://<host>[:<port>]` sends it elsewhere (`--door-override` is accepted as a deprecated alias). In Quint specs, integrations may be declared under `secrets`/`egresses`/`ingresses`, `integrations`, or the legacy `doors` alias.
+- An egress goes to the address it declares, over `http` or `https`. `--egress-override <egress>=http[s]://<host>[:<port>]` sends it elsewhere.
 - `--wasm-dir <dir>` runs `<dir>/<module>.wasm` with `node tools/wasm_runner.mjs`, a process for each run. That path is relative to where the node starts. `--module-runner-cmd <path>` names another program.
 - `--module-runner-url http://127.0.0.1:<port>/run` uses a runner that stays up: `node tools/wasm_runner.mjs --serve 127.0.0.1:<port> <dir>`.
 - A `RunModule` hands the module its input, and the module's output is what the `applied` move takes its inputs from. A module that fails goes to `failed`.
@@ -133,43 +133,55 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 
 ## Collections, times and types
 
-`fixtures/dispatch_queue.qnt` uses all of this: a job queue with a `List[str]` of waiting jobs, a `Set[str]` of workers, a `Map[str, int]` of their load, and a lease that runs out after 30 seconds.
+`fixtures/dispatch_queue.blood` uses all of this: a job queue with a `Vec<String>` of waiting jobs, a `Set<String>` of workers, a `Map<String, i64>` of their load, and a lease that runs out after 30 seconds.
 
 | Type | Written as | What it takes |
 | --- | --- | --- |
-| `List[T]` | `[]`, `[a, b]` | `length`, `append`, `contains`, `head` (an `Option`), `tail` |
-| `Set[T]` | `Set()`, `Set(a, b)` | `size`, `contains` or `in`, `union`, `exclude`, `add` |
-| `Map[K, V]` or `K -> V` | `Map()`, `Map(k -> v)` | `size`, `has`, `get` (an `Option`), `put`, `remove`, `keys` |
+| `Vec<T>` / `List<T>` | `[]`, `[a, b]` | `length`, `append`, `contains`, `head` (an `Option`), `tail` |
+| `Set<T>` | `Set()`, `Set(a, b)` | `size`, `contains` or `in`, `union`, `exclude`, `add` |
+| `Map<K, V>` | `Map()`, `Map(k -> v)` | `size`, `has`, `get` (an `Option`), `put`, `remove`, `keys` |
 
 Each word works as a call and after a dot: `append(xs, x)` is `xs.append(x)`. `length` also takes a `str`. In JSON a list and a set are arrays. A map is an object if its keys are text, and else an array of `[key, value]`.
 
-- **Times.** `now(c) + seconds(30)` is a `Time`, and one `Time` less another is a number of milliseconds. Going past 64 bits refuses the move.
-- **The caller's user.** `acting_for(c)` is an `Option[User]`. `caller_user(c)` is a `User`, for a move that needs one, and refuses the move when no person is behind the call. A predicate or a rule can't use it: there, write `Some(t.owner) == acting_for(c)`.
+- **Times.** `ctx.now() + seconds(30)` is a `Time`, and one `Time` less another is a number of milliseconds. Going past 64 bits refuses the move.
+- **The caller's user.** `ctx.acting_for()` is an `Option<User>`. `ctx.caller_user()` is a `User`, for a move that needs one, and refuses the move when no person is behind the call. A predicate or a rule can't use it: there, write `Some(self.owner) == ctx.acting_for()`.
 - **Types are checked before anything runs.** A text plus a number, a field given another type, a guard that is no `bool` or a comparison of two types is a 422 with the code `TypeErrors` and every place that is wrong.
 
 ## Automatons in Blood
 
-`fixtures/counter.blood`, `fixtures/order.blood` and `fixtures/caller.blood` are whole automatons in this form. It is read into the same automaton as Quint is, and checked and served alike.
+`fixtures/counter.blood`, `fixtures/order.blood` and `fixtures/caller.blood` are whole automatons in this form.
 
-```
-app counter {
-    roles: ["owner"]
+```blood
+@temper.app("counter", roles: ["owner"])
 
-    record Counter {
-        status CounterStatus { Active, Locked }
-        value: int
-        move create() from FirstMove -> Active { set value = 0 }
-        move add(by: int) from [Active] {
-            guard by > 0 else "Add at least one."
-            set value = self.value + by
-        }
-        invariant not_negative "The value is never negative." { self.value >= 0 }
+@derive(temper.Entity)
+@temper.permit_read("person")
+pub struct Counter {
+    pub status: CounterStatus,
+    pub value: i64 where 0..=1_000_000,
+}
+
+pub enum CounterStatus { Active, Locked }
+pub enum CounterErr { NotActive, NonPositive, Overflow }
+
+@derive(temper.Transitions)
+impl Counter {
+    @temper.permit("person")
+    pub fn create() -> Counter {
+        Counter { status: CounterStatus.Active, value: 0 }
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit person on Counter read *
-        permit person on Counter move [create, add]
+
+    @temper.action
+    @temper.permit("person")
+    pub fn add(mut self, by: i64 where 1..=1_000) fails { CounterErr } {
+        if self.status != CounterStatus.Active { fail CounterErr.NotActive }
+        if self.value + by > 1_000_000 { fail CounterErr.Overflow }
+        self.value += by
+    }
+
+    @temper.invariant("The value is never negative.")
+    pub fn not_negative(self) -> bool {
+        self.value >= 0
     }
 }
 ```
@@ -180,24 +192,24 @@ app counter {
 
 A statement may also ask what was done before, in the way Dogwood adds the past to Cedar. A statement without such a clause means what it always did, and its automaton keeps its bundle hash.
 
-```
-policy {
-    permit person on Refund move [ask, agree]
-    permit agent on Refund move [pay] when temporal once(agree, same_record, within 10m)
-    forbid agent on Refund move [pay] when temporal count(Refund.pay, same_caller, within 5m) >= 5
-    forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3
-}
+```blood
+@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+
+@temper.action
+@temper.permit("agent", when_temporal: "once(agree, same_record, within 10m)")
+@temper.forbid("agent", when_temporal: "count(Refund.pay, same_caller, within 5m) >= 5")
+pub fn pay(mut self) fails { RefundErr } { ... }
 ```
 
-| In Blood | In Quint | Holds if |
-| --- | --- | --- |
-| `once(agree, same_record, within 10m)` | `Once({ move: "agree", same_record: true, within: minutes(10) })` | the move was made |
-| `since(freeze, thaw, same_record)` | `Since({ trigger: "freeze", reset: "thaw", same_record: true })` | `freeze` was made, and no `thaw` after it |
-| `previous(agree, same_record)` | `Previous({ move: "agree", same_record: true })` | it was the very last move |
-| `count(Refund.pay, same_caller, within 5m) >= 5` | `CountAtLeast({ record: "Refund", move: "pay", same_caller: true, within: minutes(5), limit: 5 })` | it was made that often in that time |
-| `not`, `and`, `or`, `( )` | `Not(..)`, `And(.., ..)`, `Or(.., ..)` | |
+| Clause | Holds if |
+| --- | --- |
+| `once(agree, same_record, within 10m)` | the move was made |
+| `since(freeze, thaw, same_record)` | `freeze` was made, and no `thaw` after it |
+| `previous(agree, same_record)` | it was the very last move |
+| `count(Refund.pay, same_caller, within 5m) >= 5` | it was made that often in that time |
+| `not`, `and`, `or`, `( )` | boolean combinations |
 
-- `when temporal` has to hold and `unless temporal` must not, or the statement does not count. In Quint they are the members `when_temporal` and `unless_temporal`. With no past, a permit that asks for one permits nothing, and a forbid that asks for one forbids nothing.
+- `when temporal` has to hold and `unless temporal` must not, or the statement does not count. With no past, a permit that asks for one permits nothing, and a forbid that asks for one forbids nothing.
 - `evolve` is a new version of the automaton, and `*` is any move. Clauses are only about the past, and only on moves and on changes of the automaton: one on a read is refused.
 - The log is read in the transaction that makes the move, under a lock. In SQLite every move of an automaton waits its turn anyway. In Postgres a move that some rule looks back for waits for the others of that kind, and any other move does not. So calls at the same time can't get past a cap.
 
@@ -213,7 +225,7 @@ curl -X DELETE -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
 
 ## The language
 
-`pkg/parse/testdata/arena.qnt` uses what this part describes.
+`fixtures/arena.blood` uses what this part describes.
 
 - **How a move starts.** `FirstMove` makes a record, and `Statuses([..])` moves one that is in one of these. `Imported` makes a record out of another place's: `created` and `updated` come from its inputs `first_at` and `last_at`, if it has them. `Opening([..])` moves a record in one of these, or one that isn't there yet, which it finds as the module's `initial`.
 - **Types.** `Opt[T]` is `Option[T]`. A sum may begin with `|`, and each of its cases may carry something: `Human(User) | Bot`. `Millis` is an `int`, and `milliseconds`, `seconds` and `minutes` make one. `other::Name` is a type, a case, a constant or a helper of an imported module.
@@ -242,7 +254,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version` and `surface_version` |
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
-| `POST /automatons` | The automaton as text, in Blood or Quint, or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
+| `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
 | `POST /automatons/<name>/evolve` | `{"base_version","source","modules"}`. A module's source that is not sent again stays. 200, 409 for a stale base, 422, or 403 unless the caller may both propose and deploy |
 | `GET /automatons/<name>/sheet` or `/$sheet` | The policy and proof sheet as text, with a state diagram for each record type. `/$sheet` with `Accept: application/json` gives `{"lines":[..]}` |
 | `GET /automatons/<name>/openapi.json` | The automaton as OpenAPI 3.1: its records, its moves with their inputs, and which egresses and ingresses read which secrets |
@@ -405,7 +417,7 @@ A socket is pinged every 15 seconds and is cut off once it has said nothing for 
 
 - A move is one transaction. It locks the record's row, checks the move, and writes the row, the event, the timers, the effects and the `req_id`. The answer leaves after the commit. Two nodes that move one record wait for each other in the database, so no node owns a record and any node can answer.
 - Outbound egress calls, messages to other records and intents are saved with the move that asks for them. They leave after the commit, and what the answer does is a move too. A node takes a due timer or an effect for itself in the database (`FOR UPDATE SKIP LOCKED` in Postgres), so no two nodes do the same one. If the node dies its claim runs out, and another node takes it over. From then on only what that one makes of it counts.
-- The registry holds each automaton's version, its Quint text and whether it is retired. Each request asks it, so a version deployed on one node is the one every node answers with. A node that still had the version before finds out inside its transaction and starts again.
+- The registry holds each automaton's version, its Blood source text and whether it is retired. Each request asks it, so a version deployed on one node is the one every node answers with. A node that still had the version before finds out inside its transaction and starts again.
 - What was proved of an automaton is kept beside its source in the registry (`admitted_json`). Another node checks that the source is the one that was proved, and its policy and types, and does not take the walk again. A row from before that has it proved once more, by the first node that needs it.
 - Admission and building modules run on workers, two at a time, and the node answers other requests meanwhile. A client that hangs up before its automaton is judged gets nothing deployed.
 - Every record type counts its changes, and a record keeps the number of its last one. A move takes the next number at the end of its transaction and holds the count until it commits, so nobody is told of a number before the ones below it are there to be read.
@@ -436,16 +448,16 @@ On an Apple laptop, 25 December 2026, release build. These are single runs, not 
 
 | What | Result |
 | --- | --- |
-| Admission of `watchloop.qnt` | 564 states, 1,488 transitions, 3.0 to 3.4 ms |
-| Admission of `bloody_temper.qnt` | 471 states and 18,354 transitions over two records, 40 ms |
-| Admission of `dispatch_queue.qnt` | 1,810 states, 6,531 transitions, 42 ms |
+| Admission of `watchloop.blood` | 564 states, 1,488 transitions, 3.0 to 3.4 ms |
+| Admission of `bloody_temper.blood` | 471 states and 18,354 transitions over two records, 40 ms |
+| Admission of `dispatch_queue.blood` | 1,810 states, 6,531 transitions, 42 ms |
 | Admission of an automaton of 3 record types, 12 statuses and 25 moves in the largest, with 14 invariants and 6 step rules | 2,656 states, 30,575 transitions, 0.64 to 0.78 s. Bounded: it stops at 60,000 tries |
 | Version 2 of `watchloop` in the demo | 1,128 states, 3,672 transitions, 5.5 to 19 ms |
 | `kill -9` to the other node's call to the target | about 5 s. The timer was itself due 5 s after the last check |
 | The whole demo | 31 s |
 | A hook checked by a WebAssembly module | 33 ms with a runner that stays up, 84 ms with a process for each run |
 | Admission of `counter.blood` and of `order.blood` | 0.2 ms and 1.9 ms |
-| `admit --smt` of `watchloop.qnt`, 3 rules on 9 moves each, median of 15 | 447 ms with proofs that are checked, 92 ms when `unsat` was believed |
+| `admit --smt` of `watchloop.blood`, 3 rules on 9 moves each, median of 15 | 447 ms with proofs that are checked, 92 ms when `unsat` was believed |
 | Admission of an automaton of 18 record types and 4,019 lines | 8.0 to 8.7 s. Bounded for the larger records |
 | Deploying an automaton with one small Blood module | 0.5 to 1.1 s, nearly all of it the compiler. Other requests took 3 to 30 ms meanwhile |
 | The same automaton's first answer from another node, which reads what was proved | A node with it and two more starts in 0.15 to 0.22 s. With nothing written down that takes 8.3 to 8.7 s |

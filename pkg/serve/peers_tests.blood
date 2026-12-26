@@ -6,16 +6,16 @@ namespace temper_serve
 
 /// An automaton with `n` record types whose walks each go on until they have tried as much as a walk may.
 priv fn large(name: str, n: u64) -> str {
-    let text = "app $name {\n    roles: [\"owner\"]\n"
+    let text = "@temper.app(\"$name\", roles: [\"owner\"])\n"
     for i in 0..n {
-        text = "$text    record Desk$i {\n        status { Open, Shut }\n        a: i64\n        b: i64\n        c: i64\n        d: i64\n"
-        text = "$text        move open(a: i64) from FirstMove -> Open {\n            guard a >= 0 else \"From nothing up.\"\n            set a = a\n            set b = 0\n            set c = 0\n            set d = 0\n        }\n"
-        for f in ["a", "b", "c", "d"] { text = "$text        move more_$f(by: i64) from [Open] {\n            guard by > 0 && self.$f < 40 else \"That is enough.\"\n            set $f = self.$f + by\n        }\n" }
-        text = "$text        move shut() from [Open] -> Shut { }\n        invariant sums \"Nothing is less than nothing.\" { self.a >= 0 && self.b >= 0 && self.c >= 0 && self.d >= 0 }\n    }\n"
+        text = "$text@derive(temper.Entity)\n@temper.permit_read(\"role(\\\"owner\\\")\")\npub struct Desk$i {\n    pub status: Desk${i}Status,\n    pub a: i64,\n    pub b: i64,\n    pub c: i64,\n    pub d: i64,\n}\npub enum Desk${i}Status { Open, Shut }\npub enum Desk${i}Err { Bad }\n@derive(temper.Transitions)\nimpl Desk$i {\n"
+        text = "$text    @temper.permit(\"role(\\\"owner\\\")\")\n    pub fn open(a: i64) -> Desk$i fails { Desk${i}Err } {\n        if a < 0 { fail Desk${i}Err.Bad }\n        Desk$i { status: Desk${i}Status.Open, a, b: 0, c: 0, d: 0 }\n    }\n"
+        for f in ["a", "b", "c", "d"] {
+            text = "$text    @temper.action\n    @temper.permit(\"role(\\\"owner\\\")\")\n    pub fn more_$f(mut self, by: i64) fails { Desk${i}Err } {\n        if self.status != Desk${i}Status.Open { fail Desk${i}Err.Bad }\n        if by <= 0 || self.$f >= 40 { fail Desk${i}Err.Bad }\n        self.$f += by\n    }\n"
+        }
+        text = "$text    @temper.action\n    @temper.permit(\"role(\\\"owner\\\")\")\n    pub fn shut(mut self) fails { Desk${i}Err } {\n        if self.status != Desk${i}Status.Open { fail Desk${i}Err.Bad }\n        self.status = Desk${i}Status.Shut\n    }\n    @temper.invariant(\"Nothing is less than nothing.\")\n    pub fn sums(self) -> bool { self.a >= 0 && self.b >= 0 && self.c >= 0 && self.d >= 0 }\n}\n"
     }
-    text = "$text    policy {\n        permit role(\"owner\") on app propose\n        permit role(\"owner\") on app deploy\n        permit role(\"owner\") on app delete\n"
-    for i in 0..n { text = "$text        permit role(\"owner\") on Desk$i read *\n        permit role(\"owner\") on Desk$i move [open, more_a, more_b, more_c, more_d, shut]\n" }
-    "$text    }\n}\n"
+    text
 }
 
 /// Have `a` admit a large automaton, and see how long that takes it, how long `b` takes to load it, and what `b` has then.
@@ -74,7 +74,7 @@ test "a source that was changed in the database is not run, whatever was written
         {
             let db = bsqlite.Database.open_rw("$sql/_registry.db")?
             defer db.close()
-            let _ = db.exec("UPDATE __temper_automatons SET quint_source = replace(quint_source, 'cents > 0 else', 'cents > -9 else')")?
+            let _ = db.exec("UPDATE __temper_automatons SET spec_source = replace(spec_source, 'cents <= 0', 'cents <= -9')")?
         }
         let b = Engine.open("b", .Files { dir: sql }, Edges.none())?
         defer Engine.close(move b)
@@ -140,7 +140,7 @@ test "a node answers others while a worker judges a large automaton" {
             let crew = fork { do_jobs(jobs, done, bell, .Disabled) }
             let got = try {
                 let first = rounds_while(mut server, jobs, done, big, small, "POST /automatons", large("plant", 8))?
-                let next = edited(large("plant", 8), "        permit role(\"owner\") on app delete\n", "")
+                let next = edited(large("plant", 8), "@temper.app(\"plant\", roles: [\"owner\"])", "@temper.app(\"plant\", summary: \"v2\", roles: [\"owner\"])")
                 let second = rounds_while(mut server, jobs, done, big, small, "POST /automatons/plant/evolve", std.json.encode(Proposed { base_version: 1, source: next }))?
                 [first, second]
             }
@@ -191,7 +191,7 @@ test "a move on one node wakes who waits for it on another at once" {
         let a = pg_engine("a", config, "peers")?
         defer Engine.close(move a)
         clean_up(config, WOKEN)?
-        assert a.admit(edited(REFUNDS, "app refunds {", "app $WOKEN {")).status == 200
+        assert a.admit(edited(REFUNDS, "@temper.app(\"refunds\"", "@temper.app(\"$WOKEN\"")).status == 200
 
         let backend = Backend.Postgres { config: pg.Config { application_name: "$WOKEN/b", ..config.clone() }, roots: tls.TrustStore.new(), timeout_ms: 5_000 }
         let peers = backend.peers()
@@ -280,7 +280,7 @@ test "a statement that takes too long is a 503, and the node goes on" {
         let a = pg_engine("a", config, "refunds_slow", 300)?
         defer Engine.close(move a)
         clean_up(config, "refunds_slow")?
-        assert a.admit(edited(REFUNDS, "app refunds {", "app refunds_slow {")).status == 200
+        assert a.admit(edited(REFUNDS, "@temper.app(\"refunds\"", "@temper.app(\"refunds_slow\"")).status == 200
         let place = Place { app: "refunds_slow", record: "Refund", id: "r" }
         assert make(mut a, place, "ask", "", "{\"cents\":5}").status == 200
         {

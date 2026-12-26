@@ -1,0 +1,74 @@
+@temper.app(name: "shows", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit person on Show moves [open, sell, close_sales, cancel]")
+@temper.statement("permit person on Show read *")
+
+pub enum ShowPhase {
+    Selling,
+    @temper.says("No seats left")
+    SoldOut,
+    Cancelled,
+}
+
+@derive(temper.Entity)
+pub struct Show {
+    pub phase: ShowPhase,
+    pub capacity: i64,
+    @temper.index
+    pub sold: i64,
+}
+
+@derive(temper.Transitions)
+impl Show {
+    @temper.action
+    pub fn open(capacity: i64) -> Show {
+        if capacity <= 0 {
+            fail "A show has at least one seat."
+        }
+        Show { phase: ShowPhase.Selling, capacity: capacity, sold: 0 }
+    }
+
+    @temper.says("Sell seats to the show.")
+    @temper.action
+    pub fn sell(mut self, seats: i64) {
+        if self.phase != ShowPhase.Selling {
+            fail "invalid status"
+        }
+        if seats <= 0 {
+            fail "A sale is of one seat or more."
+        }
+        if self.sold + seats > self.capacity {
+            fail "A sale fits in the seats left."
+        }
+        self.sold = self.sold + seats
+    }
+
+    @temper.action
+    pub fn close_sales(mut self) {
+        if self.phase != ShowPhase.Selling {
+            fail "invalid status"
+        }
+        self.phase = ShowPhase.SoldOut
+    }
+
+    @temper.action
+    pub fn cancel(mut self) {
+        if self.phase != ShowPhase.Selling && self.phase != ShowPhase.SoldOut {
+            fail "invalid status"
+        }
+        self.phase = ShowPhase.Cancelled
+    }
+
+    @temper.invariant("A show never sells more seats than it has.")
+    pub fn never_oversold(self) -> bool {
+        self.sold <= self.capacity
+    }
+
+    @temper.invariant("A show's seats sold are never below zero.")
+    pub fn sold_is_never_negative(self) -> bool {
+        self.sold >= 0
+    }
+}

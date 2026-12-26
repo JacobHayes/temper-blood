@@ -27,7 +27,7 @@ test "a schedule goes on until it is cancelled, whatever becomes of its moves" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/yard.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/yard.blood")?))?
         defer s.close()
         let _ = s.apply_move("Gate", "g", "add", [spot("north"), input("next_to", .VNone)], owner(DAY), .None)?
         assert [(t.name(), t.due_ms) for t in s.agenda(5)?.timers] == [("night", ROUND)]
@@ -61,7 +61,7 @@ test "a file is kept with the move that takes it, and only under its own record"
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
-        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/album.qnt")?))?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/album.blood")?))?
         defer s.close()
         assert std.text.join(files_story(mut s)?, "\n") == FILES_TOLD
         assert look(mut s, "SELECT record_id, length(body) FROM __blobs ORDER BY rowid")? == ["p|300000", "p|0"]
@@ -104,7 +104,7 @@ priv fn notices_say(all: Vec<Notice>) -> str { std.text.join(["${n.hook.id}: ${n
 
 test "a notice is written with its move, goes to each address in turn, and outlives whoever took it" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/album.qnt")?)
+        let app = parsed(source("fixtures/album.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -144,7 +144,7 @@ test "a notice is written with its move, goes to each address in turn, and outli
 
 test "a list for several callers holds what each may read, and its policy is asked of the database" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/notes.qnt")?)
+        let app = parsed(source("fixtures/notes.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), app)?
@@ -178,7 +178,7 @@ test "a list for several callers holds what each may read, and its policy is ask
 
 test "someone kept from reading is not shown how many records there are" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/notes.qnt")?)
+        let app = parsed(source("fixtures/notes.blood")?)
         app.statements.push(temper_ir.PolicyStmt { decide: .Forbid, who: .InGroup("others"), what: .ReadsOf { record: "Note", all_fields: true, fields: [] }, when: .Always })
         app.statements = [st.clone() for st in app.statements if !(st.when is .WhenHolds(_))]
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
@@ -192,7 +192,7 @@ test "someone kept from reading is not shown how many records there are" {
 
 test "a database and a registry of the version before get what they lack when they are opened" {
     provide { std.sys.Host } {
-        let app = parsed(source("fixtures/album.qnt")?)
+        let app = parsed(source("fixtures/album.blood")?)
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         {
@@ -204,7 +204,7 @@ test "a database and a registry of the version before get what they lack when th
             let old = bsqlite.Database.open_rw("${dir.path()}/_registry.db")?
             defer old.close()
             let _ = old.exec(create_registry(.Sqlite))?
-            let _ = old.exec("INSERT INTO __temper_automatons VALUES ('album', 1, 'b', 'module album', 5, 0)")?
+            let _ = old.exec("INSERT INTO __temper_automatons VALUES ('album', 1, 'b', '@temper.app(\"album\")', 5, 0)")?
         }
         let s = SqliteAppStore.open(dir.path(), app)?
         defer s.close()
@@ -214,9 +214,9 @@ test "a database and a registry of the version before get what they lack when th
         assert "${[r.id.clone() for r in all.rows]} ${all.after}" == "[early, late, n] 3"
         let r = SqliteRegistry.open(dir.path())?
         defer r.close()
-        assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", quint_source: "module album", admitted_at: 5 })
+        assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "@temper.app(\"album\")", admitted_at: 5 })
         // The version that stood when versions began to be kept is the first of them.
-        assert r.versions("album")? == [Version { version: 1, bundle_hash: "b", source: "module album", modules: "{}", admitted_at: 5, surface_version: 0 }]
+        assert r.versions("album")? == [Version { version: 1, bundle_hash: "b", source: "@temper.app(\"album\")", modules: "{}", admitted_at: 5, surface_version: 0 }]
         assert surface_story(mut r)? == "none 1 2 2 text/css b{} 30 2 2 none none"
     }
 }
@@ -226,11 +226,11 @@ priv fn surface_story(mut r: SqliteRegistry) -> str needs { std.sys.Fs } fails {
     let said: Vec<str> = [if r.surface("album")?.is_none() { "none" } else { "one" }]
     said.push("${r.put_surface("album", "<p>1", "text/html", 20)? ?? 0} ${r.put_surface("album", "b{}", "text/css", 30)? ?? 0}")
     if r.surface("album")? is .Some(it) { said.push("${it.version} ${it.content_type} ${it.body} ${it.updated_at}") }
-    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", quint_source: "module album", admitted_at: 6, modules: "{\"m\":\"x\"}" }, .Some(1))?
+    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "@temper.app(\"album\")", admitted_at: 6, modules: "{\"m\":\"x\"}" }, .Some(1))?
     said.push("${r.find("album")?.map({ move a => a.surface_version }) ?? 0} ${r.surface("album")?.map({ move it => it.version }) ?? 0}")
     // Nobody takes another tenant's automaton over, whatever version they know.
-    if r.put(Automaton { name: "album", version: 3, bundle_hash: "d", quint_source: "", admitted_at: 7, tenant: "f00d" }, .Some(2))? { said.push("taken") }
-    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", quint_source: "", admitted_at: 8, deleted: true }, .Some(2))?
+    if r.put(Automaton { name: "album", version: 3, bundle_hash: "d", spec_source: "", admitted_at: 7, tenant: "f00d" }, .Some(2))? { said.push("taken") }
+    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "", admitted_at: 8, deleted: true }, .Some(2))?
     said.push(if r.surface("album")?.is_none() { "none" } else { "one" })
     said.push(if r.put_surface("album", "x", "text/html", 40)?.is_none() { "none" } else { "one" })
     std.text.join(said, " ")
@@ -241,7 +241,7 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
         let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
         for name in ["yard", "album", "notes"] { clear(config, name)? }
         {
-            let s = dial(config, parsed(source("fixtures/yard.qnt")?))?
+            let s = dial(config, parsed(source("fixtures/yard.blood")?))?
             defer s.close()
             let _ = s.apply_move("Gate", "g", "add", [spot("north"), input("next_to", .VNone)], owner(DAY), .None)?
             for day in 0i64..2 { assert came(s.fire_timer(s.agenda(5)?.timers[0], ROUND + day * DAY)?) == "made" }
@@ -249,7 +249,7 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
             assert s.list_records("Note", "", "", 9, .None, owner(DAY))?.count == 5
         }
         {
-            let s = dial(config, parsed(source("fixtures/album.qnt")?))?
+            let s = dial(config, parsed(source("fixtures/album.blood")?))?
             defer s.close()
             s.put_webhook(hook("m", ["Memo"]))?
             let _ = s.apply_move("Photo", "p", "open", [words_in("title", "sea")], staff(1_000), .None)?
@@ -267,7 +267,7 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
             assert s.drop_webhook("m")?.is_some() && s.agenda(1)?.notice_ms.is_none()
         }
         {
-            let s = dial(config, parsed(source("fixtures/notes.qnt")?))?
+            let s = dial(config, parsed(source("fixtures/notes.blood")?))?
             defer s.close()
             let kim = person("kim", 1_000, ["scribe"])
             for i in 0i64..4 { let _ = s.apply_move("Note", "n$i", "write", [words_in("title", "t$i"), input("mark", .VInt(i))], kim, .None)? }
@@ -280,11 +280,11 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
             let r = PgRegistry.open(move conn)?
             defer r.close()
             let _ = ask_server(mut r.conn, bare("DELETE FROM ${registry_table(.Postgres)} WHERE \"name\" = 'album'"))?
-            assert r.put(Automaton { name: "album", version: 1, bundle_hash: "b", quint_source: "s", admitted_at: 5, tenant: "arni" }, .None)?
+            assert r.put(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "s", admitted_at: 5, tenant: "arni" }, .None)?
             assert r.put_surface("album", "<p>é", "text/html", 20)? == .Some(1) && r.put_surface("album", "<p>2", "text/html", 21)? == .Some(2)
             assert r.surface("album")? == .Some(Surface { body: "<p>2", content_type: "text/html", version: 2, updated_at: 21 })
-            assert !r.put(Automaton { name: "album", version: 2, bundle_hash: "b", quint_source: "s", admitted_at: 5, tenant: "f00d" }, .Some(1))?
-            assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", quint_source: "s", admitted_at: 5, tenant: "arni", surface_version: 2 })
+            assert !r.put(Automaton { name: "album", version: 2, bundle_hash: "b", spec_source: "s", admitted_at: 5, tenant: "f00d" }, .Some(1))?
+            assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "s", admitted_at: 5, tenant: "arni", surface_version: 2 })
         }
         for name in ["yard", "album", "notes"] { clear(config, name)? }
     }

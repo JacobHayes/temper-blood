@@ -6,19 +6,9 @@ pub fn version() -> str { "0.1.0" }
 @derive(Eq, Show)
 pub struct ParseError { pub line: u64, pub col: u64, pub message: str }
 
-/// Reads one Quint file as version `version` of an automaton: a module for each record type, and the
-/// module that names the automaton.
-///
-/// A setting or a declaration the IR can't hold is an error, never left out. Types only describe
-/// the values around them, so one that names no field, input or id goes unread. `AppIr.summary`
-/// stays empty, since a Quint file has nowhere to say it.
-pub fn parse_quint(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
-    try { lower_app(parse_file(source)?, version)? }
-}
-
-/// Reads a Blood spec, `app <name> { .. }`, or a Quint file, whichever `source` is.
+/// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton.
 pub fn parse_spec(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
-    if is_blood_spec(source) { parse_blood(source, version) } else { parse_quint(source, version) }
+    parse_blood(source, version)
 }
 
 /// The same source as an automaton of another name. Only its name changes, and all else stays as it was written.
@@ -26,14 +16,9 @@ pub fn renamed(source: str, name: str) -> Result<str, ParseError> {
     try {
         let words = bs_lex(name)?
         if words.len() != 2 || words[0].kind != .Word { fail wrong(Pos { line: 1, col: 1 }, "`$name` can't be the name of an automaton") }
-        let pos = if is_blood_spec(source) { bs_lex(source)?[1].pos } else { app_module(parse_file(source)?)?.pos }
-        let c = Cursor { at: 0, pos: Pos { line: 1, col: 1 } }
-        while c.pos != pos { advance(mut c, source, 1) }
-        let from = c.at
-        skip_word(mut c, source)
-        let out = "${source[..from]}$name${source[c.at..]}"
+        let out = rename_blood_spec(source, name)?
         let app = parse_spec(out, 1)?
-        if app.name != name { fail wrong(pos, "`$name` can't be the name of an automaton") }
+        if app.name != name { fail wrong(Pos { line: 1, col: 1 }, "`$name` can't be the name of an automaton") }
         out
     }
 }

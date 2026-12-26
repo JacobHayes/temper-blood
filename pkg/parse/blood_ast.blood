@@ -1,0 +1,614 @@
+/// Lexer and AST definitions for Temper Blood (`.blood`) automaton specs.
+namespace temper_parse
+
+const MAX_DEPTH: u64 = 200
+
+priv fn too_deep(pos: Pos) -> ParseError { wrong(pos, "this nests more than $MAX_DEPTH deep") }
+
+/// Where something starts in the source, counted as `ParseError` counts.
+@derive(Copy, Eq)
+priv struct Pos { priv line: u64, priv col: u64 }
+
+@derive(Copy)
+priv struct Cursor { priv at: u64, priv pos: Pos }
+
+priv fn skip_word(mut c: Cursor, source: str) {
+    while c.at < source.len() && (is_word_start(source.byte(c.at)) || is_digit(source.byte(c.at))) {
+        advance(mut c, source, 1)
+    }
+}
+
+/// Moves over `count` bytes. A character of several bytes is one column.
+priv fn advance(mut c: Cursor, source: str, count: u64) {
+    for _ in 0..count {
+        let b = source.byte(c.at)
+        c.at += 1
+        if b == '\n' {
+            c.pos = Pos { line: c.pos.line + 1, col: 1 }
+        } else if b & 0xC0 != 0x80 {
+            c.pos.col += 1
+        }
+    }
+}
+
+priv fn starts(source: str, at: u64, word: str) -> bool {
+    if at + word.len() > source.len() { return false }
+    for i in 0..word.len() { if source.byte(at + i) != word.byte(i) { return false } }
+    true
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_word_start(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+@derive(Eq, Show)
+priv enum BTokKind {
+    Ident(str),
+    Int(i64),
+    Str(str),
+
+    // Keywords
+    Pub,
+    Struct,
+    Enum,
+    Impl,
+    Fn,
+    TypeKw,
+    Let,
+    Mut,
+    If,
+    Else,
+    Match,
+    Where,
+    Fail,
+    Return,
+    While,
+    For,
+    Loop,
+    In,
+    True,
+    False,
+    Needs,
+    Fails,
+
+    // Punctuation & operators
+    At,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    ColonColon,
+    Semi,
+    Dot,
+    DotDot,
+    DotDotEq,
+    Arrow,
+    FatArrow,
+    Question,
+    QuestionQuestion,
+
+    Eq,
+    EqEq,
+    Bang,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    Plus,
+    PlusEq,
+    Minus,
+    MinusEq,
+    Star,
+    Slash,
+    Percent,
+    AmpAmp,
+    Amp,
+    PipePipe,
+    Pipe,
+
+    Eof,
+}
+
+priv struct BTok {
+    priv kind: BTokKind,
+    priv pos: Pos,
+    priv from: u64,
+    priv to: u64,
+    priv newline_before: bool,
+}
+
+priv fn blex_peek(src: str, pos: u64) -> Option<u8> {
+    if pos < src.len() { .Some(src.byte(pos)) } else { .None }
+}
+
+priv fn blex_skip_ws(mut c: Cursor, src: str) -> bool fails { ParseError } {
+    let saw_nl = false
+    while c.at < src.len() {
+        let b = src.byte(c.at)
+        if b == ' ' || b == '\t' || b == '\r' {
+            advance(mut c, src, 1)
+        } else if b == '\n' {
+            saw_nl = true
+            advance(mut c, src, 1)
+        } else if starts(src, c.at, "//") {
+            while c.at < src.len() && src.byte(c.at) != '\n' {
+                advance(mut c, src, 1)
+            }
+        } else if starts(src, c.at, "/*") {
+            let start = c.pos
+            advance(mut c, src, 2)
+            let depth: u64 = 1
+            while depth > 0 {
+                if c.at >= src.len() {
+                    fail wrong(start, "unterminated block comment")
+                }
+                if starts(src, c.at, "/*") {
+                    advance(mut c, src, 2)
+                    depth += 1
+                } else if starts(src, c.at, "*/") {
+                    advance(mut c, src, 2)
+                    depth -= 1
+                } else {
+                    if src.byte(c.at) == '\n' { saw_nl = true }
+                    advance(mut c, src, 1)
+                }
+            }
+        } else {
+            break
+        }
+    }
+    saw_nl
+}
+
+priv fn blex_escape(mut c: Cursor, src: str, start: Pos) -> u8 fails { ParseError } {
+    if c.at >= src.len() { fail wrong(start, "unterminated escape sequence") }
+    let b = src.byte(c.at)
+    advance(mut c, src, 1)
+    match b {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        '0' => 0u8,
+        _ => fail wrong(start, "unknown escape sequence `\\${std.text.from_utf8_lossy([b])}`"),
+    }
+}
+
+priv fn blex_string(mut c: Cursor, src: str, start: Pos) -> str fails { ParseError } {
+    let out = std.bytes.Bytes.new()
+    if starts(src, c.at, "\"\"\"") {
+        advance(mut c, src, 3)
+        while c.at < src.len() {
+            if starts(src, c.at, "\"\"\"") {
+                advance(mut c, src, 3)
+                return out.to_str() ?? ""
+            }
+            let b = src.byte(c.at)
+            advance(mut c, src, 1)
+            if b == '\\' {
+                out.push_byte(blex_escape(mut c, src, start)?)
+            } else {
+                out.push_byte(b)
+            }
+        }
+        fail wrong(start, "unterminated triple-quoted string")
+    }
+    advance(mut c, src, 1)
+    while c.at < src.len() {
+        let b = src.byte(c.at)
+        advance(mut c, src, 1)
+        if b == '"' { return out.to_str() ?? "" }
+        if b == '\\' {
+            out.push_byte(blex_escape(mut c, src, start)?)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    fail wrong(start, "unterminated string literal")
+}
+
+priv fn blex_number(mut c: Cursor, src: str, start: Pos) -> i64 fails { ParseError } {
+    let digits = std.bytes.Bytes.new()
+    while c.at < src.len() {
+        let b = src.byte(c.at)
+        if is_digit(b) {
+            digits.push_byte(b)
+            advance(mut c, src, 1)
+        } else if b == '_' {
+            advance(mut c, src, 1)
+        } else {
+            break
+        }
+    }
+    // Optional integer suffix like 0i64, 1u64, 0i32
+    if c.at < src.len() && (src.byte(c.at) == 'i' || src.byte(c.at) == 'u') {
+        let next_at = c.at + 1
+        if next_at < src.len() && is_digit(src.byte(next_at)) {
+            advance(mut c, src, 1)
+            while c.at < src.len() && is_digit(src.byte(c.at)) {
+                advance(mut c, src, 1)
+            }
+        }
+    }
+    let text = digits.to_str() ?? ""
+    std.num.parse_i64(text) catch {
+        std.Malformed { .. } => fail wrong(start, "invalid integer literal `$text`"),
+        std.Overflow { .. } => fail wrong(start, "integer literal overflow `$text`"),
+    }
+}
+
+priv fn blex_ident(mut c: Cursor, src: str) -> BTokKind {
+    let from = c.at
+    skip_word(mut c, src)
+    let s = src[from..c.at].clone()
+    match s {
+        "pub" => .Pub,
+        "struct" => .Struct,
+        "enum" => .Enum,
+        "impl" => .Impl,
+        "fn" => .Fn,
+        "type" => .TypeKw,
+        "let" => .Let,
+        "mut" => .Mut,
+        "if" => .If,
+        "else" => .Else,
+        "match" => .Match,
+        "where" => .Where,
+        "fail" => .Fail,
+        "return" => .Return,
+        "while" => .While,
+        "for" => .For,
+        "loop" => .Loop,
+        "in" => .In,
+        "true" => .True,
+        "false" => .False,
+        "needs" => .Needs,
+        "fails" => .Fails,
+        _ => .Ident(s),
+    }
+}
+
+priv fn blood_lex(src: str) -> Vec<BTok> fails { ParseError } {
+    let c = Cursor { at: 0, pos: Pos { line: 1, col: 1 } }
+    let tokens: Vec<BTok> = []
+    while true {
+        let nl = blex_skip_ws(mut c, src)?
+        let pos = c.pos
+        let from = c.at
+        let .Some(ch) = blex_peek(src, c.at) else {
+            tokens.push(BTok { kind: .Eof, pos, from, to: from, newline_before: nl })
+            break
+        }
+        let kind: BTokKind = if ch == '"' {
+            .Str(blex_string(mut c, src, pos)?)
+        } else if is_digit(ch) {
+            .Int(blex_number(mut c, src, pos)?)
+        } else if is_word_start(ch) {
+            blex_ident(mut c, src)
+        } else if ch == '@' { advance(mut c, src, 1); .At }
+        else if ch == '(' { advance(mut c, src, 1); .LParen }
+        else if ch == ')' { advance(mut c, src, 1); .RParen }
+        else if ch == '{' { advance(mut c, src, 1); .LBrace }
+        else if ch == '}' { advance(mut c, src, 1); .RBrace }
+        else if ch == '[' { advance(mut c, src, 1); .LBracket }
+        else if ch == ']' { advance(mut c, src, 1); .RBracket }
+        else if ch == ',' { advance(mut c, src, 1); .Comma }
+        else if ch == ';' { advance(mut c, src, 1); .Semi }
+        else if starts(src, c.at, "??") { advance(mut c, src, 2); .QuestionQuestion }
+        else if ch == '?' { advance(mut c, src, 1); .Question }
+        else if ch == '*' { advance(mut c, src, 1); .Star }
+        else if ch == '/' { advance(mut c, src, 1); .Slash }
+        else if ch == '%' { advance(mut c, src, 1); .Percent }
+        else if starts(src, c.at, "::") { advance(mut c, src, 2); .ColonColon }
+        else if ch == ':' { advance(mut c, src, 1); .Colon }
+        else if starts(src, c.at, "..=") { advance(mut c, src, 3); .DotDotEq }
+        else if starts(src, c.at, "..") { advance(mut c, src, 2); .DotDot }
+        else if ch == '.' { advance(mut c, src, 1); .Dot }
+        else if starts(src, c.at, "==") { advance(mut c, src, 2); .EqEq }
+        else if starts(src, c.at, "=>") { advance(mut c, src, 2); .FatArrow }
+        else if ch == '=' { advance(mut c, src, 1); .Eq }
+        else if starts(src, c.at, "!=") { advance(mut c, src, 2); .BangEq }
+        else if ch == '!' { advance(mut c, src, 1); .Bang }
+        else if starts(src, c.at, "<=") { advance(mut c, src, 2); .LtEq }
+        else if ch == '<' { advance(mut c, src, 1); .Lt }
+        else if starts(src, c.at, ">=") { advance(mut c, src, 2); .GtEq }
+        else if ch == '>' { advance(mut c, src, 1); .Gt }
+        else if starts(src, c.at, "+=") { advance(mut c, src, 2); .PlusEq }
+        else if ch == '+' { advance(mut c, src, 1); .Plus }
+        else if starts(src, c.at, "-=") { advance(mut c, src, 2); .MinusEq }
+        else if starts(src, c.at, "->") { advance(mut c, src, 2); .Arrow }
+        else if ch == '-' { advance(mut c, src, 1); .Minus }
+        else if starts(src, c.at, "&&") { advance(mut c, src, 2); .AmpAmp }
+        else if ch == '&' { advance(mut c, src, 1); .Amp }
+        else if starts(src, c.at, "||") { advance(mut c, src, 2); .PipePipe }
+        else if ch == '|' { advance(mut c, src, 1); .Pipe }
+        else {
+            let next = std.text.decode_char(src, from)
+            fail wrong(pos, "unexpected character `${src[from..from + next.len]}`")
+        }
+        tokens.push(BTok { kind, pos, from, to: c.at, newline_before: nl })
+    }
+    tokens
+}
+
+// ---- AST
+
+priv struct BFileAst {
+    priv items: Vec<BItem>,
+}
+
+priv enum BItem {
+    Struct(BStructDef),
+    Enum(BEnumDef),
+    Impl(BImplDef),
+    TypeAlias(BTypeAliasDef),
+    Fn(BMethodDef),
+    Const(BConstDef),
+    StandaloneAttr(BAttr),
+}
+
+priv struct BAttr {
+    priv path: Vec<str>,
+    priv args: Vec<BAttrArg>,
+    priv pos: Pos,
+}
+
+priv enum BAttrArg {
+    Positional(BAttrVal),
+    Named { name: str, value: BAttrVal },
+}
+
+priv enum BAttrVal {
+    Str(str),
+    Int(i64),
+    Bool(bool),
+    Path(Vec<str>),
+    Call { parts: Vec<str>, args: Vec<BAttrVal> },
+    Pair { key: BAttrVal, val: BAttrVal },
+    Range { min: i64, max: i64 },
+    List(Vec<BAttrVal>),
+    Map(Vec<(str, BAttrVal)>),
+}
+
+priv fn battr_is1(a: BAttr, s0: str) -> bool { a.path.len() == 1 && a.path[0] == s0 }
+
+priv fn battr_is2(a: BAttr, s0: str, s1: str) -> bool { a.path.len() == 2 && a.path[0] == s0 && a.path[1] == s1 }
+
+priv fn battr_named(a: BAttr, name: str) -> Option<BAttrVal> {
+    for arg in a.args {
+        if arg is .Named { name: n, value } && n == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+priv fn battr_first_pos(a: BAttr) -> Option<BAttrVal> {
+    for arg in a.args {
+        if arg is .Positional(v) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn bval_as_str(v: BAttrVal) -> Option<str> {
+    match v { .Str(s) => .Some(s.clone()), _ => .None }
+}
+
+priv fn bval_as_int(v: BAttrVal) -> Option<i64> {
+    match v { .Int(n) => .Some(n), _ => .None }
+}
+
+priv fn bval_as_bool(v: BAttrVal) -> Option<bool> {
+    match v { .Bool(b) => .Some(b), _ => .None }
+}
+
+priv fn bval_as_name(v: BAttrVal) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone()),
+        .Path(parts) => if parts.is_empty() { .None } else { .Some(parts[parts.len() - 1].clone()) },
+        _ => .None,
+    }
+}
+
+priv fn bval_as_str_list(v: BAttrVal) -> Option<Vec<str>> {
+    let .List(items) = v else { return .None }
+    let out: Vec<str> = []
+    for item in items {
+        let .Some(s) = bval_as_name(item) else { return .None }
+        out.push(s)
+    }
+    .Some(out)
+}
+
+@derive(Copy, Eq)
+priv struct BIntRange {
+    priv min: Option<i64>,
+    priv max: Option<i64>,
+}
+
+priv struct BTypeAliasDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv base_ty: BTypeRef,
+    priv where_bounds: Option<BIntRange>,
+    priv pos: Pos,
+}
+
+priv struct BConstDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv ty: Option<BTypeRef>,
+    priv value: BExpr,
+    priv pos: Pos,
+}
+
+priv struct BStructDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv fields: Vec<BFieldDef>,
+    priv pos: Pos,
+}
+
+priv struct BFieldDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv ty: BTypeRef,
+    priv where_bounds: Option<BIntRange>,
+    priv pos: Pos,
+}
+
+priv struct BEnumDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv variants: Vec<BEnumVariant>,
+    priv pos: Pos,
+}
+
+priv struct BEnumVariant {
+    priv attrs: Vec<BAttr>,
+    priv name: str,
+    priv has_payload: bool,
+    priv payload: Option<BTypeRef>,
+}
+
+priv enum BTypeRef {
+    I64,
+    Bool,
+    Str,
+    Unit,
+    User,
+    Time,
+    Millis,
+    Blob,
+    Ctx,
+    Id(str),
+    Opt(BTypeRef),
+    List(BTypeRef),
+    Set(BTypeRef),
+    Map(BTypeRef, BTypeRef),
+    Record(Vec<(str, BTypeRef)>),
+    Named(Vec<str>),
+}
+
+priv struct BImplDef {
+    priv attrs: Vec<BAttr>,
+    priv target: str,
+    priv methods: Vec<BMethodDef>,
+    priv pos: Pos,
+}
+
+@derive(Copy, Eq)
+priv enum BReceiver { SelfVal, MutSelf }
+
+priv struct BParam {
+    priv attrs: Vec<BAttr>,
+    priv name: str,
+    priv ty: BTypeRef,
+    priv where_bounds: Option<BIntRange>,
+    priv pos: Pos,
+}
+
+priv struct BMethodDef {
+    priv attrs: Vec<BAttr>,
+    priv is_pub: bool,
+    priv name: str,
+    priv receiver: Option<BReceiver>,
+    priv params: Vec<BParam>,
+    priv ret_ty: BTypeRef,
+    priv needs_caps: Vec<Vec<str>>,
+    priv fails_errs: Vec<Vec<str>>,
+    priv body: BBlock,
+    priv pos: Pos,
+}
+
+priv struct BBlock {
+    priv stmts: Vec<BStmt>,
+    priv tail_expr: Option<BExpr>,
+}
+
+priv enum BStmt {
+    Let { name: str, is_mut: bool, ty: Option<BTypeRef>, value: BExpr, pos: Pos },
+    Assign { target: BAssignTarget, op: BAssignOp, value: BExpr, pos: Pos },
+    Fail { expr: BExpr, pos: Pos },
+    Return { expr: Option<BExpr>, pos: Pos },
+    If { cond: BExpr, then_block: BBlock, else_branch: Option<BElseBranch>, pos: Pos },
+    Match { scrutinee: BExpr, arms: Vec<BMatchArm>, pos: Pos },
+    Expr { expr: BExpr, pos: Pos },
+}
+
+priv enum BAssignTarget { SelfField(str), Local(str) }
+
+@derive(Copy, Eq)
+priv enum BAssignOp { Set, AddAssign, SubAssign }
+
+priv enum BElseBranch {
+    Block(BBlock),
+    If { cond: BExpr, then_block: BBlock, else_branch: Option<BElseBranch> },
+}
+
+priv struct BMatchArm {
+    priv pattern: BPattern,
+    priv guard: Option<BExpr>,
+    priv body: BMatchBody,
+}
+
+priv enum BMatchBody { Block(BBlock), Expr(BExpr) }
+
+priv enum BPattern {
+    Wildcard,
+    Some(str),
+    None,
+    EnumVariant { enum_name: str, variant: str, binding: Option<str> },
+    DotVariant { variant: str, binding: Option<str> },
+    Call { tag: str, binding: str },
+    IntLit(i64),
+    BoolLit(bool),
+    StrLit(str),
+    Ident(str),
+}
+
+priv struct BFieldInit { priv name: str, priv value: BExpr }
+
+priv enum BExpr {
+    IntLit(i64),
+    BoolLit(bool),
+    StrLit(str),
+    Ident(str),
+    FieldAccess { base: BExpr, field: str },
+    Path(Vec<str>),
+    Some(BExpr),
+    None,
+    ListLit(Vec<BExpr>),
+    MapLit(Vec<(BExpr, BExpr)>),
+    RecordLit(Vec<BFieldInit>),
+    RecordWith { base: BExpr, fields: Vec<BFieldInit> },
+    Lambda { params: Vec<str>, body: BExpr },
+    Is { expr: BExpr, enum_name: Option<str>, tag: str },
+    NamedArg { name: str, value: BExpr },
+    Index { base: BExpr, index: BExpr },
+    Unary { op: BUnaryOp, expr: BExpr },
+    Binary { op: BBinOp, left: BExpr, right: BExpr },
+    StructLit { name: str, fields: Vec<BFieldInit>, base: Option<BExpr> },
+    Call { callee: BExpr, args: Vec<BExpr> },
+    Try(BExpr),
+    If { cond: BExpr, then_block: BBlock, else_branch: Option<BElseBranch> },
+    Match { scrutinee: BExpr, arms: Vec<BMatchArm> },
+    Block(BBlock),
+    Fail(BExpr),
+}
+
+@derive(Copy, Eq)
+priv enum BUnaryOp { Not, Neg }
+
+@derive(Copy, Eq)
+priv enum BBinOp { Add, Sub, Mul, Div, Rem, Eq, Neq, Lt, Lte, Gt, Gte, And, Or }

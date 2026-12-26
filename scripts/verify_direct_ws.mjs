@@ -202,7 +202,7 @@ const codeOf = (frame) => frame.data.readUInt16BE(0);
 
 // ---- The automaton and its next versions
 
-const V1 = fs.readFileSync(path.join(ROOT, "fixtures/notes.qnt"), "utf8");
+const V1 = fs.readFileSync(path.join(ROOT, "fixtures/notes.blood"), "utf8");
 function changed(source, pairs) {
   for (const [from, to] of pairs) { assert.equal(source.split(from).length, 2, `the fixture has no one place that says ${from}`); source = source.replace(from, to); }
   return source;
@@ -210,12 +210,12 @@ function changed(source, pairs) {
 /** A move that version 1 does not have. */
 const V2 = changed(V1, [
   [`{ name: "seal", from: Statuses([Open]) },`, `{ name: "seal", from: Statuses([Open]) },\n    { name: "unseal", from: Statuses([Sealed]) },`],
-  [`  pure def is_open(`, `  pure def unseal_guard(t: Row, i: NoInput, c: Ctx): bool = true\n  pure def unseal_apply(t: Row, i: NoInput, c: Ctx): Move[Row, Do, Msg, Ask] = { next: { ...t, place: Open }, follow: [] }\n\n  pure def is_open(`],
-  [`moves: ["seal"]`, `moves: ["seal", "unseal"]`],
+  [`    @temper.action\n    pub fn seal(mut self) {`, `    @temper.action\n    pub fn unseal(mut self) {\n        if self.place != NotePlace.Sealed { fail "invalid status" }\n        self.place = NotePlace.Open\n    }\n\n    @temper.action\n    pub fn seal(mut self) {`],
+  [`on Note moves [seal]`, `on Note moves [seal, unseal]`],
 ]);
 /** Those who read only `mark` may read nothing any more. */
-const V3 = changed(V2, [[`    { decide: Permit, who: InGroup("others"), what: ReadsOf({ record: "Note", fields: OnlyFields(["mark"]) }), when: Always },\n`, ""]]);
-const named = (source, app) => changed(source, [["module notes {", `module ${app} {`]]);
+const V3 = changed(V2, [[`@temper.statement("permit group(others) on Note read [mark]")\n`, ""]]);
+const named = (source, app) => changed(source, [['@temper.app(name: "notes"', `@temper.app(name: "${app}"`]]);
 
 const spread = (all) => { const s = [...all].sort((a, b) => a - b); const at = (p) => s[Math.min(s.length - 1, Math.floor(s.length * p))]; return { p50: at(0.5), p95: at(0.95), max: s[s.length - 1] }; };
 const inMs = ({ p50, p95, max }) => `median ${p50.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms`;

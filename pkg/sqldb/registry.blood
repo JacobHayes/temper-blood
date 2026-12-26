@@ -11,12 +11,12 @@ pub struct Automaton {
     pub name: str,
     pub version: u64,
     pub bundle_hash: str,
-    pub quint_source: str,
+    pub spec_source: str,
     pub admitted_at: i64,
     pub deleted: bool = false,
     /// Whose automaton it is, or "" if whoever deployed it named no tenant.
     pub tenant: str = "",
-    /// A JSON object with the source of each module that came as source. Like `quint_source`, only `find` reads it.
+    /// A JSON object with the source of each module that came as source. Like `spec_source`, only `find` reads it.
     pub modules: str = "{}",
     /// How often its surface was put there. Only `put_surface` changes it.
     pub surface_version: u64 = 0,
@@ -53,7 +53,7 @@ priv fn registry_table(dialect: Dialect) -> str { if dialect is .Sqlite { "\"__t
 
 priv fn create_registry(dialect: Dialect) -> str {
     let text = words(dialect, " NOT NULL")
-    "CREATE TABLE IF NOT EXISTS ${registry_table(dialect)} (\n  \"name\" ${words(dialect, " PRIMARY KEY")},\n  \"version\" BIGINT NOT NULL,\n  \"bundle_hash\" $text,\n  \"quint_source\" $text,\n  \"admitted_at\" BIGINT NOT NULL,\n  \"deleted\" ${column_type(.TBool, dialect)} NOT NULL\n)"
+    "CREATE TABLE IF NOT EXISTS ${registry_table(dialect)} (\n  \"name\" ${words(dialect, " PRIMARY KEY")},\n  \"version\" BIGINT NOT NULL,\n  \"bundle_hash\" $text,\n  \"spec_source\" $text,\n  \"admitted_at\" BIGINT NOT NULL,\n  \"deleted\" ${column_type(.TBool, dialect)} NOT NULL\n)"
 }
 
 /// Every version that was ever admitted. Nothing changes or deletes one.
@@ -68,7 +68,7 @@ priv fn create_versions(dialect: Dialect) -> str {
 priv fn keep_versions(dialect: Dialect, only: Option<str>) -> SqlQuery {
     let w = Writer { dialect }
     w.push("INSERT INTO ${versions_table(dialect)} (\"name\", \"version\", \"bundle_hash\", \"source\", \"modules\", \"admitted_at\", \"surface_version\")")
-    w.push(" SELECT \"name\", \"version\", \"bundle_hash\", \"quint_source\", \"modules\", \"admitted_at\", \"surface_version\" FROM ${registry_table(dialect)} WHERE NOT \"deleted\" AND \"version\" > 0")
+    w.push(" SELECT \"name\", \"version\", \"bundle_hash\", \"spec_source\", \"modules\", \"admitted_at\", \"surface_version\" FROM ${registry_table(dialect)} WHERE NOT \"deleted\" AND \"version\" > 0")
     if only is .Some(name) {
         w.push(" AND \"name\" = ")
         w.bind(.Text(name.clone()))
@@ -139,7 +139,7 @@ priv const LIFE_COLUMNS: str = "\"digest\", \"readable_name\", \"maker\", \"held
 /// Every automaton, or the one of this name, without its source, by name.
 priv fn list_query(dialect: Dialect, only: Option<str>) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("SELECT \"name\", \"version\", \"bundle_hash\", '' AS \"quint_source\", \"admitted_at\", \"deleted\", \"tenant\", '{}' AS \"modules\", \"surface_version\", '' AS \"admitted_json\", $LIFE_COLUMNS FROM ${registry_table(dialect)}")
+    w.push("SELECT \"name\", \"version\", \"bundle_hash\", '' AS \"spec_source\", \"admitted_at\", \"deleted\", \"tenant\", '{}' AS \"modules\", \"surface_version\", '' AS \"admitted_json\", $LIFE_COLUMNS FROM ${registry_table(dialect)}")
     if only is .Some(name) {
         w.push(" WHERE \"name\" = ")
         w.bind(.Text(name.clone()))
@@ -155,7 +155,7 @@ priv fn first_automaton(rows: Vec<Vec<SqlParam>>) -> Option<Automaton> fails { S
 
 priv fn find_query(name: str, dialect: Dialect, lock: bool) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("SELECT \"name\", \"version\", \"bundle_hash\", \"quint_source\", \"admitted_at\", \"deleted\", \"tenant\", \"modules\", \"surface_version\", \"admitted_json\", $LIFE_COLUMNS FROM ${registry_table(dialect)} WHERE \"name\" = ")
+    w.push("SELECT \"name\", \"version\", \"bundle_hash\", \"spec_source\", \"admitted_at\", \"deleted\", \"tenant\", \"modules\", \"surface_version\", \"admitted_json\", $LIFE_COLUMNS FROM ${registry_table(dialect)} WHERE \"name\" = ")
     w.bind(.Text(name.clone()))
     if lock && dialect is .Postgres { w.push(" FOR UPDATE") }
     w.done()
@@ -167,7 +167,7 @@ priv fn read_automatons(rows: Vec<Vec<SqlParam>>) -> Vec<Automaton> fails { Stor
         let .Some(.VBool(deleted)) = from_param(c[5], .TBool) else { fail .Corrupt { what: "the registry" } }
         let .Some(.VBool(held)) = from_param(c[13], .TBool) else { fail .Corrupt { what: "the registry" } }
         out.push(Automaton {
-            name: cell_text(c, 0)?, version: cell_int(c, 1)?.to_u64(), bundle_hash: cell_text(c, 2)?, quint_source: cell_text(c, 3)?, admitted_at: cell_int(c, 4)?, deleted,
+            name: cell_text(c, 0)?, version: cell_int(c, 1)?.to_u64(), bundle_hash: cell_text(c, 2)?, spec_source: cell_text(c, 3)?, admitted_at: cell_int(c, 4)?, deleted,
             tenant: cell_text(c, 6)?, modules: cell_text(c, 7)?, surface_version: cell_int(c, 8)?.to_u64(), admitted_json: cell_text(c, 9)?,
             digest: cell_text(c, 10)?, readable_name: cell_text(c, 11)?, maker: cell_text(c, 12)?, held,
         })
@@ -185,10 +185,10 @@ priv fn run_put<E>(dialect: Dialect, a: Automaton, was: Option<u64>, surface: Op
     // Whoever deploys the next version may not know that it is held.
     let held = if !there.is_empty() && there[0].version != a.version { there[0].held } else { a.held }
     let w = Writer { dialect }
-    w.push("INSERT INTO ${registry_table(dialect)} (\"name\", \"version\", \"bundle_hash\", \"quint_source\", \"admitted_at\", \"deleted\", \"tenant\", \"modules\", \"admitted_json\", \"digest\", \"readable_name\", \"maker\", \"held\", \"position\", \"chain_head\") VALUES (")
+    w.push("INSERT INTO ${registry_table(dialect)} (\"name\", \"version\", \"bundle_hash\", \"spec_source\", \"admitted_at\", \"deleted\", \"tenant\", \"modules\", \"admitted_json\", \"digest\", \"readable_name\", \"maker\", \"held\", \"position\", \"chain_head\") VALUES (")
     let at = next_standing(first_standing(ask(standing_query(a.name, dialect))?)?, Automaton { held, ..a.clone() })
     let values: Vec<SqlParam> = [
-        .Text(a.name.clone()), .Int(a.version.to_i64()), .Text(a.bundle_hash.clone()), .Text(a.quint_source.clone()), .Int(a.admitted_at), .Bool(a.deleted),
+        .Text(a.name.clone()), .Int(a.version.to_i64()), .Text(a.bundle_hash.clone()), .Text(a.spec_source.clone()), .Int(a.admitted_at), .Bool(a.deleted),
         .Text(a.tenant.clone()), .Text(a.modules.clone()), .Text(a.admitted_json.clone()),
         .Text(a.digest.clone()), .Text(a.readable_name.clone()), .Text(a.maker.clone()), .Bool(held), .Int(at.position.to_i64()), .Text(at.chain_head.clone()),
     ]
@@ -199,7 +199,7 @@ priv fn run_put<E>(dialect: Dialect, a: Automaton, was: Option<u64>, surface: Op
     // Nobody can lock a name that isn't there yet. If two store it at once, the second fails here, is done over, and
     // finds the first one's.
     w.push(")")
-    if !there.is_empty() { w.push(" ON CONFLICT (\"name\") DO UPDATE SET \"version\" = excluded.\"version\", \"bundle_hash\" = excluded.\"bundle_hash\", \"quint_source\" = excluded.\"quint_source\", \"admitted_at\" = excluded.\"admitted_at\", \"deleted\" = excluded.\"deleted\", \"modules\" = excluded.\"modules\", \"admitted_json\" = excluded.\"admitted_json\", \"digest\" = excluded.\"digest\", \"held\" = excluded.\"held\", \"position\" = excluded.\"position\", \"chain_head\" = excluded.\"chain_head\"${if a.deleted { ", \"surface\" = NULL" } else { "" }}") }
+    if !there.is_empty() { w.push(" ON CONFLICT (\"name\") DO UPDATE SET \"version\" = excluded.\"version\", \"bundle_hash\" = excluded.\"bundle_hash\", \"spec_source\" = excluded.\"spec_source\", \"admitted_at\" = excluded.\"admitted_at\", \"deleted\" = excluded.\"deleted\", \"modules\" = excluded.\"modules\", \"admitted_json\" = excluded.\"admitted_json\", \"digest\" = excluded.\"digest\", \"held\" = excluded.\"held\", \"position\" = excluded.\"position\", \"chain_head\" = excluded.\"chain_head\"${if a.deleted { ", \"surface\" = NULL" } else { "" }}") }
     let _ = ask(w.done())?
     if surface is .Some(page) { let _ = run_put_surface<E>(dialect, a.name, page.body, page.content_type, a.admitted_at, { q => ask(q)? })? }
     let _ = ask(keep_versions(dialect, .Some(a.name.clone())))?

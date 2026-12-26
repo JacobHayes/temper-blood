@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Run UniKon's own client code against a live temper-blood node: katagami's v2.ts is imported as it is, describes
-// fixtures/bloody_temper.qnt from the node, turns UniKon's paths into this node's, and reads its answers back. Then
+// fixtures/bloody_temper.blood from the node, turns UniKon's paths into this node's, and reads its answers back. Then
 // a game gateway's long polls, and callers proved by ES256 tokens that Node signs. Exits 1 if any check fails.
 //
 //   blood build pkg/serve --release -o /tmp/temper-blood
@@ -133,8 +133,8 @@ try {
   console.log(`${BIN} at ${NODE}\n${V2_TS}\n`);
 
   console.log("---- 1. Admission");
-  await check("POST /apps admits bloody_temper.qnt for an ES256 caller, and for nobody without a token", async () => {
-    const source = fs.readFileSync(path.join(ROOT, "fixtures/bloody_temper.qnt"), "utf8");
+  await check("POST /apps admits bloody_temper.blood for an ES256 caller, and for nobody without a token", async () => {
+    const source = fs.readFileSync(path.join(ROOT, "fixtures/bloody_temper.blood"), "utf8");
     assert.equal((await call("POST", "/apps", { token: "", body: source })).status, 401);
     const res = await call("POST", "/apps", { body: source });
     assert.equal(res.status, 200, res.text);
@@ -166,8 +166,8 @@ try {
     const input = api.json.paths["/tdata/Wave('{id}')/App.plan"].post.requestBody.content["application/json"].schema;
     assert.deepEqual(Object.fromEntries(Object.entries(input.properties).map(([name, s]) => [name, s.type])), { title: "string", wave_order: "integer", owner_label: "string", headline: "string", summary: "string" });
   });
-  await check("a list, a set and a map among a record's fields are described as such (dispatch_queue.qnt)", async () => {
-    const made = await call("POST", "/apps", { body: fs.readFileSync(path.join(ROOT, "fixtures/dispatch_queue.qnt"), "utf8") });
+  await check("a list, a set and a map among a record's fields are described as such (dispatch_queue.blood)", async () => {
+    const made = await call("POST", "/apps", { body: fs.readFileSync(path.join(ROOT, "fixtures/dispatch_queue.blood"), "utf8") });
     assert.equal(made.status, 200, made.text);
     const api = (await call("GET", `/apps/${made.json.app}/openapi.json`)).json;
     const fields = api.paths["/tdata/Queue('{id}')"].get.responses["200"].content["application/json"].schema.properties;

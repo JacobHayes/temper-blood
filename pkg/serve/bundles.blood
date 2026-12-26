@@ -36,14 +36,14 @@ pub fn bundle_digest(bytes: Vec<u8>) -> str {
 priv fn framed(source: str, modules: Vec<temper_admit.ModuleSource>) -> Vec<u8> {
     if modules.is_empty() { return std.bytes.of_str(source) }
     let all = std.bytes.Bytes.new()
-    all.push_str("${source.len()} spec.qnt\n$source\n")
+    all.push_str("${source.len()} spec.blood\n$source\n")
     for m in modules { all.push_str("${m.source.len()} ${m.file}\n${m.source}\n") }
     std.slice.to_vec(all.view_of())
 }
 
 /// The files that `bytes` hold. Bytes that do not start as a file's frame are one file's own text.
 pub fn files_of(bytes: Vec<u8>) -> Vec<BundleFile> fails { BadBundle } {
-    if frame_at(bytes, 0) is .None { return [BundleFile { path: "spec.qnt", text: file_text(bytes, "the bundle")? }] }
+    if frame_at(bytes, 0) is .None { return [BundleFile { path: "spec.blood", text: file_text(bytes, "the bundle")? }] }
     let files: Vec<BundleFile> = []
     let at: u64 = 0
     while at < bytes.len() {
@@ -73,12 +73,41 @@ priv fn file_text(bytes: Vec<u8>, path: str) -> str fails { BadBundle } {
 }
 
 /// Read a bundle: the source of an automaton, the modules that come with it as Blood source, and its `parent`.
+/// Whether `text` begins with `namespace ` (skipping leading whitespace and comments), as Blood WASM modules do.
+priv fn is_wasm_module_source(text: str) -> bool {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' { i += 1; continue }
+        if b == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            i += 2
+            while i < n && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if b == '/' && i + 1 < n && text.byte(i + 1) == '*' {
+            i += 2
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                if text.byte(i) == '/' && i + 1 < n && text.byte(i + 1) == '*' { depth += 1; i += 2 }
+                else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == '/' { depth -= 1; i += 2 }
+                else { i += 1 }
+            }
+            continue
+        }
+        break
+    }
+    let rest = text[i..n]
+    rest.starts_with("namespace ") || rest.starts_with("namespace\t") || rest.starts_with("namespace\n") || rest.starts_with("namespace\r")
+}
+
 pub fn Bundle.read(bytes: Vec<u8>) -> Bundle fails { BadBundle } {
     let its = Bundle { digest: bundle_digest(bytes), source: "" }
+    let framed_in = frame_at(bytes, 0) is .Some(_)
     for f in files_of(bytes)? {
         let name = f.path.split("/")[f.path.split("/").len() - 1].clone()
         if f.path == "parent" { its.parent = .Some(f.text.clone()); continue }
-        let is_source = !f.path.contains("/") && (name.ends_with(".qnt") || temper_parse.is_blood_spec(f.text))
+        let is_source = !framed_in || (!f.path.contains("/") && name.ends_with(".blood") && !is_wasm_module_source(f.text))
         if is_source {
             if !its.source.is_empty() { fail BadBundle { why: "`${f.path}` is a second spec" } }
             its.source = f.text.clone()

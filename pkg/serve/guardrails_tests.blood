@@ -2,32 +2,48 @@
 namespace temper_serve
 
 /// Refunds that agents approve. The source caps nothing but how often an agent may deploy.
-priv const REFUNDS: str = """
-app refunds {
-    roles: ["owner", "operator"]
-    record Refund {
-        status { Asked, Paid }
-        cents: i64
-        move ask(cents: i64) from FirstMove -> Asked {
-            guard cents > 0 else "A refund is more than nothing."
-            set cents = cents
-        }
-        move agree() from [Asked] { }
-        move pay() from [Asked] -> Paid { }
-        invariant some "A refund is more than nothing." { self.cents > 0 }
+priv const REFUNDS: str = r##"
+@temper.app("refunds", roles: ["owner", "operator"])
+@temper.policy_stmt("permit role(\"operator\") on app set_standing_policy")
+@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+
+@derive(temper.Entity)
+@temper.permit_read("role(\"owner\")")
+pub struct Refund {
+    pub status: RefundStatus,
+    pub cents: i64,
+}
+
+pub enum RefundStatus { Asked, Paid }
+pub enum RefundErr { NonPositive, NotAsked }
+
+@derive(temper.Transitions)
+impl Refund {
+    @temper.permit("person || agent")
+    pub fn ask(cents: i64) -> Refund fails { RefundErr } {
+        if cents <= 0 { fail RefundErr.NonPositive }
+        Refund { status: RefundStatus.Asked, cents }
     }
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("operator") on app set_standing_policy
-        permit role("owner") on Refund read *
-        permit person on Refund move [ask, agree]
-        permit agent on Refund move [ask, pay]
-        forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3
+
+    @temper.action
+    @temper.permit("person")
+    pub fn agree(mut self) fails { RefundErr } {
+        if self.status != RefundStatus.Asked { fail RefundErr.NotAsked }
+    }
+
+    @temper.action
+    @temper.permit("agent")
+    pub fn pay(mut self) fails { RefundErr } {
+        if self.status != RefundStatus.Asked { fail RefundErr.NotAsked }
+        self.status = RefundStatus.Paid
+    }
+
+    @temper.invariant("A refund is more than nothing.")
+    pub fn some(self) -> bool {
+        self.cents > 0
     }
 }
-"""
+"##
 
 priv const OPERATOR: str = "X-Caller-Person: ana\r\nX-Caller-Role: operator"
 priv const BOT: str = "X-Caller-Person: rita\r\nX-Caller-Role: owner\r\nX-Caller-Agent: bot-1\r\nX-Caller-Agent-Kind: bot"
@@ -114,7 +130,7 @@ test "a rule that isn't one is refused, with what is wrong with it" {
 }
 
 /// The refunds with a rule that says which try this is.
-priv fn try_of(n: u64) -> str { REFUNDS.replace("more than nothing.\" { self", "more than nothing, says $n.\" { self") }
+priv fn try_of(n: u64) -> str { REFUNDS.replace("A refund is more than nothing.", "A refund is more than nothing, says $n.") }
 
 test "an agent deploys three versions in ten minutes and no more, and a person still may" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {

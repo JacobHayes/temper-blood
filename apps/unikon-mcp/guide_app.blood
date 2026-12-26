@@ -8,56 +8,79 @@ An app is one text: its things (`record`), the places each can be in (`status`),
 ## A whole app
 
 ```blood loans
-app loans {
-    summary: "Things people lend each other, and when they are due back."
-    roles: ["owner"]
+@temper.app("loans", summary: "Things people lend each other, and when they are due back.", roles: ["owner"])
 
-    record Loan {
-        status LoanStatus { Offered, Lent, Late, Returned }
-        title: str
-        lender: User
-        borrower: Option<User>
-        times_late: int
-        mark indexed(lender)
+@temper.policy(name: "is_lender", when: "resource.lender == principal")
+@temper.policy(name: "is_borrower", when: "resource.borrower == principal")
 
-        predicate is_lender(self, ctx) -> bool { Some(self.lender) == ctx.acting_for() }
-        predicate is_borrower(self, ctx) -> bool { self.borrower.is_some() && self.borrower == ctx.acting_for() }
+@derive(temper.Entity)
+pub struct User {
+    pub id: temper.Id<User>,
+}
 
-        move offer(title: str) from FirstMove -> Offered {
-            guard title != "" else "Say what you lend."
-            set title = title
-            set lender = ctx.user()
-            set borrower = None
-            set times_late = 0
+@derive(temper.Entity)
+@temper.permit_read("person")
+pub struct Loan {
+    pub status: LoanStatus,
+    pub title: str,
+
+    @temper.ref(User)
+    pub lender: temper.Id<User>,
+
+    pub borrower: Option<temper.Id<User>>,
+    pub times_late: i64,
+}
+
+pub enum LoanStatus { Offered, Lent, Late, Returned }
+pub enum LoanErr { EmptyTitle, NotOffered, SelfBorrow, NotLent, TimerOnly, NotOut }
+
+@derive(temper.Transitions)
+impl Loan {
+    @temper.permit("person")
+    pub fn offer(title: str, ctx: temper.Ctx) -> Loan fails { LoanErr } {
+        if title == "" { fail LoanErr.EmptyTitle }
+        Loan {
+            status: LoanStatus.Offered,
+            title,
+            lender: ctx.principal.id,
+            borrower: None,
+            times_late: 0,
         }
-        move take() from [Offered] -> Lent {
-            guard Some(self.lender) != ctx.acting_for() else "You can't borrow from yourself."
-            set borrower = Some(ctx.user())
-            arm_timer due after 336h
-        }
-        move fall_due() from [Lent] -> Late {
-            guard ctx.by_timer() else "Only the clock makes a loan late."
-            set times_late = self.times_late + 1
-        }
-        move give_back() from [Lent, Late] -> Returned { cancel_timer due }
-
-        timer due fires fall_due after 336h
-
-        invariant lent_to_someone "A thing that is out is with somebody." {
-            (self.status != Lent && self.status != Late) || self.borrower.is_some()
-        }
-        step_rule lender_stays "A loan never changes hands of its lender." { new.lender == old.lender }
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit person on Loan read *
-        permit person on Loan move [offer, take]
-        permit person on Loan move [give_back] when is_borrower
-        permit person on Loan move [give_back] when is_lender
-        permit app on Loan move [fall_due]
+    @temper.action(timer: "due", timer_after_ms: 1_209_600_000, timer_action: fall_due)
+    @temper.permit("person")
+    pub fn take(mut self, ctx: temper.Ctx) fails { LoanErr } {
+        if self.status != LoanStatus.Offered { fail LoanErr.NotOffered }
+        if Some(self.lender) == ctx.acting_for() { fail LoanErr.SelfBorrow }
+        self.borrower = Some(ctx.principal.id)
+        self.status = LoanStatus.Lent
+    }
+
+    @temper.action
+    @temper.permit("app")
+    pub fn fall_due(mut self, ctx: temper.Ctx) fails { LoanErr } {
+        if self.status != LoanStatus.Lent { fail LoanErr.NotLent }
+        if !ctx.by_timer() { fail LoanErr.TimerOnly }
+        self.times_late += 1
+        self.status = LoanStatus.Late
+    }
+
+    @temper.action(cancel_timer: due)
+    @temper.permit("is_borrower || is_lender")
+    pub fn give_back(mut self) fails { LoanErr } {
+        if self.status != LoanStatus.Lent && self.status != LoanStatus.Late { fail LoanErr.NotOut }
+        self.status = LoanStatus.Returned
+    }
+
+    @temper.invariant("A thing that is out is with somebody.")
+    pub fn lent_to_someone(self) -> bool {
+        (self.status != LoanStatus.Lent && self.status != LoanStatus.Late) || self.borrower.is_some()
+    }
+
+    @temper.step_rule("A loan never changes hands of its lender.")
+    pub fn lender_stays(old: Loan, new: Loan) -> bool {
+        new.lender == old.lender
     }
 }
 ```
@@ -65,12 +88,12 @@ app loans {
 ## The parts
 
 - **Types:** `int`, `i64`, `bool`, `str`, `User`, `Time`, `Millis`, `Id<Loan>`, `Blob` (a file), `Option<T>`, `List<T>`, `Set<T>`, `Map<K, V>`.
-- **Moves:** `from FirstMove -> A` makes a record, sets every field and names its place. `from [A, B] -> C` moves it, and with no `-> C` it stays where it is. In the body: `guard <test> else "<why>"`, `set field = value`, `arm_timer`, `cancel_timer`, `call <egress>`, `run <module>`. A guard's words are what the person reads when it refuses, so say what would pass.
-- **Rules:** an `invariant` holds in every state, a `step_rule` between `old` and `new`. Only rules that are written down are checked. Write each one the person would be upset to see broken.
-- **Who is asking:** `ctx.user()`, `ctx.acting_for()`, `ctx.now()`, `ctx.by_timer()`, `ctx.by_effect_answer()`.
-- **Policy:** whatever is not permitted is refused, and a `forbid` beats every `permit`. Name who with `role("x")`, `person`, `agent`, `app` (its own timers and modules) or `hook`, and add `when <predicate>`. Without `app deploy` nobody can change the app again, and without `app delete` nobody can retire it.
-- **Timers:** `timer t fires m after 30s`, armed by a move, or `timer t fires m cron "0 4 * * *"` in UTC.
-- **Secrets, egresses and ingresses:** `secret k` is a secret kept sealed, `egress` calls another service, and `ingress` lets another service in. `set_app_hook` sets the secret of an ingress.
+- **Moves:** a constructor (`pub fn offer(...) -> Loan`) makes a record and initializes every field and its status. An `@temper.action` method (`mut self`) checks status preconditions (`if self.status != ... { fail ... }`), checks guards (`if <bad> { fail ... }`), and updates fields (`self.x = ...`, `self.x += ...`).
+- **Rules:** `@temper.invariant` holds in every state (and `i64 where lo..=hi` generates a range invariant automatically); `@temper.step_rule` holds between `old` and `new`. Only rules that are written down are checked.
+- **Who is asking:** `ctx.principal.id` / `ctx.user()`, `ctx.acting_for()`, `ctx.now()`, `ctx.by_timer()`, `ctx.by_effect_answer()`.
+- **Policy:** whatever is not permitted is refused, and a `forbid` beats every `permit`. Declare named predicates with `@temper.policy(name: "...", when: "...")`, attach `@temper.permit_read(...)` to structs and fields, `@temper.permit(...)` / `@temper.forbid(...)` to actions, and `@temper.cedar(...)` or `@temper.policy_stmt(...)` for app-wide or Cedar rules.
+- **Timers & effects:** `@temper.action(timer: "t", timer_after_ms: ..., timer_action: m)` arms a timer, `cancel_timer: t` cancels it, `@temper.cron(name: "t", schedule: "0 4 * * *", action: m)` schedules UTC cron, and `on_enter: fn_name` invokes an `@temper.effect` function.
+- **Secrets, egresses, ingresses and modules:** `@temper.secret("k")`, `@temper.egress(...)`, `@temper.ingress(...)`, and `@temper.module(...)`. `set_app_hook` sets the secret of an ingress.
 
 ## The order of work
 
@@ -78,5 +101,5 @@ app loans {
 2. `construct_app`. If a rule breaks, read the run in `refusal.counterexample` and mend the rule or the move. Don't delete a rule to get past it.
 3. `inspect_app` with part `sheet`. A rule that says NOT CHECKED or UNREACHED was not proved: tell the person.
 4. Add the first records with `use_app`, then the page with `set_app_interface`: one HTML file of at most 1 MiB, with its styles and scripts in it.
-5. To change the app, take its source and `base` from `inspect_app` part `temper`, make the smallest edit and send it to `evolve_app`. Every record stays, so a thing, a place or a field's type can't be taken away while the app lives, and a new field needs a value for the records that are there: `initial { note: "" }` in its record.
+5. To change the app, take its source and `base` from `inspect_app` part `temper`, make the smallest edit and send it to `evolve_app`. Every record stays, so a thing, a place or a field's type can't be taken away while the app lives, and a new field needs a value for the records that are there: `@temper.initial("")` on the field.
 "##

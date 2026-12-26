@@ -1,0 +1,99 @@
+@temper.app(name: "automaton_name")
+@temper.statement("permit person on app propose")
+@temper.statement("permit person on app deploy")
+@temper.statement("permit person on Poll moves [ask, vote, decide]")
+@temper.statement("permit person on Poll read *")
+
+pub enum PollStatus {
+    @temper.says("Taking votes")
+    Voting,
+    @temper.says("Decided")
+    Decided,
+}
+
+pub enum Choice {
+    First,
+    Second,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Voting)
+pub struct Poll {
+    pub status: PollStatus,
+    @temper.index
+    @temper.initial("Question")
+    pub question: String,
+    @temper.initial("Yes")
+    pub first: String,
+    @temper.initial("No")
+    pub second: String,
+    @temper.initial(Map())
+    pub votes: Map<User, Choice>,
+    @temper.initial(0)
+    pub first_votes: i64,
+    @temper.initial(0)
+    pub second_votes: i64,
+}
+
+@derive(temper.Transitions)
+impl Poll {
+    pub fn one(yes: bool) -> i64 {
+        if yes { 1 } else { 0 }
+    }
+
+    @temper.says("Ask a question")
+    @temper.action
+    pub fn ask(question: String, first: String, second: String) -> Poll {
+        if question == "" {
+            fail "Ask something."
+        }
+        if first == "" || second == "" {
+            fail "A poll needs two answers."
+        }
+        Poll {
+            status: PollStatus.Voting,
+            question: question,
+            first: first,
+            second: second,
+            votes: Map(),
+            first_votes: 0,
+            second_votes: 0,
+        }
+    }
+
+    @temper.says("Vote")
+    @temper.action
+    pub fn vote(mut self, choice: Choice, ctx: temper.Context) {
+        if self.status != PollStatus.Voting {
+            fail "invalid status"
+        }
+        if self.votes.has(ctx.user()) {
+            fail "You have voted already."
+        }
+        self.votes = self.votes.put(ctx.user(), choice)
+        self.first_votes = self.first_votes + self.one(choice == Choice.First)
+        self.second_votes = self.second_votes + self.one(choice == Choice.Second)
+    }
+
+    @temper.says("Close the vote")
+    @temper.action
+    pub fn decide(mut self) {
+        if self.status != PollStatus.Voting {
+            fail "invalid status"
+        }
+        if self.first_votes == self.second_votes {
+            fail "It is a tie."
+        }
+        self.status = PollStatus.Decided
+    }
+
+    @temper.invariant("There are as many votes as people who voted.")
+    pub fn one_vote_each(self) -> bool {
+        self.first_votes + self.second_votes == size(self.votes)
+    }
+
+    @temper.step_rule("A decided poll takes no more votes.")
+    pub fn decided_stays(old: Poll, new: Poll) -> bool {
+        implies(old.status == PollStatus.Decided, new.first_votes == old.first_votes && new.second_votes == old.second_votes)
+    }
+}

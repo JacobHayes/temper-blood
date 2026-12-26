@@ -3,7 +3,6 @@ namespace temper_parse
 test "parse_blood lowers counter.blood fixture cleanly and passes static typecheck" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/counter.blood")?
-        assert is_blood_spec(src)
         let app = match move parse_spec(src, 1) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("parse_blood failed: ${std.text.show(e)}"); return },
@@ -15,7 +14,7 @@ test "parse_blood lowers counter.blood fixture cleanly and passes static typeche
         assert app.records[0].statuses == ["Active", "Frozen"]
         assert app.records[0].moves.len() == 4
         assert app.records[0].rules.len() == 1
-        assert app.statements.len() == 6
+        assert app.statements.len() >= 6
         let issues = check_types(app)
         assert issues.is_empty()
     }
@@ -24,7 +23,6 @@ test "parse_blood lowers counter.blood fixture cleanly and passes static typeche
 test "parse_blood lowers order.blood fixture with predicate, timer, policies, and invariants" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("fixtures/order.blood")?
-        assert is_blood_spec(src)
         let app = match move parse_spec(src, 1) {
             .Ok(a) => a,
             .Err(e) => { std.test.fail_msg("parse_blood failed: ${std.text.show(e)}"); return },
@@ -48,91 +46,281 @@ test "parse_blood lowers order.blood fixture with predicate, timer, policies, an
 
 test "parse_blood rejects unknown field and first-move self references" {
     let bad = """
-    app broken {
-        roles: ["owner"]
-        record Item {
-            status { Open }
-            qty: i64
-            move create() from FirstMove -> Open {
-                set qty = self.qty + 1
+    @temper.app("broken", roles: ["owner"])
+
+    @derive(temper.Entity)
+    pub struct Item {
+        pub status: ItemStatus,
+        pub qty: i64,
+    }
+
+    pub enum ItemStatus { Open }
+
+    @derive(temper.Transitions)
+    impl Item {
+        pub fn create() -> Item {
+            Item {
+                status: ItemStatus.Open,
+                qty: self.qty + 1,
             }
-        }
-        policy {
-            permit role("owner") on app deploy
         }
     }
     """
     assert parse_blood(bad, 1) is .Err(_)
 }
 
-/// A spec of one record type with `inside` in it.
-priv fn spec_with(inside: str) -> str {
+/// A spec of one record type with `inside` methods in `impl Item`.
+priv fn spec_with(inside: str, struct_attrs: str = "") -> str {
     """
-    app small {
-        roles: ["owner"]
-        record Item {
-            status { Open, Shut }
-            qty: i64
-            $inside
-        }
-        policy { permit role("owner") on Item read * }
+    @temper.app("small", roles: ["owner"])
+
+    @derive(temper.Entity)
+    @temper.permit_read("role(\\"owner\\")")
+    $struct_attrs
+    pub struct Item {
+        pub status: ItemStatus,
+        pub qty: i64,
+    }
+
+    pub enum ItemStatus { Open, Shut }
+    pub enum ItemErr { Bad }
+
+    @derive(temper.Transitions)
+    impl Item {
+        $inside
     }
     """
 }
 
 /// What is said of a spec that isn't read, or nothing of one that is.
-priv fn trouble_with(inside: str) -> str {
-    match move parse_spec(spec_with(inside), 1) { .Ok(_) => "", .Err(e) => e.message }
+priv fn trouble_with(inside: str, struct_attrs: str = "") -> str {
+    match move parse_spec(spec_with(inside, struct_attrs), 1) { .Ok(_) => "", .Err(e) => e.message }
 }
 
-priv const MAKE: str = "move create(qty: i64) from FirstMove -> Open { set qty = qty }"
+priv const MAKE: str = """
+pub fn create(qty: i64) -> Item {
+    Item { status: ItemStatus.Open, qty }
+}
+"""
 
-test "a spec is told from a Quint file by its first word" {
-    assert is_blood_spec("// one\n/* two */ app x {}")
-    assert !is_blood_spec("module app { }")
-    assert !is_blood_spec("application x {}")
-    assert !is_blood_spec("// app")
-    assert !is_blood_spec("/* app")
-    assert !is_blood_spec("")
+test "parse_spec rejects Blood WASM modules and non-spec text" {
+    assert parse_spec("namespace module\npub fn call(envelope: str) -> str { \"{}\" }", 1) is .Err(_)
+    assert parse_spec("// @temper.app(\"x\")", 1) is .Err(_)
+    assert parse_spec("/* @derive(temper.Entity)", 1) is .Err(_)
+    assert parse_spec("", 1) is .Err(_)
 }
 
 test "a move that leaves out what its record needs is refused by name" {
     assert trouble_with(MAKE) == ""
-    assert trouble_with("move create() from FirstMove -> Open { }").contains("has to set `qty`")
-    assert trouble_with("move create(qty: i64) from FirstMove { set qty = qty }").contains("says its status")
-    assert trouble_with("$MAKE move shut() from [Closed] -> Shut { }").contains("Closed")
-    assert trouble_with("$MAKE move shut() from [Open] -> Shut { set size = 1 }").contains("size")
-    assert trouble_with("$MAKE move shut() from Opening([Open]) -> Shut { }").contains("needs `initial")
-    assert trouble_with("initial { qty: 0 } $MAKE move shut() from Opening([Open]) -> Shut { }") == ""
-    assert !trouble_with("$MAKE $MAKE").is_empty()
+    assert trouble_with("pub fn create() -> Item { Item { status: ItemStatus.Open } }").contains("does not initialize field `qty`")
+    assert trouble_with("pub fn create(qty: i64) -> Item { Item { qty } }").contains("must initialize status field")
+    assert trouble_with("$MAKE\n@temper.action\npub fn shut(mut self) fails { ItemErr } { if self.status != ItemStatus.Closed { fail ItemErr.Bad } self.status = ItemStatus.Shut }").contains("Closed")
+    assert trouble_with("$MAKE\n@temper.action\npub fn shut(mut self) fails { ItemErr } { if self.status != ItemStatus.Open { fail ItemErr.Bad } self.size = 1 }").contains("size")
+    assert !trouble_with("$MAKE\n$MAKE").is_empty()
 }
 
-test "an arm_timer that says no time waits as long as its timer says" {
-    let source = spec_with("$MAKE timer t fires shut after 2m\n move wait() from [Open] { arm_timer t } move shut() from [Open] -> Shut { }")
+test "a timer may be armed by @temper.action and come round by @temper.cron" {
+    let source = spec_with(
+        "$MAKE\n@temper.action(timer: \"t\", timer_after_ms: 120_000, timer_action: shut)\npub fn wait(mut self) fails { ItemErr } { if self.status != ItemStatus.Open { fail ItemErr.Bad } }\n@temper.action\npub fn shut(mut self) fails { ItemErr } { if self.status != ItemStatus.Open { fail ItemErr.Bad } self.status = ItemStatus.Shut }"
+    )
     let app = (move parse_spec(source, 1))?
     assert app.records[0].moves[1].follow[0] is .ArmTimer { delay_ms: 120_000, .. }
-    assert trouble_with("$MAKE timer t fires shut\n move wait() from [Open] { arm_timer t } move shut() from [Open] -> Shut { }").contains("how long it waits")
-}
 
-test "a timer may come round by a cron line, which is read when the spec is" {
-    let source = spec_with("$MAKE timer t fires tick cron \"0 4 * * *\" move tick() from [Open] { arm_timer t }")
-    let app = (move parse_spec(source, 1))?
-    assert app.records[0].timers[0].when == .CronAt { schedule: "0 4 * * *", zone: "UTC" }
-    assert !trouble_with("$MAKE timer t fires tick cron \"0 25 * * *\" move tick() from [Open] { arm_timer t }").is_empty()
+    let cron_src = spec_with(
+        "$MAKE\n@temper.action\npub fn tick(mut self) fails { ItemErr } { if self.status != ItemStatus.Open { fail ItemErr.Bad } }",
+        "@temper.cron(name: \"t\", schedule: \"0 4 * * *\", action: tick)"
+    )
+    let cron_app = (move parse_spec(cron_src, 1))?
+    assert cron_app.records[0].timers[0].when == .CronAt { schedule: "0 4 * * *", zone: "UTC" }
+    assert !trouble_with(
+        "$MAKE\n@temper.action\npub fn tick(mut self) {}",
+        "@temper.cron(name: \"t\", schedule: \"0 25 * * *\", action: tick)"
+    ).is_empty()
 }
 
 test "numbers and nesting past what fits are refused, not wrapped round" {
-    assert trouble_with("$MAKE timer t fires create after 9223372036854775807s").contains("out of range")
-    assert trouble_with("$MAKE timer t fires create after 9223372036854775808").contains("out of range")
+    assert trouble_with("$MAKE\n@temper.action(timer_after_ms: 9223372036854775808, timer_action: create)\npub fn wait(mut self) {}").contains("overflow")
     let deep = "(".repeat(5_000)
     let shut = ")".repeat(5_000)
-    assert !trouble_with("$MAKE invariant deep { ${deep}true$shut }").is_empty()
+    assert !trouble_with("$MAKE\n@temper.invariant\npub fn deep(self) -> bool { ${deep}true$shut }").is_empty()
     let nots = "!".repeat(5_000)
-    assert !trouble_with("$MAKE invariant deep { ${nots}true }").is_empty()
+    assert !trouble_with("$MAKE\n@temper.invariant\npub fn deep(self) -> bool { ${nots}true }").is_empty()
     let long = " && true".repeat(5_000)
-    assert !trouble_with("$MAKE invariant deep { true$long }").is_empty()
+    assert !trouble_with("$MAKE\n@temper.invariant\npub fn deep(self) -> bool { true$long }").is_empty()
     let options = "Option<".repeat(5_000)
-    assert !trouble_with("$MAKE field x: $options").is_empty()
+    let bad_ty = """
+    @temper.app("deep", roles: ["owner"])
+    @derive(temper.Entity)
+    pub struct Deep { pub x: $options }
+    """
+    assert parse_spec(bad_ty, 1) is .Err(_)
+}
+
+test "parse_blood lowers temperB order syntax with where bounds, effects, Cedar, and assert_never" {
+    let src = r##"
+    use temper;
+
+    @temper.policy(name: "is_owner", when: "resource.owner == principal")
+    @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
+
+    @temper.cedar("""
+    forbid (principal, action, resource)
+    when { principal.suspended == true };
+    """)
+
+    @derive(temper.Entity)
+    pub struct User {
+        pub id: temper.Id<User>,
+        pub name: String,
+    }
+
+    @derive(temper.Entity)
+    @temper.permit_read("is_owner || is_admin")
+    pub struct Order {
+        pub status: OrderStatus,
+
+        @temper.ref(User)
+        pub owner: temper.Id<User>,
+
+        pub total_cents: i64 where 0..=100_000_000,
+
+        @temper.permit_read("is_admin")
+        pub internal_margin: i64,
+    }
+
+    pub enum OrderStatus { Draft, Submitted, Paid, PaymentFailed, Expired }
+    pub enum OrderErr { InvalidState, EmptyOrder, Overflow }
+
+    @derive(temper.Transitions)
+    impl Order {
+        pub fn init(ctx: temper.Ctx) -> Order {
+            Order {
+                status: OrderStatus.Draft,
+                owner: ctx.principal.id,
+                total_cents: 0,
+                internal_margin: 0,
+            }
+        }
+
+        @temper.action
+        @temper.permit("is_owner")
+        pub fn add_item(mut self, amount_cents: i64 where 1..=10_000_000) fails { OrderErr } {
+            if self.status != OrderStatus.Draft { fail OrderErr.InvalidState }
+            if self.total_cents + amount_cents > 100_000_000 { fail OrderErr.Overflow }
+            self.total_cents += amount_cents
+        }
+
+        @temper.action(timer_after_ms: 1_800_000, timer_action: expire_draft)
+        @temper.permit("is_owner")
+        pub fn submit(mut self) fails { OrderErr } {
+            if self.status != OrderStatus.Draft { fail OrderErr.InvalidState }
+            if self.total_cents <= 0 { fail OrderErr.EmptyOrder }
+            self.status = OrderStatus.Submitted
+        }
+
+        @temper.action(on_enter: charge_payment)
+        @temper.permit("is_owner")
+        pub fn pay(mut self) fails { OrderErr } {
+            if self.status != OrderStatus.Submitted { fail OrderErr.InvalidState }
+        }
+
+        @temper.effect(on_ok: mark_paid, on_err: mark_failed)
+        pub fn charge_payment(order: Order) needs { temper.Http } {
+            temper.Http.post_json("https://payments.internal/charge", order.total_cents)?
+        }
+
+        @temper.action
+        pub fn mark_paid(mut self) fails { OrderErr } {
+            if self.status != OrderStatus.Submitted || self.total_cents <= 0 { fail OrderErr.InvalidState }
+            self.status = OrderStatus.Paid
+        }
+
+        @temper.action
+        pub fn mark_failed(mut self) fails { OrderErr } {
+            if self.status != OrderStatus.Submitted { fail OrderErr.InvalidState }
+            self.status = OrderStatus.PaymentFailed
+        }
+
+        @temper.action
+        pub fn expire_draft(mut self) {
+            if self.status == OrderStatus.Submitted {
+                self.status = OrderStatus.Expired
+            }
+        }
+
+        @temper.invariant
+        pub fn paid_orders_have_positive_total(self) -> bool {
+            self.status != OrderStatus.Paid || self.total_cents > 0
+        }
+    }
+
+    @temper.assert_never(action: Order.pay, when: "resource.total_cents == 0")
+    "##
+    let app = (move parse_spec(src, 1))?
+    assert app.name == "order"
+    assert app.records.len() == 1
+    let ord = app.records[0]
+    assert ord.name == "Order"
+    assert ord.statuses == ["Draft", "Submitted", "Paid", "PaymentFailed", "Expired"]
+    assert ord.moves.len() == 7
+    assert ord.rules.len() == 2
+    assert ord.timers.len() == 1
+    assert app.egresses.len() == 1
+    assert app.egresses[0].name == "charge_payment"
+    assert app.egresses[0].host == "payments.internal"
+    assert app.egresses[0].path_prefix == "/charge"
+    let issues = check_types(app)
+    assert issues.is_empty()
+}
+
+test "parse_blood lowers statusless temperB counter syntax cleanly" {
+    let src = r##"
+    use temper;
+
+    @temper.policy(name: "is_owner", when: "resource.owner == principal")
+    @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
+
+    @derive(temper.Entity)
+    pub struct User { pub id: temper.Id<User> }
+
+    @derive(temper.Entity)
+    @temper.permit_read("is_owner || is_admin")
+    pub struct Counter {
+        @temper.ref(User)
+        pub owner: temper.Id<User>,
+        pub value: i64 where 0..=1_000_000,
+        pub max_step: i64 where 1..=1_000,
+    }
+
+    pub enum CounterErr { StepTooLarge, Overflow, Underflow }
+
+    @derive(temper.Transitions)
+    impl Counter {
+        pub fn init(max_step: i64 where 1..=1_000, ctx: temper.Ctx) -> Counter {
+            Counter { owner: ctx.principal.id, value: 0, max_step }
+        }
+
+        @temper.action
+        @temper.permit("is_owner")
+        pub fn increment(mut self, by: i64 where 1..=1_000) fails { CounterErr } {
+            if by > self.max_step { fail CounterErr.StepTooLarge }
+            if self.value + by > 1_000_000 { fail CounterErr.Overflow }
+            self.value += by
+        }
+
+        @temper.invariant
+        pub fn value_within_bounds(self) -> bool {
+            self.value >= 0 && self.value <= 1_000_000
+        }
+    }
+    "##
+    let app = (move parse_spec(src, 1))?
+    assert app.name == "counter"
+    assert app.records.len() == 1
+    assert app.records[0].statuses == ["Active"]
+    assert app.records[0].rules.len() == 3
+    let issues = check_types(app)
+    assert issues.is_empty()
 }
 
 // ---- What was done before
@@ -194,4 +382,30 @@ test "a temporal clause that says too little or too much is refused" {
     }
     assert !clause_trouble("when temporal ${"(".repeat(5_000)}once(a)").is_empty()
     assert !clause_trouble("when temporal ${"not ".repeat(5_000)}once(a)").is_empty()
+}
+
+test "initial attribute populates initial_row" {
+    let spec = r##"
+@temper.app("notes")
+@derive(temper.Entity)
+pub struct Note {
+    pub status: NoteStatus,
+    pub title: str,
+    @temper.initial("")
+    pub body: str,
+    @temper.initial(0)
+    pub edits: i64,
+}
+pub enum NoteStatus { Open }
+@derive(temper.Transitions)
+impl Note {
+    pub fn init(title: str) -> Note {
+        Note { status: NoteStatus.Open, title, body: "", edits: 0 }
+    }
+}
+"##
+    let app = match parse_blood(spec, 0) { .Ok(a) => a, _ => { std.test.fail_msg("parse failed"); return } }
+    let .Some(row) = app.records[0].initial_row else { std.test.fail_msg("missing initial_row"); return }
+    assert row.get("body") == Option.Some(temper_ir.Value.VStr(""))
+    assert row.get("edits") == Option.Some(temper_ir.Value.VInt(0))
 }

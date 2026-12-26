@@ -28,7 +28,7 @@ priv fn fn_read(stdout: str) -> Result<(Answer, str), SmtError> {
     try read_proved_answer("cvc5", std.sys.Output { status: .Code { code: 0 }, stdout: stdout.clone(), stderr: "" })
 }
 
-/// What becomes of `shows.qnt` with a program for a cvc5 that says `script` to every question.
+/// What becomes of `shows.blood` with a program for a cvc5 that says `script` to every question.
 priv fn with_solver(dir: str, script: str) -> Result<Vec<SmtRecordProof>, SmtError> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.test.Asserts } fails { std.sys.IoError } {
     let path = "$dir/cvc5"
     std.sys.write_text(path, "#!/bin/sh\ncat > /dev/null\n$script\n")?

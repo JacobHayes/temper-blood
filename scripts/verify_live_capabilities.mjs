@@ -100,7 +100,7 @@ const egressServer = http.createServer((req, res) => {
   res.end(JSON.stringify({ score: 98, cost: 0 }));
 });
 
-const fixture = (name, called) => fs.readFileSync(path.join(ROOT, `fixtures/${name}.qnt`), "utf8").replace(`module ${name} {`, `module ${called} {`);
+const fixture = (name, called) => fs.readFileSync(path.join(ROOT, `fixtures/${name}.blood`), "utf8").replace(`@temper.app(name: "${name}"`, `@temper.app(name: "${called}"`);
 const [portA, portB, portGate] = [await freePort(), await freePort(), await freePort()];
 const A = `http://127.0.0.1:${portA}`, B = `http://127.0.0.1:${portB}`, GATE = `http://127.0.0.1:${portGate}`;
 const WAYS = [
@@ -218,7 +218,7 @@ async function run({ way, tag, at, api, other }) {
   // ---- 4. Keys
   const canaries = [`CANARY-${tag}-one-${crypto.randomBytes(8).toString("hex")}`, `CANARY-${tag}-two-${crypto.randomBytes(8).toString("hex")}`];
   await check(say("a secret is written by its version, is what the egress gets from then on, and is told to nobody"), async () => {
-    wants(await ask(`${A}/automatons`, { method: "POST", token: RITA, body: fixture("watchloop", watch).replaceAll("WaitFor(seconds(5))", "WaitFor(millis(300))") }), 200);
+    wants(await ask(`${A}/automatons`, { method: "POST", token: RITA, body: fixture("watchloop", watch).replaceAll("seconds(5)", "millis(300)") }), 200);
     await until("the watchloop is known", async () => (await ask(at(watch, "/tdata/$metadata"), { token: RITA })).status === 200);
     const key = (version, body, { method = "POST", by = RITA } = {}) => ask(at(watch, "/vault/probe_token"), { method, token: by, body, headers: version === null ? {} : { "x-temper-vault-version": String(version) } });
     wants(await key(7, canaries[0], { by: KIM }), 403, "not_allowed");
@@ -249,7 +249,7 @@ async function run({ way, tag, at, api, other }) {
 
   // ---- 5 and 6. Versions, and another one like it
   await check(say("an owner rewinds to an older version, which is the next one, and none is lost"), async () => {
-    const next = source.replace("{ ...t, place: Sealed }", "{ ...t, place: Sealed, mark: 0 }");
+    const next = source.replace("self.place = NotePlace.Sealed", "self.place = NotePlace.Sealed\n        self.mark = 0");
     assert.notEqual(next, source);
     wants(await go("/evolve", { method: "POST", token: RITA, body: { base_version: 1, source: next } }), 200);
     wants(await go("/surface", { method: "POST", token: RITA, body: "<p>notes</p>", headers: { "Content-Type": "text/html" } }), 200);

@@ -1,0 +1,349 @@
+@temper.app(name: "blood_temper", roles: ["owner"])
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on Wave moves [plan, begin, update_progress, ship, pause, reopen]")
+@temper.statement("permit agent on Wave moves [plan, begin, update_progress, ship, pause, reopen]")
+@temper.statement("permit person on Wave read *")
+@temper.statement("permit agent on Wave read *")
+@temper.statement("permit role(owner) on Dispatch moves [publish, revise, pin, unpin, add_note, archive, restore]")
+@temper.statement("permit agent on Dispatch moves [publish, revise, pin, unpin, add_note, archive, restore]")
+@temper.statement("permit person on Dispatch read *")
+@temper.statement("permit agent on Dispatch read *")
+
+pub enum WavePhase {
+    @temper.says("Queued")
+    Queued,
+    @temper.says("Running")
+    Running,
+    @temper.says("Shipped")
+    Shipped,
+    @temper.says("Paused")
+    Paused,
+}
+
+@derive(temper.Entity)
+pub struct Wave {
+    pub phase: WavePhase,
+    @temper.index
+    @temper.says("Wave")
+    pub title: String,
+    @temper.index
+    @temper.says("Sequence")
+    pub wave_order: i64,
+    @temper.says("Runner")
+    pub owner_label: String,
+    @temper.index
+    @temper.says("Headline")
+    pub headline: String,
+    @temper.says("Summary")
+    pub summary: String,
+    @temper.says("Commit or artifact")
+    pub repo_ref: String,
+    @temper.says("Tests passed")
+    pub tests_passed: i64,
+    @temper.says("Proved states")
+    pub states_proved: i64,
+    @temper.says("Lines of Blood")
+    pub lines_of_blood: i64,
+}
+
+@derive(temper.Transitions)
+impl Wave {
+    @temper.says("Plan wave")
+    @temper.action
+    pub fn plan(title: String, wave_order: i64, owner_label: String, headline: String, summary: String) -> Wave {
+        if title == "" {
+            fail "A wave needs a title."
+        }
+        if headline == "" {
+            fail "A wave needs a one-line headline."
+        }
+        if wave_order < 1 {
+            fail "Wave order starts at one."
+        }
+        Wave {
+            phase: WavePhase.Queued,
+            title: title,
+            wave_order: wave_order,
+            owner_label: owner_label,
+            headline: headline,
+            summary: summary,
+            repo_ref: "",
+            tests_passed: 0,
+            states_proved: 0,
+            lines_of_blood: 0,
+        }
+    }
+
+    @temper.says("Start wave")
+    @temper.action
+    pub fn begin(mut self) {
+        if self.phase != WavePhase.Queued && self.phase != WavePhase.Paused {
+            fail "invalid status"
+        }
+        self.phase = WavePhase.Running
+    }
+
+    @temper.says("Update numbers")
+    @temper.action
+    pub fn update_progress(
+        mut self,
+        headline: String,
+        summary: String,
+        repo_ref: String,
+        tests_passed: i64,
+        states_proved: i64,
+        lines_of_blood: i64,
+    ) {
+        if self.phase != WavePhase.Queued && self.phase != WavePhase.Running && self.phase != WavePhase.Shipped {
+            fail "invalid status"
+        }
+        if headline == "" {
+            fail "Headline cannot be empty."
+        }
+        if tests_passed < 0 {
+            fail "Tests passed cannot be negative."
+        }
+        if states_proved < 0 {
+            fail "Proved states cannot be negative."
+        }
+        if lines_of_blood < 0 {
+            fail "Lines of Blood cannot be negative."
+        }
+        if !(self.phase != WavePhase.Shipped || repo_ref != "") {
+            fail "A shipped wave keeps its commit or artifact reference."
+        }
+        self.headline = headline
+        self.summary = summary
+        self.repo_ref = repo_ref
+        self.tests_passed = tests_passed
+        self.states_proved = states_proved
+        self.lines_of_blood = lines_of_blood
+    }
+
+    @temper.says("Mark shipped")
+    @temper.action
+    pub fn ship(
+        mut self,
+        headline: String,
+        summary: String,
+        repo_ref: String,
+        tests_passed: i64,
+        states_proved: i64,
+        lines_of_blood: i64,
+    ) {
+        if self.phase != WavePhase.Running {
+            fail "invalid status"
+        }
+        if headline == "" {
+            fail "Headline cannot be empty."
+        }
+        if repo_ref == "" {
+            fail "Record the commit or artifact reference before shipping."
+        }
+        if tests_passed < 0 {
+            fail "Tests passed cannot be negative."
+        }
+        if states_proved < 0 {
+            fail "Proved states cannot be negative."
+        }
+        if lines_of_blood < 0 {
+            fail "Lines of Blood cannot be negative."
+        }
+        self.phase = WavePhase.Shipped
+        self.headline = headline
+        self.summary = summary
+        self.repo_ref = repo_ref
+        self.tests_passed = tests_passed
+        self.states_proved = states_proved
+        self.lines_of_blood = lines_of_blood
+    }
+
+    @temper.says("Pause wave")
+    @temper.action
+    pub fn pause(mut self) {
+        if self.phase != WavePhase.Running {
+            fail "invalid status"
+        }
+        self.phase = WavePhase.Paused
+    }
+
+    @temper.says("Reopen wave")
+    @temper.action
+    pub fn reopen(mut self) {
+        if self.phase != WavePhase.Shipped {
+            fail "invalid status"
+        }
+        self.phase = WavePhase.Running
+    }
+
+    @temper.invariant("Verified test, proof, and line counts never drop below zero.")
+    pub fn counts_non_negative(self) -> bool {
+        self.tests_passed >= 0 && self.states_proved >= 0 && self.lines_of_blood >= 0
+    }
+
+    @temper.invariant("A shipped wave always carries a commit or artifact reference.")
+    pub fn shipped_has_ref(self) -> bool {
+        implies(self.phase == WavePhase.Shipped, self.repo_ref != "")
+    }
+}
+
+pub enum DispatchStatus {
+    @temper.says("Live")
+    Live,
+    @temper.says("Pinned")
+    Pinned,
+    @temper.says("Archived")
+    Archived,
+}
+
+@derive(temper.Entity)
+pub struct Dispatch {
+    pub status: DispatchStatus,
+    @temper.index
+    @temper.says("Dispatch number")
+    pub seq: i64,
+    @temper.index
+    @temper.says("Title")
+    pub title: String,
+    @temper.index
+    @temper.says("Wave")
+    pub wave_label: String,
+    @temper.index
+    @temper.says("Kind")
+    pub tag: String,
+    @temper.index
+    @temper.says("Lead line")
+    pub lead: String,
+    @temper.says("Dispatch body")
+    pub body: String,
+    @temper.says("Verified numbers")
+    pub metric_line: String,
+    @temper.says("Commit or artifact")
+    pub commit_ref: String,
+    @temper.says("Owner note")
+    pub author_note: String,
+}
+
+@derive(temper.Transitions)
+impl Dispatch {
+    @temper.says("Publish dispatch")
+    @temper.action
+    pub fn publish(
+        seq: i64,
+        title: String,
+        wave_label: String,
+        tag: String,
+        lead: String,
+        body: String,
+        metric_line: String,
+        commit_ref: String,
+    ) -> Dispatch {
+        if seq < 1 {
+            fail "Dispatch number starts at one."
+        }
+        if title == "" {
+            fail "A dispatch needs a title."
+        }
+        if lead == "" {
+            fail "A dispatch needs a lead line."
+        }
+        if body == "" {
+            fail "A dispatch needs a body."
+        }
+        Dispatch {
+            status: DispatchStatus.Live,
+            seq: seq,
+            title: title,
+            wave_label: wave_label,
+            tag: tag,
+            lead: lead,
+            body: body,
+            metric_line: metric_line,
+            commit_ref: commit_ref,
+            author_note: "",
+        }
+    }
+
+    @temper.says("Revise dispatch")
+    @temper.action
+    pub fn revise(mut self, title: String, lead: String, body: String, metric_line: String, commit_ref: String) {
+        if self.status != DispatchStatus.Live && self.status != DispatchStatus.Pinned {
+            fail "invalid status"
+        }
+        if title == "" {
+            fail "Title cannot be empty."
+        }
+        if lead == "" {
+            fail "Lead line cannot be empty."
+        }
+        if body == "" {
+            fail "Body cannot be empty."
+        }
+        self.title = title
+        self.lead = lead
+        self.body = body
+        self.metric_line = metric_line
+        self.commit_ref = commit_ref
+    }
+
+    @temper.says("Pin to top")
+    @temper.action
+    pub fn pin(mut self) {
+        if self.status != DispatchStatus.Live {
+            fail "invalid status"
+        }
+        self.status = DispatchStatus.Pinned
+    }
+
+    @temper.says("Unpin")
+    @temper.action
+    pub fn unpin(mut self) {
+        if self.status != DispatchStatus.Pinned {
+            fail "invalid status"
+        }
+        self.status = DispatchStatus.Live
+    }
+
+    @temper.says("Leave a note")
+    @temper.action
+    pub fn add_note(mut self, author_note: String) {
+        if self.status != DispatchStatus.Live && self.status != DispatchStatus.Pinned {
+            fail "invalid status"
+        }
+        if author_note == "" {
+            fail "Write a short note before saving."
+        }
+        self.author_note = author_note
+    }
+
+    @temper.says("Archive")
+    @temper.action
+    pub fn archive(mut self) {
+        if self.status != DispatchStatus.Live && self.status != DispatchStatus.Pinned {
+            fail "invalid status"
+        }
+        self.status = DispatchStatus.Archived
+    }
+
+    @temper.says("Restore to live")
+    @temper.action
+    pub fn restore(mut self) {
+        if self.status != DispatchStatus.Archived {
+            fail "invalid status"
+        }
+        self.status = DispatchStatus.Live
+    }
+
+    @temper.invariant("Every live dispatch carries a title and a lead line.")
+    pub fn dispatch_has_headline(self) -> bool {
+        self.title != "" && self.lead != ""
+    }
+
+    @temper.invariant("Every dispatch has a positive sequence number.")
+    pub fn seq_positive(self) -> bool {
+        self.seq >= 1
+    }
+}

@@ -1,4 +1,4 @@
-/// `dispatch_queue.qnt` from end to end: its types, its policy, its moves, the walk and the solver.
+/// `dispatch_queue.blood` from end to end: its types, its policy, its moves, the walk and the solver.
 namespace temper_admit
 
 priv fn person_at(now_ms: i64) -> temper_ir.Ctx {
@@ -142,7 +142,7 @@ test "a queue's policy lets each caller do its own part and no more" {
 
 // ---- The walk
 
-test "dispatch_queue.qnt is admitted with every status and move reached" {
+test "dispatch_queue.blood is admitted with every status and move reached" {
     provide { std.sys.Host } {
         let .Some(a) = admitted(fixture("dispatch_queue")?) else { return }
         let p = a.proofs[0]
@@ -158,14 +158,14 @@ test "dispatch_queue.qnt is admitted with every status and move reached" {
 test "each rule of the queue breaks once what keeps it is gone" {
     provide { std.sys.Host } {
         let source = fixture("dispatch_queue")?
-        let full = "    require(t.queued + t.running < t.capacity, \"The queue is full.\"),\n"
+        let full = "        if self.queued + self.running >= self.capacity {\n            fail \"The queue is full.\"\n        }\n"
         assert_breaks(changed(source, full, ""), "within_capacity", ["open", "enqueue", "enqueue"])
-        assert_breaks(changed(source, "pending: tail(t.pending)", "pending: t.pending"), "queued_counts_pending", ["open", "join", "enqueue", "dispatch"])
-        assert_breaks(changed(source, ", load: t.load.put(i.worker, 0) }", " }"), "every_worker_has_a_load", ["open", "join"])
-        assert_breaks(changed(source, "      leased_at: now(c),\n      expires_at: now(c) + seconds(30),\n    },\n    follow: [],",
-            "      leased_at: now(c),\n      expires_at: now(c) + seconds(31),\n    },\n    follow: [],"), "lease_is_thirty_seconds", ["open"])
+        assert_breaks(changed(source, "self.pending = tail(self.pending)", "self.pending = self.pending"), "queued_counts_pending", ["open", "join", "enqueue", "dispatch"])
+        assert_breaks(changed(source, "        self.load = self.load.put(worker, 0)\n", ""), "every_worker_has_a_load", ["open", "join"])
+        assert_breaks(changed(source, "            leased_at: ctx.now(),\n            expires_at: ctx.now() + seconds(30),\n        }",
+            "            leased_at: ctx.now(),\n            expires_at: ctx.now() + seconds(31),\n        }"), "lease_is_thirty_seconds", ["open"])
         // Only a queue whose clock has moved on is recovered, and that move reads no clock itself.
-        let refused = admit_quint(changed(source, "{ ...t, phase: Open }", "{ ...t, phase: Open, running: -1 }"), 1, AdmitConfig.default())
+        let refused = admit_spec(changed(source, "        if self.phase != QueuePhase.Stalled {\n            fail \"invalid status\"\n        }\n        self.phase = QueuePhase.Open", "        if self.phase != QueuePhase.Stalled {\n            fail \"invalid status\"\n        }\n        self.phase = QueuePhase.Open\n        self.running = -1"), 1, AdmitConfig.default())
         let .Err(.RuleViolated(found)) = refused else { std.test.fail_msg("not found broken"); return }
         assert found.rule_name == "counts_never_negative"
         assert [s.move_name.clone() for s in found.trace] == ["open", "join", "enqueue", "dispatch", "expire", "recover"]
@@ -190,7 +190,7 @@ test "the queue's rules on numbers and times are proved for all values, and thos
 test "a rule that rests on a collection is never proved, and never given a made-up counterexample" {
     provide { std.sys.Host } {
         // The guard that keeps `queued` down is now on the list, which the solver isn't told of.
-        let source = changed(fixture("dispatch_queue")?, "require(t.queued + t.running < t.capacity,", "require(length(t.pending) + t.running < t.capacity,")
+        let source = changed(fixture("dispatch_queue")?, "if self.queued + self.running >= self.capacity {", "if !(len(self.pending) + self.running < self.capacity) {")
         assert admitted(source).is_some()
         for solver in solvers() {
             let proofs = rule_proofs(source, solver)
@@ -204,12 +204,12 @@ test "a rule that rests on a collection is never proved, and never given a made-
 
 test "a broken rule on times has a counterexample where the solver is told of the whole move" {
     provide { std.sys.Host } {
-        let line = "require(now(c) >= t.edited_at, \"Time runs on.\")"
-        let timed = changed(NOTES, "require(t.kind == \"list\", \"Only a list is locked.\")", line)
-        let good = changed(timed, "{ ...t, phase: Locked }", "{ ...t, phase: Locked, edited_at: now(c) + seconds(1) }")
-        let bad = changed(timed, "{ ...t, phase: Locked }", "{ ...t, phase: Locked, edited_at: now(c) - seconds(1) }")
-        let edits = "    require(i.parts > 0,"
-        let kept = "    require(c.now >= t.edited_at, \"Time runs on.\"),\n    require(i.parts > 0,"
+        let line = "if !(ctx.now() >= self.edited_at) {\n            fail \"Time runs on.\"\n        }"
+        let timed = changed(NOTES, "if self.kind != \"list\" {\n            fail \"Only a list is locked.\"\n        }", line)
+        let good = changed(timed, "self.phase = NotePhase.Locked", "self.phase = NotePhase.Locked\n        self.edited_at = ctx.now() + seconds(1)")
+        let bad = changed(timed, "self.phase = NotePhase.Locked", "self.phase = NotePhase.Locked\n        self.edited_at = ctx.now() - seconds(1)")
+        let edits = "        if !(parts > 0) {"
+        let kept = "        if !(ctx.now() >= self.edited_at) {\n            fail \"Time runs on.\"\n        }\n        if !(parts > 0) {"
         assert_verdicts(changed(good, edits, kept), "owner_edits:4 time_runs_on:3 locked_stays:3")
         assert_verdicts(changed(bad, edits, kept), "owner_edits:4 time_runs_on!lock locked_stays:3")
     }
@@ -219,7 +219,7 @@ test "a broken rule on times has a counterexample where the solver is told of th
 
 /// Why `source` is refused for its types, one line for each issue.
 priv fn type_errors(source: str) -> str {
-    match admit_quint(source, 1, AdmitConfig.default()) {
+    match admit_spec(source, 1, AdmitConfig.default()) {
         .Err(.TypeErrors(issues)) => std.text.join(["${i.record_name}, ${i.place}: ${i.message}" for i in issues], "\n"),
         .Err(e) => std.text.show(e),
         .Ok(_) => "admitted",
@@ -229,18 +229,18 @@ priv fn type_errors(source: str) -> str {
 test "an ill-typed automaton is refused before a move of it is made" {
     provide { std.sys.Host } {
         let source = fixture("dispatch_queue")?
-        std.test.assert_eq("text plus number", type_errors(changed(source, "queued: t.queued + 1", "queued: t.title + 1")),
+        std.test.assert_eq("text plus number", type_errors(changed(source, "self.queued = self.queued + 1", "self.queued = self.title + 1")),
             "Queue, `enqueue`: `+` takes two ints, or a Time and then an int, and gets the field `title` (str) and `1` (int)")
-        std.test.assert_eq("int in a str", type_errors(changed(source, "      title: i.title,\n", "      title: i.capacity,\n")),
+        std.test.assert_eq("int in a str", type_errors(changed(source, "            title: title,\n", "            title: capacity,\n")),
             "Queue, `open`: the field `title` should be str, and is the input `capacity` (int)")
-        std.test.assert_eq("wrong item", type_errors(changed(source, "t.pending.append(i.job)", "t.pending.append(1)")),
+        std.test.assert_eq("wrong item", type_errors(changed(source, "self.pending.append(job)", "self.pending.append(1)")),
             "Queue, `enqueue`: `append` takes str here, and gets `1` (int)")
-        std.test.assert_eq("guard", type_errors(changed(source, "require(i.job != \"\",", "require(i.job,")),
+        std.test.assert_eq("guard", type_errors(changed(source, "if job == \"\" {", "if !job {")),
             "Queue, guard 1 of `enqueue`: a guard should be bool, and is the input `job` (str)")
-        std.test.assert_eq("rule", type_errors(changed(source, "q.queued == length(q.pending)", "length(q.pending)")),
+        std.test.assert_eq("rule", type_errors(changed(source, "self.queued == len(self.pending)", "len(self.pending)")),
             "Queue, rule `queued_counts_pending`: a rule should be bool, and is a value (int)")
-        std.test.assert_eq("compared", type_errors(changed(source, "now(c) >= t.expires_at", "now(c) >= t.capacity")),
+        std.test.assert_eq("compared", type_errors(changed(source, "ctx.now() < self.expires_at", "ctx.now() < self.capacity")),
             "Queue, guard 3 of `expire`: `>=` takes two ints, two Times or two strs, and gets `now(c)` (Time) and the field `capacity` (int)")
-        assert type_errors(changed(source, "owner: caller_user(c)", "owner: or_else(None, acting_for(c))")).contains("a move can use `caller_user(c)`")
+        assert type_errors(changed(source, "owner: ctx.user()", "owner: or_else(None, ctx.acting_for())")).contains("a move can use `caller_user(c)`")
     }
 }

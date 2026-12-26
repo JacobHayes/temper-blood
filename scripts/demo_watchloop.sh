@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run fixtures/watchloop.qnt live on two nodes that share one directory of SQLite files: admit it, let its own
+# Run fixtures/watchloop.blood live on two nodes that share one directory of SQLite files: admit it, let its own
 # timers check a real HTTP target, kill -9 one of the nodes, trip its circuit breaker, refuse an overspend, and
 # change it from version 1 to version 2 while it runs. Exits 1 if anything is not as it should be.
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 
 BIN=${1:-/tmp/temper-blood}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-APP=$ROOT/fixtures/watchloop.qnt
+APP=$ROOT/fixtures/watchloop.blood
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/temper-watchloop.XXXXXX")
 N1=http://127.0.0.1:18001
 N2=http://127.0.0.1:18002
@@ -149,26 +149,25 @@ def change(text, old, new, times=1):
     assert text.count(old) == times, (old, text.count(old))
     return text.replace(old, new)
 # Without its budget guard, `remediate` can spend past the ceiling.
-open(out + "/broken.qnt", "w").write(change(source,
-    '    require(t.spent + i.cost <= t.budget, "Remediation cannot exceed the hard budget ceiling."),\n', ""))
+open(out + "/broken.blood", "w").write(change(source,
+    '        if self.spent + cost > self.budget {\n            fail "Remediation cannot exceed the hard budget ceiling."\n        }\n', ""))
 # Version 2 adds a field, with the value stored records get, and a move that sets it.
-v2 = change(source, "    last_score: int,\n  }", "    last_score: int,\n    note: str,\n  }")
-v2 = change(v2, "      last_score: 100,\n", '      last_score: 100,\n      note: "",\n')
-v2 = change(v2, "  type ActIn = ", "  type NoteIn = { note: str }\n  type ActIn = ")
-v2 = change(v2, '    { name: "halt", from:', '    { name: "annotate", from: Statuses([Idle, Checking, Escalated, Halted]) },\n    { name: "halt", from:')
-v2 = change(v2, '"resume", "resolve"] })', '"resume", "resolve", "annotate"] })', 2)
-v2 = change(v2, "  val within_budget: bool", '''  pure val initial: Row = {
-    phase: Idle, title: "", budget: 0, spent: 0, retries: 0, max_retries: 1, halted: false, last_score: 100, note: "new in version 2",
-  }
+v2 = change(source, "    pub last_score: i64,\n}", '    pub last_score: i64,\n    @temper.initial("new in version 2")\n    pub note: String,\n}')
+v2 = change(v2, "            last_score: 100,\n", '            last_score: 100,\n            note: "",\n')
+v2 = change(v2, "resume, resolve]", "resume, resolve, annotate]", 2)
+v2 = change(v2, '    @temper.invariant("Spent budget', '''    @temper.action
+    pub fn annotate(mut self, note: String) {
+        if self.phase != ProbePhase.Idle && self.phase != ProbePhase.Checking && self.phase != ProbePhase.Escalated && self.phase != ProbePhase.Halted {
+            fail "invalid status"
+        }
+        if note == "" {
+            fail "A note says something."
+        }
+        self.note = note
+    }
 
-  pure def annotate_guard(t: Row, i: NoteIn, c: Ctx): bool = require(i.note != "", "A note says something.")
-  pure def annotate_apply(t: Row, i: NoteIn, c: Ctx): Move[Row, Do, Msg, Ask] = {
-    next: { ...t, note: i.note },
-    follow: [],
-  }
-
-  val within_budget: bool''')
-open(out + "/v2.qnt", "w").write(v2)
+    @temper.invariant("Spent budget''')
+open(out + "/v2.blood", "w").write(v2)
 import json
 json.dump({"base_version": 1, "source": v2}, open(out + "/evolve.json", "w"))
 PY
@@ -184,7 +183,7 @@ ready $N2/health $PID2 n2
 call GET $N1/health; expect 200 '"node":"n1"' '"automatons":[]' '"apps":[]'
 call GET $N2/health; expect 200 '"node":"n2"' '"automatons":[]' '"apps":[]'
 
-echo; echo "== 2. n1 admits watchloop.qnt, and n2 has it at once"
+echo; echo "== 2. n1 admits watchloop.blood, and n2 has it at once"
 call POST $N1/automatons --data-binary "@$APP"; expect 200 '"app":"watchloop"' '"version":1'
 echo "  admitted in $(get 'a["admit_ms"]') ms, bundle $(get 'a["bundle_hash"]'), $(get 'a["proofs"][0]["states"]') states, $(get 'a["proofs"][0]["transitions"]') transitions"
 holds 'a["proofs"][0]["exhaustive"] and len(a["proofs"][0]["rules"]) == 3'
@@ -196,7 +195,7 @@ call GET $N2/status; expect 200 '"ok":true' '"backend":"sqlite"' '"name":"watchl
 echo "  the table Probe has the columns: $(columns)"
 
 echo; echo "== 3. Without its budget guard it is refused, with the run that overspends"
-call POST $N1/automatons --data-binary "@$DIR/broken.qnt"; expect 422 'within_budget' '"move":"remediate"'
+call POST $N1/automatons --data-binary "@$DIR/broken.blood"; expect 422 'within_budget' '"move":"remediate"'
 holds '[s["move"] for s in a["counterexample"]["trace"]][-1] == "remediate"'
 
 echo; echo "== 4. Nobody in particular may not create a probe"
@@ -268,4 +267,4 @@ sed 's/^/  | /' "$DIR/n1.log" "$DIR/n2.log"
 stop
 if pgrep -f "$DIR" >/dev/null; then fail "a process is still running: $(pgrep -fl "$DIR")"; fi
 echo "  no process is left"
-echo; echo "PASSED: watchloop.qnt ran live, survived kill -9 failover, enforced policy/budget/circuit-breaker, and evolved v1 -> v2"
+echo; echo "PASSED: watchloop.blood ran live, survived kill -9 failover, enforced policy/budget/circuit-breaker, and evolved v1 -> v2"

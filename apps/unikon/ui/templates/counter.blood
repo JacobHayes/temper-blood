@@ -1,0 +1,94 @@
+@temper.app(name: "automaton_name")
+@temper.statement("permit person on app propose")
+@temper.statement("permit person on app deploy")
+@temper.statement("permit person on Counter moves [open, add, take, close, reopen]")
+@temper.statement("permit person on Counter read *")
+
+pub enum CounterStatus {
+    @temper.says("Counting")
+    Open,
+    @temper.says("Closed")
+    Closed,
+}
+
+@derive(temper.Entity)
+@temper.initial_status(Open)
+pub struct Counter {
+    pub status: CounterStatus,
+    @temper.index
+    @temper.initial("Counter")
+    pub title: String,
+    @temper.initial(0)
+    pub count: i64,
+    @temper.initial(None)
+    pub last_by: Option<User>,
+}
+
+@derive(temper.Transitions)
+impl Counter {
+    @temper.says("Start a counter")
+    @temper.action
+    pub fn open(title: String, ctx: temper.Context) -> Counter {
+        if title == "" {
+            fail "A counter needs a title."
+        }
+        Counter {
+            status: CounterStatus.Open,
+            title: title,
+            count: 0,
+            last_by: ctx.acting_for(),
+        }
+    }
+
+    @temper.says("Add")
+    @temper.action
+    pub fn add(mut self, amount: i64, ctx: temper.Context) {
+        if self.status != CounterStatus.Open {
+            fail "invalid status"
+        }
+        if !(amount >= 1 && amount <= 100) {
+            fail "Add from 1 to 100 at a time."
+        }
+        self.count = self.count + amount
+        self.last_by = ctx.acting_for()
+    }
+
+    @temper.says("Take away")
+    @temper.action
+    pub fn take(mut self, amount: i64, ctx: temper.Context) {
+        if self.status != CounterStatus.Open {
+            fail "invalid status"
+        }
+        if amount < 1 {
+            fail "Take away at least 1."
+        }
+        if amount > self.count {
+            fail "There is not that much to take away."
+        }
+        self.count = self.count - amount
+        self.last_by = ctx.acting_for()
+    }
+
+    @temper.says("Close")
+    @temper.action
+    pub fn close(mut self) {
+        if self.status != CounterStatus.Open {
+            fail "invalid status"
+        }
+        self.status = CounterStatus.Closed
+    }
+
+    @temper.says("Open again")
+    @temper.action
+    pub fn reopen(mut self) {
+        if self.status != CounterStatus.Closed {
+            fail "invalid status"
+        }
+        self.status = CounterStatus.Open
+    }
+
+    @temper.invariant("The count never drops below zero.")
+    pub fn count_never_negative(self) -> bool {
+        self.count >= 0
+    }
+}

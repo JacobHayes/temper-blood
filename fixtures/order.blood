@@ -1,72 +1,104 @@
 // Pure-Blood automaton specification for an Order workflow with owner-scoped
 // reads, admin-only internal_margin redaction, durable expiration timer, and
-// provable safety invariants (zero Quint).
-app shop {
-    roles: ["owner", "admin"]
+// provable safety invariants.
+@temper.app("shop", roles: ["owner", "admin"])
 
-    record Order {
-        status OrderStatus { Draft, Submitted, Paid, Expired }
+@temper.policy(name: "is_owner", when: "resource.owner == principal")
+@temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
 
-        owner: User
-        total_cents: i64
-        internal_margin: i64
+@derive(temper.Entity)
+pub struct User {
+    pub id: temper.Id<User>,
+}
 
-        mark indexed(owner)
-        mark indexed(total_cents)
+@derive(temper.Entity)
+@temper.permit_read("is_owner || is_admin")
+pub struct Order {
+    pub status: OrderStatus,
 
-        predicate is_owner(self, ctx) -> bool {
-            Some(self.owner) == ctx.acting_for()
-        }
+    @temper.ref(User)
+    pub owner: temper.Id<User>,
 
-        move create(total_cents: i64, internal_margin: i64) from FirstMove -> Draft {
-            guard total_cents >= 0 else "Order total cannot be negative."
-            guard total_cents <= 100_000_000 else "Order total exceeds limit."
-            guard internal_margin >= 0 else "Margin cannot be negative."
-            set owner = ctx.user()
-            set total_cents = total_cents
-            set internal_margin = internal_margin
-        }
+    @temper.index
+    pub total_cents: i64,
 
-        move add_item(amount_cents: i64) from [Draft] {
-            guard amount_cents > 0 else "Item amount must be positive."
-            guard self.total_cents + amount_cents <= 100_000_000 else "Order exceeds maximum total."
-            set total_cents = self.total_cents + amount_cents
-        }
+    @temper.permit_read("is_admin")
+    pub internal_margin: i64,
+}
 
-        move submit() from [Draft] -> Submitted {
-            guard self.total_cents > 0 else "Cannot submit an empty order."
-            arm_timer expire_draft after 1800000ms
-        }
+pub enum OrderStatus {
+    Draft,
+    Submitted,
+    Paid,
+    Expired,
+}
 
-        move mark_paid() from [Submitted] -> Paid {
-            guard self.total_cents > 0 else "Paid orders must have a positive total."
-            cancel_timer expire_draft
-        }
+pub enum OrderErr {
+    InvalidTotal,
+    InvalidMargin,
+    NotDraft,
+    InvalidAmount,
+    ExceedsMax,
+    EmptyOrder,
+    NotSubmitted,
+    TimerOnly,
+}
 
-        move expire() from [Submitted] -> Expired {
-            guard ctx.by_timer() else "Only the expiration timer may expire an order."
-        }
-
-        timer expire_draft fires expire after 1800000ms
-
-        invariant paid_positive "Paid orders always have a positive total." {
-            self.status != Paid || self.total_cents > 0
-        }
-
-        invariant non_negative_total "Order total is never negative." {
-            self.total_cents >= 0 && self.internal_margin >= 0
+@derive(temper.Transitions)
+impl Order {
+    @temper.permit("person || is_admin")
+    pub fn create(total_cents: i64, internal_margin: i64, ctx: temper.Ctx) -> Order fails { OrderErr } {
+        if total_cents < 0 { fail OrderErr.InvalidTotal }
+        if total_cents > 100_000_000 { fail OrderErr.ExceedsMax }
+        if internal_margin < 0 { fail OrderErr.InvalidMargin }
+        Order {
+            status: OrderStatus.Draft,
+            owner: ctx.principal.id,
+            total_cents,
+            internal_margin,
         }
     }
 
-    policy {
-        permit role("owner") on app propose
-        permit role("owner") on app deploy
-        permit role("owner") on app delete
-        permit role("admin") on Order read *
-        permit role("admin") on Order move [create, add_item, submit, mark_paid, expire]
-        permit person on Order read [status, owner, total_cents] when is_owner
-        permit person on Order move [create]
-        permit person on Order move [add_item, submit, mark_paid] when is_owner
-        permit app on Order move [expire]
+    @temper.action
+    @temper.permit("is_owner || is_admin")
+    pub fn add_item(mut self, amount_cents: i64) fails { OrderErr } {
+        if self.status != OrderStatus.Draft { fail OrderErr.NotDraft }
+        if amount_cents <= 0 { fail OrderErr.InvalidAmount }
+        if self.total_cents + amount_cents > 100_000_000 { fail OrderErr.ExceedsMax }
+        self.total_cents += amount_cents
+    }
+
+    @temper.action(timer: "expire_draft", timer_after_ms: 1_800_000, timer_action: expire)
+    @temper.permit("is_owner || is_admin")
+    pub fn submit(mut self) fails { OrderErr } {
+        if self.status != OrderStatus.Draft { fail OrderErr.NotDraft }
+        if self.total_cents <= 0 { fail OrderErr.EmptyOrder }
+        self.status = OrderStatus.Submitted
+    }
+
+    @temper.action(cancel_timer: expire_draft)
+    @temper.permit("is_owner || is_admin")
+    pub fn mark_paid(mut self) fails { OrderErr } {
+        if self.status != OrderStatus.Submitted { fail OrderErr.NotSubmitted }
+        if self.total_cents <= 0 { fail OrderErr.EmptyOrder }
+        self.status = OrderStatus.Paid
+    }
+
+    @temper.action
+    @temper.permit("app || is_admin")
+    pub fn expire(mut self, ctx: temper.Ctx) fails { OrderErr } {
+        if self.status != OrderStatus.Submitted { fail OrderErr.NotSubmitted }
+        if !ctx.by_timer() { fail OrderErr.TimerOnly }
+        self.status = OrderStatus.Expired
+    }
+
+    @temper.invariant("Paid orders always have a positive total.")
+    pub fn paid_positive(self) -> bool {
+        self.status != OrderStatus.Paid || self.total_cents > 0
+    }
+
+    @temper.invariant("Order total is never negative.")
+    pub fn non_negative_total(self) -> bool {
+        self.total_cents >= 0 && self.internal_margin >= 0
     }
 }

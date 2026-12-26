@@ -1,0 +1,178 @@
+// A reading club: rooms that keep their notes under them, and members who hold a role while they are in.
+@temper.app(name: "club", roles: ["owner", "reader"])
+@temper.module(name: "count_words", source_hash: "@count_words.rs", form: Pure, input: "CountIn", answer: "CountOut")
+@temper.module(name: "tally", source_hash: "bb22", form: Pure, input: "CountOut", answer: "CountOut")
+@temper.module(name: "sign", source_hash: "@sign.rs", form: Signing)
+@temper.statement("permit role(owner) on app propose")
+@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on app give_grant")
+@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on Room moves [start, say, edit, shut]")
+@temper.statement("permit role(owner) on Member moves [join, leave, tell]")
+@temper.statement("permit role(owner) on Note moves [strike]")
+@temper.statement("permit role(owner) on Room read *")
+@temper.statement("permit role(owner) on Note read *")
+@temper.statement("permit role(owner) on Member read *")
+@temper.statement("permit role(reader) on Note read [status, text] when open_to_all")
+
+pub struct Line {
+    pub by: String,
+    pub words: Vec<String>,
+}
+
+pub struct CountIn {
+    pub lines: Vec<Line>,
+    pub room: temper.Id<Room>,
+}
+
+pub struct CountOut {
+    pub words: i64,
+}
+
+pub enum NoteStatus {
+    Written,
+    Struck,
+}
+
+@derive(temper.Entity)
+@temper.child_of(Room)
+@temper.status_timer(name: "fades", while_in: Written, after_ms: 86400000, action: "strike")
+pub struct Note {
+    pub status: NoteStatus,
+    pub by: String,
+    pub text: String,
+    pub edits: i64,
+}
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.predicate
+    pub fn open_to_all(self, ctx: temper.Context) -> bool {
+        self.by != "staff"
+    }
+
+    @temper.action
+    pub fn strike(mut self) {
+        if self.status != NoteStatus.Written {
+            fail "invalid status"
+        }
+        self.status = NoteStatus.Struck
+    }
+
+    @temper.invariant("A note is edited twice at most.")
+    pub fn few_edits(self) -> bool {
+        self.edits <= 2
+    }
+}
+
+pub enum RoomStatus {
+    Open,
+    Shut,
+}
+
+@derive(temper.Entity)
+pub struct Room {
+    pub status: RoomStatus,
+    pub notes: i64,
+    pub last: String,
+}
+
+@derive(temper.Transitions)
+impl Room {
+    pub fn key_of(n: i64) -> String {
+        format("n-{}", [as_text(n)])
+    }
+
+    @temper.action
+    pub fn start() -> Room {
+        Room { status: RoomStatus.Open, notes: 0, last: "" }
+    }
+
+    @temper.action
+    pub fn say(mut self, by: String, words: Vec<String>, ctx: temper.Context) {
+        if self.status != RoomStatus.Open {
+            fail "invalid status"
+        }
+        if len(words) <= 1 {
+            fail "A note has two words or more."
+        }
+        if self.notes >= 3 {
+            fail "The room is full."
+        }
+        let cid = child_id(ctx.own_id(), self.key_of(self.notes + 1))
+        temper.create_child(Note, cid, Note {
+            status: NoteStatus.Written,
+            by: by,
+            text: words[0],
+            edits: 0,
+        })
+        self.notes = self.notes + 1
+        self.last = words[1]
+    }
+
+    @temper.action
+    pub fn edit(mut self, key: String, text: String, ctx: temper.Context) {
+        if self.status != RoomStatus.Open {
+            fail "invalid status"
+        }
+        let cid = child_id(ctx.own_id(), key)
+        if !self.children(Note).keys().contains(cid) {
+            fail "There is no such note."
+        }
+        let note = self.children(Note).get(cid).unwrap()
+        if note.edits >= 2 {
+            fail "A note is edited twice at most."
+        }
+        temper.update_child(Note, cid, Note { ..note, text: text, edits: note.edits + 1 })
+        self.last = note.text
+    }
+
+    @temper.action
+    pub fn shut(mut self) {
+        if self.status != RoomStatus.Open {
+            fail "invalid status"
+        }
+        self.status = RoomStatus.Shut
+    }
+}
+
+pub enum MemberStatus {
+    In,
+    Out,
+}
+
+@derive(temper.Entity)
+pub struct Member {
+    pub status: MemberStatus,
+    pub user: User,
+    pub told: bool,
+}
+
+@derive(temper.Transitions)
+impl Member {
+    @temper.action
+    pub fn join(user: User, until: Option<Time>) -> Member {
+        temper.give_grant(user, role("reader"), expiry: until, applied: ["tell"])
+        Member { status: MemberStatus.In, user: user, told: false }
+    }
+
+    @temper.action
+    pub fn leave(mut self) {
+        if self.status != MemberStatus.In {
+            fail "invalid status"
+        }
+        self.status = MemberStatus.Out
+        temper.take_grant(self.user, role("reader"))
+    }
+
+    @temper.action
+    pub fn tell(mut self) {
+        if self.status != MemberStatus.In && self.status != MemberStatus.Out {
+            fail "invalid status"
+        }
+        if self.told {
+            fail "They know."
+        }
+        self.told = true
+    }
+}

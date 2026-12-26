@@ -145,7 +145,7 @@ test "a socket is for those who may read, hears of moves and versions, and is le
         assert has(part, ["\"fields\":{\"place\":\"Waiting\",\"label\":\"tea\",\"weight\":1}"]) && !part.contains("secret")
 
         // A version that lets only staff read parcels: they hear of it, and lee's socket is closed.
-        let v2 = edited(INBOX, "who: CallerPerson, what: ReadsOf", "who: HasRole(\"owner\"), what: ReadsOf")
+        let v2 = edited(INBOX, "permit person on Parcel read", "permit role(owner) on Parcel read")
         assert server.engine.evolve("inbox", 1, v2, Caller { person: .Some("rita"), roles: ["owner"] }).status == 200
         assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["{\"type\":\"EVOLVED\""])
         assert has(hear_text(mut server, jobs, done, other, "Not allowed any more")?, ["Not allowed any more"])

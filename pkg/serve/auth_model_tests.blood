@@ -156,7 +156,7 @@ priv const GOOD: Sent = Sent { by_issuer: true, by_audience: true, sig: .Right, 
 priv fn gates(slip: Slip, alg: Alg, by_issuer: bool) -> Gates {
     let tokens: Vec<str> = []
     for sig in SIGS { for iss in FROMS { for aud in FORS { for time in WHENS { tokens.push(a_token(alg, Sent { sig, iss, aud, time, ..GOOD }, "kim")) } } } }
-    let row = temper_sqldb.Automaton { name: "album", version: 1, bundle_hash: "", quint_source: "", admitted_at: 0, tenant: "t1" }
+    let row = temper_sqldb.Automaton { name: "album", version: 1, bundle_hash: "", spec_source: "", admitted_at: 0, tenant: "t1" }
     Gates { slip, alg, by_issuer, point: point_of(NODE_KEY), tokens, good: a_token(alg, GOOD, "rita"), rows: [row.clone(), temper_sqldb.Automaton { tenant: "", ..row }] }
 }
 
