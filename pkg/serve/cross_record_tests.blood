@@ -2,9 +2,9 @@ namespace temper_serve
 
 /// End-to-end Database -> Branch -> Checkpoint control-plane spec exercising all 4 cross-record primitives.
 const TENSORPG: str = r#"
-@temper.app(name: "tensorpg", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "tensorpg", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Database moves [create, begin_delete]")
 @temper.statement("permit role(owner) on Branch moves [create, delete, mark_deleting]")
 @temper.statement("permit role(owner) on Checkpoint moves [take]")

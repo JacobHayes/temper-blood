@@ -3,7 +3,7 @@ namespace temper_parse
 
 /// One record with a field of every type, and a move `set` whose guard and update the tests change.
 const SHELF: str = r#"
-@temper.app(name: "shelves", roles: ["owner"])
+@temper.automaton(name: "shelves", roles: ["owner"])
 @temper.statement("permit role(owner) on Shelf moves [make]")
 
 pub enum ShelfPhase {

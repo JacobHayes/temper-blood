@@ -145,7 +145,7 @@ priv fn club_acts() -> Vec<(Act, str)> {
         (.Read { record: "Member", id: "m4", ctx: who.clone() }, "In {\"user\":\"ada\",\"told\":false}"),
         (make_it("Member", "m5", "join", joins(.None), nobody), "PolicyDenied join"),
         // A rule against giving grants holds for a move too.
-        (.Rule { statement: "forbid person on app give_grant when temporal count(Member.join, within 5m) >= 1" }, "r by person:mira"),
+        (.Rule { statement: "forbid person on automaton give_grant when temporal count(Member.join, within 5m) >= 1" }, "r by person:mira"),
         (make_it("Member", "m6", "join", joins(.Some(90)), who), "ok 1; Member m6: `join` left the role `reader` of ada as it was: ExplicitForbid: this caller is kept from doing this."),
         (.Holds { issuer: "", now_ms: 60 }, "[] []"), (.Lift, "r by person:mira"),
         (make_it("Member", "m7", "join", joins(.Some(90)), who), "ok 1"), (.Holds { issuer: "", now_ms: 60 }, "[reader] []"),
@@ -154,7 +154,7 @@ priv fn club_acts() -> Vec<(Act, str)> {
 
 /// The club as `name`, with nothing in it that needs a module.
 priv fn club_app(name: str) -> temper_ir.AppIr needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    parsed(source("fixtures/club.blood")?.replace("@temper.app(name: \"club\"", "@temper.app(name: \"$name\""))
+    parsed(source("fixtures/club.blood")?.replace("@temper.automaton(name: \"club\"", "@temper.automaton(name: \"$name\""))
 }
 
 test "a move writes the records under its own with it or not at all, and gives grants, in a file" {
@@ -230,7 +230,7 @@ test "several that write under one record at once in Postgres never write the sa
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
         clear(config, "club_race")?
-        let app = parsed(source("fixtures/club.blood")?.replace("@temper.app(name: \"club\"", "@temper.app(name: \"club_race\"").replace("self.notes >= 3", "self.notes >= 99"))
+        let app = parsed(source("fixtures/club.blood")?.replace("@temper.automaton(name: \"club\"", "@temper.automaton(name: \"club_race\"").replace("self.notes >= 3", "self.notes >= 99"))
         let s = dial(config, app)?
         defer s.close()
         let _ = s.apply_move("Room", "r1", "start", [], owner(1), .None)?

@@ -428,7 +428,7 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
 
 /// An automaton that two tenants deploy under the same name.
 priv const FRESH: str = r##"
-@temper.app("fresh", roles: ["owner"])
+@temper.automaton("fresh", roles: ["owner"])
 
 @derive(temper.Entity)
 pub struct Card {

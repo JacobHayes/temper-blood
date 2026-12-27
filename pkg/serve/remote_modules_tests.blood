@@ -48,7 +48,7 @@ priv fn read_from(fd: std.os.Fd) -> Option<Asked> needs { std.sys.Net } {
 /// An order counts the letters of its word with a module, is placed at a shop whose egress another module signs
 /// for, and is paid by a hook that a third one checks.
 const ORDERS: str = r#"
-@temper.app(name: "orders", roles: ["owner"])
+@temper.automaton(name: "orders", roles: ["owner"])
 @temper.module(name: "letters", source_hash: "LETTERS_HASH", form: Pure, input: "LettersIn", answer: "LettersOut")
 @temper.module(name: "bearer", source_hash: "BEARER_HASH", form: Signing)
 @temper.module(name: "token", source_hash: "TOKEN_HASH", form: Verifying)
@@ -66,8 +66,8 @@ const ORDERS: str = r#"
     secrets: ["shop_key"],
 )
 @temper.ingress(name: "bank", path: "/bank", verifier: "token", secrets: ["hook_key"], target_record: "Order", target_move: "paid")
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Order moves [open, counted, place, placed, broke]")
 @temper.statement("permit hook on Order moves [paid]")
 @temper.statement("permit role(owner) on Order read *")

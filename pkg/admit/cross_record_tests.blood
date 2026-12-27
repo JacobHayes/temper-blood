@@ -1,9 +1,9 @@
 namespace temper_admit
 
 const CROSS_DB_SPEC_SAFE: str = r#"
-@temper.app(name: "cross_db", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "cross_db", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Database moves [create]")
 @temper.statement("permit role(owner) on Branch moves [create, delete]")
 @temper.statement("permit role(owner) on Database read *")

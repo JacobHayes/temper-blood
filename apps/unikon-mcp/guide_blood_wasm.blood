@@ -9,7 +9,7 @@ A module is a function that an app runs when its own moves can't say something: 
 ## An app with a module
 
 ```blood quotes
-@temper.app("quotes", summary: "A price for printing, worked out by a module.", roles: ["owner"])
+@temper.automaton("quotes", summary: "A price for printing, worked out by a module.", roles: ["owner"])
 @temper.module(name: "price", source_hash: "@price.blood", form: Pure)
 
 @derive(temper.Entity)
@@ -38,7 +38,7 @@ impl Quote {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn priced(mut self, cents: i64) fails { QuoteErr } {
         if self.status != QuoteStatus.Asked { fail QuoteErr.NotAsked }
         if cents <= 0 { fail QuoteErr.BadPrice }
@@ -47,7 +47,7 @@ impl Quote {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn failed(mut self) fails { QuoteErr } {
         if self.status != QuoteStatus.Asked { fail QuoteErr.NotAsked }
         self.status = QuoteStatus.Failed

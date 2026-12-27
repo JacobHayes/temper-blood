@@ -33,7 +33,7 @@ test "what is written down does not let in an automaton whose policy or types ar
         let .Ok(good) = admit_spec(source, 1, AdmitConfig.default()) else { std.test.fail_msg("refused"); return }
         let kept = evidence_json(good)
         // Nobody may deploy the next version, and a text is held against a number. All that was written down fits them.
-        for (from, to) in [("on app deploy", "on app give_grant"), ("title == \"\"", "title == 3")] {
+        for (from, to) in [("on automaton deploy", "on automaton give_grant"), ("title == \"\"", "title == 3")] {
             assert source.contains(from)
             let changed = source.replace(from, to)
             let .Ok(app) = read_only(changed) else { std.test.fail_msg("$to can't be read"); return }

@@ -1,11 +1,11 @@
 // Matches that report themselves to a hall. The two use what the other fixtures leave out: a record that opens
 // itself (`opening`), one copied in from elsewhere (`imported`), cases that carry something, lambdas, `match`,
 // helpers, names for callers and a timer whose wait is in the record.
-@temper.app(name: "arena", summary: "Matches, and a hall that hears of them.", roles: ["owner"])
+@temper.automaton(name: "arena", summary: "Matches, and a hall that hears of them.", roles: ["owner"])
 // Only people are permitted, so what a match does by itself is done as whoever set it off.
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app read event_stream")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton read event_stream")
 @temper.statement("permit person on Match moves [open, copy_in, join, start, shoot, win, pass_turn, time_out]")
 @temper.statement("permit person on Hall moves [report, tidy]")
 @temper.statement("permit person on Match read *")

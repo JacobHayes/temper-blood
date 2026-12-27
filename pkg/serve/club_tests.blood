@@ -44,7 +44,7 @@ test "a room's moves write the notes under it, and a member's moves give a role,
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-club")?
         defer std.r#test.TempDir.close(move dir)?
-        let source = std.sys.Fs.read_text("fixtures/club.blood")?.replace("@temper.app(name: \"club\"", "@temper.app(name: \"club_served\"")
+        let source = std.sys.Fs.read_text("fixtures/club.blood")?.replace("@temper.automaton(name: \"club\"", "@temper.automaton(name: \"club_served\"")
         for at in stores_there()? {
             forget(at, ["club_served"])?
             let a = node("a", at, dir.join("sql")?)?

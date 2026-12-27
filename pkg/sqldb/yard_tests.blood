@@ -204,7 +204,7 @@ test "a database and a registry of the version before get what they lack when th
             let old = bsqlite.Database.open_rw("${dir.path()}/_registry.db")?
             defer old.close()
             let _ = old.exec(create_registry(.Sqlite))?
-            let _ = old.exec("INSERT INTO __temper_automatons VALUES ('album', 1, 'b', '@temper.app(\"album\")', 5, 0)")?
+            let _ = old.exec("INSERT INTO __temper_automatons VALUES ('album', 1, 'b', '@temper.automaton(\"album\")', 5, 0)")?
         }
         let s = SqliteAppStore.open(dir.path(), app)?
         defer s.close()
@@ -214,9 +214,9 @@ test "a database and a registry of the version before get what they lack when th
         assert "${[r.id.clone() for r in all.rows]} ${all.after}" == "[early, late, n] 3"
         let r = SqliteRegistry.open(dir.path())?
         defer r.close()
-        assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "@temper.app(\"album\")", admitted_at: 5 })
+        assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "@temper.automaton(\"album\")", admitted_at: 5 })
         // The version that stood when versions began to be kept is the first of them.
-        assert r.versions("album")? == [Version { version: 1, bundle_hash: "b", source: "@temper.app(\"album\")", modules: "{}", admitted_at: 5, surface_version: 0 }]
+        assert r.versions("album")? == [Version { version: 1, bundle_hash: "b", source: "@temper.automaton(\"album\")", modules: "{}", admitted_at: 5, surface_version: 0 }]
         assert surface_story(mut r)? == "none 1 2 2 text/css b{} 30 2 2 none none"
     }
 }
@@ -226,7 +226,7 @@ priv fn surface_story(mut r: SqliteRegistry) -> str needs { std.sys.Fs } fails {
     let said: Vec<str> = [if r.surface("album")?.is_none() { "none" } else { "one" }]
     said.push("${r.put_surface("album", "<p>1", "text/html", 20)? ?? 0} ${r.put_surface("album", "b{}", "text/css", 30)? ?? 0}")
     if r.surface("album")? is .Some(it) { said.push("${it.version} ${it.content_type} ${it.body} ${it.updated_at}") }
-    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "@temper.app(\"album\")", admitted_at: 6, modules: "{\"m\":\"x\"}" }, .Some(1))?
+    let _ = r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "@temper.automaton(\"album\")", admitted_at: 6, modules: "{\"m\":\"x\"}" }, .Some(1))?
     said.push("${r.find("album")?.map({ move a => a.surface_version }) ?? 0} ${r.surface("album")?.map({ move it => it.version }) ?? 0}")
     // Nobody takes another tenant's automaton over, whatever version they know.
     if r.put(Automaton { name: "album", version: 3, bundle_hash: "d", spec_source: "", admitted_at: 7, tenant: "f00d" }, .Some(2))? { said.push("taken") }

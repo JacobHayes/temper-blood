@@ -9,7 +9,7 @@ pub fn parse_blood(source: str, version: u64) -> Result<temper_ir.AppIr, ParseEr
     }
 }
 
-/// Rewrites the automaton name of a Blood spec (updating `@temper.app(...)` or prepending one).
+/// Rewrites the automaton name of a Blood spec (updating `@temper.automaton(...)` or prepending one).
 priv fn rename_blood_spec(source: str, name: str) -> str fails { ParseError } {
     let toks = blood_lex(source)?
     for i in 0..toks.len() {
@@ -17,15 +17,15 @@ priv fn rename_blood_spec(source: str, name: str) -> str fails { ParseError } {
             && i + 4 < toks.len()
             && toks[i + 1].kind is .Ident("temper")
             && toks[i + 2].kind == .Dot
-            && toks[i + 3].kind is .Ident("app")
+            && toks[i + 3].kind is .Ident("automaton")
             && toks[i + 4].kind == .LParen
         {
             let j = i + 5
-            // Positional string: `@temper.app("old", ...)`
+            // Positional string: `@temper.automaton("old", ...)`
             if j < toks.len() && toks[j].kind is .Str(_) {
                 return "${source[..toks[j].from]}\"$name\"${source[toks[j].to..]}"
             }
-            // Named string: `@temper.app(..., name: "old", ...)`
+            // Named string: `@temper.automaton(..., name: "old", ...)`
             let depth: u64 = 1
             while j < toks.len() && depth > 0 {
                 if toks[j].kind == .LParen { depth += 1 }
@@ -36,11 +36,11 @@ priv fn rename_blood_spec(source: str, name: str) -> str fails { ParseError } {
                 }
                 j += 1
             }
-            // `@temper.app(...)` with no name arg yet
+            // `@temper.automaton(...)` with no name arg yet
             return "${source[..toks[i + 5].from]}\"$name\", ${source[toks[i + 5].from..]}"
         }
     }
-    "@temper.app(\"$name\")\n$source"
+    "@temper.automaton(\"$name\")\n$source"
 }
 
 // ---- Standalone policy & temporal statement parser (used by live guardrails & @temper.policy_stmt)
@@ -396,7 +396,7 @@ priv fn bs_parse_who(mut p: BsParser) -> temper_ir.Who fails { ParseError } {
         },
         "person" | "CallerPerson" => .CallerPerson,
         "agent" | "CallerAgent" => .CallerAgent,
-        "app" | "CallerApp" => .CallerApp,
+        "automaton" | "CallerApp" => .CallerApp,
         "platform" | "CallerPlatform" => .CallerPlatform,
         "hook" | "CallerHook" => .CallerHook,
         "anonymous" | "CallerAnonymous" => .CallerAnonymous,
@@ -405,7 +405,7 @@ priv fn bs_parse_who(mut p: BsParser) -> temper_ir.Who fails { ParseError } {
 }
 
 priv fn bs_parse_what(mut p: BsParser) -> temper_ir.What fails { ParseError } {
-    if p.eat_word("app") {
+    if p.eat_word("automaton") {
         if p.eat_word("read") {
             let part = bs_parse_app_part(mut p)?
             return .ReadsOfApp(part)

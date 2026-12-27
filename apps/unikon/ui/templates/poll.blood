@@ -1,6 +1,6 @@
-@temper.app(name: "automaton_name")
-@temper.statement("permit person on app propose")
-@temper.statement("permit person on app deploy")
+@temper.automaton(name: "automaton_name")
+@temper.statement("permit person on automaton propose")
+@temper.statement("permit person on automaton deploy")
 @temper.statement("permit person on Poll moves [ask, vote, decide]")
 @temper.statement("permit person on Poll read *")
 

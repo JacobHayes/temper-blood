@@ -1,11 +1,11 @@
 // UniKon as an automaton. The catalog says which automatons there are and at which version, a proposal is a change
 // that someone asks for while an automaton runs, and a workspace is the room its people are in.
-@temper.app(name: "unikon", roles: ["owner"])
+@temper.automaton(name: "unikon", roles: ["owner"])
 // Whoever changes UniKon changes what everyone sees, so that is its owner's.
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 @temper.statement("permit person on CatalogEntry moves [register, evolve_entry, archive, restore]")
 @temper.statement("permit person on Proposal moves [propose, mark_applied, mark_refused]")
 @temper.statement("permit person on Workspace moves [open_workspace, join_room, leave_room, post_pulse]")

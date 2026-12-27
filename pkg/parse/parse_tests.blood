@@ -88,8 +88,8 @@ test "a comment and spacing change nothing" {
 
 /// One automaton with every form the fixtures leave out.
 const DESK: str = r#"
-@temper.app(name: "desk", roles: ["owner"], groups: ["staff"], agent_kinds: ["judge", "clerk"])
-@temper.import(alias: "checker", app: "verifier", moves: ["Claim.check"])
+@temper.automaton(name: "desk", roles: ["owner"], groups: ["staff"], agent_kinds: ["judge", "clerk"])
+@temper.import(alias: "checker", automaton: "verifier", moves: ["Claim.check"])
 @temper.module(name: "score", source_hash: "aa11", form: Pure, input: "ScoreIn", answer: "ScoreOut")
 @temper.module(name: "sweep", source_hash: "bb22", form: Calling, egresses: ["api"])
 @temper.module(name: "sign", source_hash: "cc33", form: Signing)
@@ -118,15 +118,15 @@ const DESK: str = r#"
 @temper.statement("permit group(staff) on Ticket moves [open]")
 @temper.statement("permit person on Ticket moves [close] when is_mine")
 @temper.statement("permit agent_kind(judge) on Ticket read [phase, tries]")
-@temper.statement("permit app on Ticket moves [close]")
-@temper.statement("permit platform on app read_proposals")
-@temper.statement("permit hook on app set_approver")
-@temper.statement("permit agent on app set_envelope")
-@temper.statement("permit role(owner) on app set_standing_policy")
-@temper.statement("forbid anonymous on app hold")
-@temper.statement("forbid anonymous on app rename")
-@temper.statement("forbid anonymous on app delete")
-@temper.statement("forbid anonymous on app write_vault_key")
+@temper.statement("permit automaton on Ticket moves [close]")
+@temper.statement("permit platform on automaton read_proposals")
+@temper.statement("permit hook on automaton set_approver")
+@temper.statement("permit agent on automaton set_envelope")
+@temper.statement("permit role(owner) on automaton set_standing_policy")
+@temper.statement("forbid anonymous on automaton hold")
+@temper.statement("forbid anonymous on automaton rename")
+@temper.statement("forbid anonymous on automaton delete")
+@temper.statement("forbid anonymous on automaton write_vault_key")
 
 pub struct ScoreIn {
     pub tries: i64,
@@ -349,7 +349,7 @@ test "a temporal clause that isn't one is refused" {
 
 /// A small whole automaton to break in one place at a time.
 const LAMP: str = r#"
-@temper.app(name: "lamps", roles: ["owner"])
+@temper.automaton(name: "lamps", roles: ["owner"])
 @temper.secret(name: "hub_key")
 @temper.egress(
     name: "hub",
@@ -422,7 +422,7 @@ test "broken syntax is refused" {
 
 test "a file that stops short is refused, counting characters and not bytes" {
     assert parse_spec("", 1) is .Err(_)
-    assert parse_spec("@temper.app(\"a\")\n// é\npub struct X {", 1) is .Err(_)
+    assert parse_spec("@temper.automaton(\"a\")\n// é\npub struct X {", 1) is .Err(_)
     assert parse_spec("/* é */ \"é", 1) is .Err(_)
 }
 
@@ -529,7 +529,7 @@ test "an automaton gets another name, and nothing else of its source changes" {
             assert renamed(made, was)? == source
             for bad in ["", "two words", "9lives", "a::b", "a-b", "a {"] { assert renamed(source, bad).is_err() }
         }
-        assert (renamed("// é\n@temper.app(\"é\")", "x")).is_err()
+        assert (renamed("// é\n@temper.automaton(\"é\")", "x")).is_err()
         assert (renamed("not a spec", "x")).is_err()
         assert (renamed("app", "x")).is_err()
     }
@@ -538,7 +538,7 @@ test "an automaton gets another name, and nothing else of its source changes" {
 
 test "egress params bracket-map, per-request headers, and extract specs parse and hash cleanly" {
     let base = r#"
-@temper.app(name: "tl", roles: ["owner"])
+@temper.automaton(name: "tl", roles: ["owner"])
 @temper.secret("tl_key")
 @temper.egress(
     name: "tl_api",
@@ -550,8 +550,8 @@ test "egress params bracket-map, per-request headers, and extract specs parse an
     secrets: ["tl_key"],
     params: [header_tl_key: "Authorization", prefix_tl_key: "Bearer "],
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Box moves [create, created, failed]")
 @temper.statement("permit role(owner) on Box read *")
 

@@ -8,7 +8,7 @@ An app is one text: its things (`record`), the places each can be in (`status`),
 ## A whole app
 
 ```blood loans
-@temper.app("loans", summary: "Things people lend each other, and when they are due back.", roles: ["owner"])
+@temper.automaton("loans", summary: "Things people lend each other, and when they are due back.", roles: ["owner"])
 
 @temper.policy(name: "is_lender", when: "resource.lender == principal")
 @temper.policy(name: "is_borrower", when: "resource.borrower == principal")
@@ -58,7 +58,7 @@ impl Loan {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn fall_due(mut self, ctx: temper.Ctx) fails { LoanErr } {
         if self.status != LoanStatus.Lent { fail LoanErr.NotLent }
         if !ctx.by_timer() { fail LoanErr.TimerOnly }

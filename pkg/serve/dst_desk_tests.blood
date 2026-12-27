@@ -12,8 +12,8 @@ priv const PAY_CAP: u64 = 3
 priv const PAY_RULE: str = "forbid person on Job move [pay] when temporal count(Job.pay, within 10s) >= 3"
 
 priv const DESK: str = r#"
-@temper.app(name: "@NAME@", roles: ["owner"])
-@temper.import(alias: "other", app: "@OTHER@", moves: ["Job.hear"])
+@temper.automaton(name: "@NAME@", roles: ["owner"])
+@temper.import(alias: "other", automaton: "@OTHER@", moves: ["Job.hear"])
 @temper.egress(
     name: "bank",
     scheme: "http",
@@ -33,11 +33,11 @@ priv const DESK: str = r#"
     idempotent: false,
     at_most_once: true,
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Job moves [open, add, arm, tell, write, ask_bank, send_mail, pay, shut]")
 @temper.statement("permit role(owner) on Job read *")
-@temper.statement("permit app on Job moves [fire, count, hear, told_it, not_told, bank_yes, bank_no, bank_unsure, mail_out, mail_lost]")
+@temper.statement("permit automaton on Job moves [fire, count, hear, told_it, not_told, bank_yes, bank_no, bank_unsure, mail_out, mail_lost]")
 
 pub enum JobPhase {
     Open,

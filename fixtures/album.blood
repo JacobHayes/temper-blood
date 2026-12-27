@@ -1,8 +1,8 @@
 // Photos whose picture staff send and guests may only read the title of, and memos, which have no file.
-@temper.app(name: "album", roles: ["owner"], groups: ["staff", "guests"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app delete")
+@temper.automaton(name: "album", roles: ["owner"], groups: ["staff", "guests"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton delete")
 @temper.statement("permit group(staff) on Photo moves [open, show, shut]")
 @temper.statement("permit group(staff) on Memo moves [keep, drop]")
 @temper.statement("permit group(staff) on Photo read *")

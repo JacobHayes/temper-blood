@@ -31,9 +31,9 @@ priv fn with_note(source: str) -> str needs { std.test.Asserts } {
 
 /// Records that write to each other and to themselves, with a field not everyone may read.
 const NOTES: str = r#"
-@temper.app(name: "notes", roles: ["owner"], agent_kinds: ["judge"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "notes", roles: ["owner"], agent_kinds: ["judge"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Note moves [open, tell, hear, count, told_it, not_told, close]")
 @temper.statement("permit person on Note read [phase, heard, counted, told, untold]")
 @temper.statement("permit agent_kind(judge) on Note read *")
@@ -503,8 +503,8 @@ test "each path means one thing" {
     let caller = Caller { person: .Some("rita"), roles: ["owner", "staff"] }
     let place = Place { app: "w", record: "Probe", id: "a/b:c" }
     assert meaning("GET", "/health", [], "") == .Ok(.Health) && meaning("GET", "/status", [], "") == .Ok(.Status) && meaning("POST", "/status", [], "") == .Err(405)
-    assert meaning("POST", "/apps", [], "@temper.app(\"x\")") == .Ok(.Admit { source: "@temper.app(\"x\")" })
-    assert meaning("POST", "/apps", [], "{\"source\":\"@temper.app(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.app(\"x\")" })
+    assert meaning("POST", "/apps", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
+    assert meaning("POST", "/apps", [], "{\"source\":\"@temper.automaton(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
     assert meaning("GET", "/apps/w/sheet", [], "") == .Ok(.Sheet { app: "w" })
     assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\"}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone() })
     assert meaning("GET", "/apps/w/Probe/a%2Fb:c", as_owner, "") == .Ok(.Tell { place: place.clone(), command: .Read { caller: caller.clone() } })
@@ -523,7 +523,7 @@ test "each path means one thing" {
 
 test "an automaton is found under both of its paths" {
     for (method, rest, body) in [
-        ("POST", "", "@temper.app(\"x\")")
+        ("POST", "", "@temper.automaton(\"x\")")
         ("GET", "/w/sheet", "")
         ("GET", "/w/$$sheet", "")
         ("GET", "/w/openapi.json", "")
@@ -542,7 +542,7 @@ test "an automaton is found under both of its paths" {
     ] {
         assert meaning(method, "/automatons$rest", [], body) == meaning(method, "/apps$rest", [], body)
     }
-    assert meaning("POST", "/automatons", [], "@temper.app(\"x\")") == .Ok(.Admit { source: "@temper.app(\"x\")" })
+    assert meaning("POST", "/automatons", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
     assert meaning("DELETE", "/tenants/t/automatons/w", [], "") == .Ok(.Retire { app: "w", caller: Caller {} })
 }
 

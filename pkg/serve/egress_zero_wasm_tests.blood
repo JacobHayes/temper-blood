@@ -9,7 +9,7 @@ namespace temper_serve
 const TL_SECRET: str = "tl_live_secret_98765"
 
 const TENSORLAKE_APP: str = r#"
-@temper.app(name: "tl_demo", roles: ["owner"])
+@temper.automaton(name: "tl_demo", roles: ["owner"])
 @temper.secret("tl_api_key")
 @temper.egress(
     name: "tl_control",
@@ -31,8 +31,8 @@ const TENSORLAKE_APP: str = r#"
     secrets: ["tl_api_key"],
     params: { header_tl_api_key: "Authorization", prefix_tl_api_key: "Bearer " },
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Sandbox moves [create, created, copy, copied, reconcile, reconciled, reconcile_nonzero, delete, delete_gone, delete_failed, mark_failed]")
 @temper.statement("permit role(owner) on Sandbox read *")
 
@@ -409,7 +409,7 @@ test "end-to-end zero-WASM Tensorlake lifecycle: create, nested copy, SSE reconc
 test "explicit signer with params under RunnerConfig.Disabled sends Bearer auth and 0-arg on_err still settles on non-2xx" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let spec = r#"
-@temper.app(name: "explicit_signer_demo", roles: ["owner"])
+@temper.automaton(name: "explicit_signer_demo", roles: ["owner"])
 @temper.module(name: "bearer", source_hash: "", form: Signing)
 @temper.secret("tl_api_key")
 @temper.egress(
@@ -423,8 +423,8 @@ test "explicit signer with params under RunnerConfig.Disabled sends Bearer auth 
     secrets: ["tl_api_key"],
     params: [header_tl_api_key: "Authorization", prefix_tl_api_key: "Bearer "],
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Job moves [start, done, failed]")
 @temper.statement("permit role(owner) on Job read *")
 

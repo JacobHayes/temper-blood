@@ -5,7 +5,7 @@ namespace temper_serve
 /// A parcel is sent by a module that asks a courier. The courier's egress is signed for with a secret, and a second egress
 /// is not the module's.
 const PARCELS: str = r#"
-@temper.app(name: "parcels", roles: ["owner"])
+@temper.automaton(name: "parcels", roles: ["owner"])
 @temper.module(name: "carrier", source_hash: "", form: Calling, egresses: ["courier"], input: "CarrierIn", answer: "CarrierOut")
 @temper.module(name: "bearer", source_hash: "", form: Signing)
 @temper.secret("shop_key")
@@ -31,8 +31,8 @@ const PARCELS: str = r#"
     idempotent: false,
     at_most_once: true,
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Parcel moves [send, sent, lost, unsure]")
 @temper.statement("permit role(owner) on Parcel read *")
 

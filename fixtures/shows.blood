@@ -1,8 +1,8 @@
-@temper.app(name: "shows", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.automaton(name: "shows", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 @temper.statement("permit person on Show moves [open, sell, close_sales, cancel]")
 @temper.statement("permit person on Show read *")
 

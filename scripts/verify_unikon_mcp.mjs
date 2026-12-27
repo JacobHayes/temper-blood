@@ -165,7 +165,7 @@ async function follow(query, { token = ADA, after } = {}) {
 
 const SHOP = fs.readFileSync(path.join(ROOT, "fixtures/order.blood"), "utf8");
 /** The same shop with a step that forgets a rule: it takes more off an order than is in it. */
-const BROKEN = SHOP.replace('@temper.app("shop"', '@temper.app("leaky"').replace("    @temper.action(timer:", `    @temper.action
+const BROKEN = SHOP.replace('@temper.automaton("shop"', '@temper.automaton("leaky"').replace("    @temper.action(timer:", `    @temper.action
     @temper.permit("is_owner || is_admin")
     pub fn discount(mut self, cents: i64) fails { OrderErr } {
         if self.status != OrderStatus.Draft { fail OrderErr.NotDraft }
@@ -174,7 +174,7 @@ const BROKEN = SHOP.replace('@temper.app("shop"', '@temper.app("leaky"').replace
 
     @temper.action(timer:`);
 const NOTES = fs.readFileSync(path.join(ROOT, "fixtures/notes.blood"), "utf8");
-const LETTERS = `@temper.app("letters_desk", roles: ["owner"])
+const LETTERS = `@temper.automaton("letters_desk", roles: ["owner"])
 @temper.module(name: "letters", source_hash: "@letters.blood", form: Pure)
 
 @derive(temper.Entity)
@@ -203,7 +203,7 @@ impl Word {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn counted(mut self, letters: i64) fails { WordErr } {
         if self.status != WordStatus.Open { fail WordErr.NotOpen }
         self.letters = letters
@@ -211,7 +211,7 @@ impl Word {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn failed(mut self) fails { WordErr } {
         if self.status != WordStatus.Open { fail WordErr.NotOpen }
         self.status = WordStatus.Failed
@@ -229,8 +229,8 @@ pub fn call(envelope: str) -> str {
 `;
 
 /** An app that another service knocks at, and the module that checks the service's signature. */
-const INBOX = `@temper.app("inbox", summary: "What another service tells this app.", roles: ["owner"])
-@temper.policy_stmt("permit role(\\"owner\\") on app write_vault_key")
+const INBOX = `@temper.automaton("inbox", summary: "What another service tells this app.", roles: ["owner"])
+@temper.policy_stmt("permit role(\\"owner\\") on automaton write_vault_key")
 @temper.module(name: "check", source_hash: "@check.blood", form: Verifying)
 @temper.secret("signing_key")
 @temper.ingress(name: "orders", path: "/orders", verifier: "check", secrets: ["signing_key"], record: Note, move: hear)
@@ -421,7 +421,7 @@ try {
     const { automatons } = (await direct("/status")).json;
     for (const [what, token] of [["missing", ""], ["forged", FORGED], ["expired", EXPIRED], ["changed", raised], ["nonsense", "x"]]) {
       const theirs = token ? await direct("/status", { token }) : null;
-      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace('@temper.app("shop"', '@temper.app("evil"') } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
+      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace('@temper.automaton("shop"', '@temper.automaton("evil"') } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
         ["construction_manual", {}], ["app_history", { app: "shop" }], ["app_history", { app: "shop", record: "o1" }], ["app_history", { app: "shop", versions: true }], ["replicate_app", { from: "shop", name: "evil" }], ["delete_app", { app: "shop" }], ["set_app_hook", { app: "shop", hook: "orders" }]]) {
         const answer = await rpc("tools/call", { name, arguments: args }, { token });
         assert.equal(answer.status, 401, `${what} ${name}: ${answer.text.slice(0, 300)}`);
@@ -482,7 +482,7 @@ try {
     assert.equal((await refuses("guard", "use_app", order({ id: "k1", move: "add_item", input: { amount_cents: 0 } }))).reason, "An item costs something.");
     const stale = await rpc("tools/call", { name: "evolve_app", arguments: { app: "shop", base, temper: { spec: SHOP } } });
     assert.equal(stale.json.result.structuredContent.status, 409);
-    await refuses("RuleViolated", "evolve_app", { app: "shop", base: 2, temper: { spec: BROKEN.replace('@temper.app("leaky"', '@temper.app("shop"') } });
+    await refuses("RuleViolated", "evolve_app", { app: "shop", base: 2, temper: { spec: BROKEN.replace('@temper.automaton("leaky"', '@temper.automaton("shop"') } });
     assert.equal((await does("evolve_app", { app: "shop", restore: 1 })).version, 3);
     assert.equal((await refuses("guard", "use_app", order({ id: "k1", move: "add_item", input: { amount_cents: 0 } }))).reason, "OrderErr.InvalidAmount");
     assert.equal((await does("inspect_app", { app: "shop" })).things[0].records, 2);
@@ -822,7 +822,7 @@ try {
   });
   await check("construct_app, timed", async () => {
     const took = [];
-    for (let i = 0; i < 20; i += 1) took.push((await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace('@temper.app("shop"', `@temper.app("shop_${i}"`) } }, { quiet: true })).ms);
+    for (let i = 0; i < 20; i += 1) took.push((await rpc("tools/call", { name: "construct_app", arguments: { temper: SHOP.replace('@temper.automaton("shop"', `@temper.automaton("shop_${i}"`) } }, { quiet: true })).ms);
     took.sort((a, b) => a - b);
     return `p50 ${took[10].toFixed(1)} ms, p95 ${took[18].toFixed(1)} ms, 20 apps`;
   });

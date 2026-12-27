@@ -46,7 +46,7 @@ test "parse_blood lowers order.blood fixture with predicate, timer, policies, an
 
 test "parse_blood rejects unknown field and first-move self references" {
     let bad = """
-    @temper.app("broken", roles: ["owner"])
+    @temper.automaton("broken", roles: ["owner"])
 
     @derive(temper.Entity)
     pub struct Item {
@@ -72,7 +72,7 @@ test "parse_blood rejects unknown field and first-move self references" {
 /// A spec of one record type with `inside` methods in `impl Item`.
 priv fn spec_with(inside: str, struct_attrs: str = "") -> str {
     """
-    @temper.app("small", roles: ["owner"])
+    @temper.automaton("small", roles: ["owner"])
 
     @derive(temper.Entity)
     @temper.permit_read("role(\\"owner\\")")
@@ -105,7 +105,7 @@ pub fn create(qty: i64) -> Item {
 
 test "parse_spec rejects Blood WASM modules and non-spec text" {
     assert parse_spec("namespace module\npub fn call(envelope: str) -> str { \"{}\" }", 1) is .Err(_)
-    assert parse_spec("// @temper.app(\"x\")", 1) is .Err(_)
+    assert parse_spec("// @temper.automaton(\"x\")", 1) is .Err(_)
     assert parse_spec("/* @derive(temper.Entity)", 1) is .Err(_)
     assert parse_spec("", 1) is .Err(_)
 }
@@ -149,7 +149,7 @@ test "numbers and nesting past what fits are refused, not wrapped round" {
     assert !trouble_with("$MAKE\n@temper.invariant\npub fn deep(self) -> bool { true$long }").is_empty()
     let options = "Option<".repeat(5_000)
     let bad_ty = """
-    @temper.app("deep", roles: ["owner"])
+    @temper.automaton("deep", roles: ["owner"])
     @derive(temper.Entity)
     pub struct Deep { pub x: $options }
     """
@@ -386,7 +386,7 @@ test "a temporal clause that says too little or too much is refused" {
 
 test "initial attribute populates initial_row" {
     let spec = r##"
-@temper.app("notes")
+@temper.automaton("notes")
 @derive(temper.Entity)
 pub struct Note {
     pub status: NoteStatus,

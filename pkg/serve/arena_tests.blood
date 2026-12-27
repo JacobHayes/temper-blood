@@ -81,7 +81,7 @@ test "a move by itself is made as whoever set it off, or on the automaton's acco
     for (rule, told) in [
         ("@temper.statement(\"permit role(owner) on Hall moves [report]\")", true)
         ("@temper.statement(\"permit agent on Hall moves [report]\")", false)
-        ("$line\n@temper.statement(\"forbid app on Hall moves [report]\")", false)
+        ("$line\n@temper.statement(\"forbid automaton on Hall moves [report]\")", false)
         ("$line\n@temper.statement(\"forbid person on Hall moves [report]\")", false)
     ] {
         provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {

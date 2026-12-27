@@ -308,7 +308,7 @@ test "a key that a node was given by its paths is in no answer, error, log or da
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         let app: str = "given_inbox"
-        let source = edited(INBOX, "@temper.app(name: \"inbox\"", "@temper.app(name: \"$app\"")
+        let source = edited(INBOX, "@temper.automaton(name: \"inbox\"", "@temper.automaton(name: \"$app\"")
         for at in stores_there()? {
             let sql = dir.join("sql")?
             let a = node("a", at, sql)?

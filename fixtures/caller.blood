@@ -1,5 +1,5 @@
 // A question sent out through a signed egress, one that comes in through an ingress, and a module between.
-@temper.app("caller", roles: ["owner"])
+@temper.automaton("caller", roles: ["owner"])
 
 @temper.module(name: "target_signer", source_hash: "a7c91e04b51288f0", form: Signing)
 @temper.module(name: "hook_auth", source_hash: "b7c91e04b51288f0", form: Verifying)
@@ -60,7 +60,7 @@ impl Ask {
     }
 
     @temper.action
-    @temper.permit("role(\"owner\") || app || hook")
+    @temper.permit("role(\"owner\") || automaton || hook")
     pub fn hear(mut self, note: str) fails { AskErr } {
         if self.status != AskStatus.Open { fail AskErr.InvalidState }
         self.note = note
@@ -80,14 +80,14 @@ impl Ask {
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn answered(mut self) fails { AskErr } {
         if self.status != AskStatus.Sent { fail AskErr.InvalidState }
         self.status = AskStatus.Done
     }
 
     @temper.action
-    @temper.permit("app")
+    @temper.permit("automaton")
     pub fn failed(mut self) fails { AskErr } {
         if self.status != AskStatus.Open && self.status != AskStatus.Sent { fail AskErr.InvalidState }
         self.status = AskStatus.Failed

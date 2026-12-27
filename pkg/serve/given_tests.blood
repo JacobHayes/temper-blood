@@ -254,7 +254,7 @@ test "roles, verdicts and versions hold on every node of either database" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-given")?
         defer std.r#test.TempDir.close(move dir)?
-        let source = edited(fixture("notes")?, "@temper.app(name: \"notes\"", "@temper.app(name: \"${NAMES[0]}\"")
+        let source = edited(fixture("notes")?, "@temper.automaton(name: \"notes\"", "@temper.automaton(name: \"${NAMES[0]}\"")
         for at in stores_there()? {
             let a = node("a", at, dir.join("sql")?)?
             defer Engine.close(move a)
@@ -336,7 +336,7 @@ test "a client is told of a change as it happens on either node, and of nothing 
         let dir = std.r#test.TempDir.with_prefix("temper-changes")?
         defer std.r#test.TempDir.close(move dir)?
         let app: str = CHANGING
-        let source = edited(fixture("notes")?, "@temper.app(name: \"notes\"", "@temper.app(name: \"$app\"")
+        let source = edited(fixture("notes")?, "@temper.automaton(name: \"notes\"", "@temper.automaton(name: \"$app\"")
         for at in stores_there()? {
             let b = node("b", at, dir.join("sql")?)?
             defer Engine.close(move b)

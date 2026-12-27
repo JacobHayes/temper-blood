@@ -36,7 +36,7 @@ Boxes and spheres are for the first hour, to find out if it is fun. What ships h
 Small models go in the page as `data:`. Larger ones, up to 8 MiB, go in a record that holds a file:
 
 ```blood models
-@temper.app("models", summary: "The 3D models a page draws, each checked before it is used.", roles: ["owner"])
+@temper.automaton("models", summary: "The 3D models a page draws, each checked before it is used.", roles: ["owner"])
 
 @derive(temper.Entity)
 @temper.permit_read("person")

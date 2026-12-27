@@ -215,7 +215,7 @@ const V2 = changed(V1, [
 ]);
 /** Those who read only `mark` may read nothing any more. */
 const V3 = changed(V2, [[`@temper.statement("permit group(others) on Note read [mark]")\n`, ""]]);
-const named = (source, app) => changed(source, [['@temper.app(name: "notes"', `@temper.app(name: "${app}"`]]);
+const named = (source, app) => changed(source, [['@temper.automaton(name: "notes"', `@temper.automaton(name: "${app}"`]]);
 
 const spread = (all) => { const s = [...all].sort((a, b) => a - b); const at = (p) => s[Math.min(s.length - 1, Math.floor(s.length * p))]; return { p50: at(0.5), p95: at(0.95), max: s[s.length - 1] }; };
 const inMs = ({ p50, p95, max }) => `median ${p50.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms, max ${max.toFixed(2)} ms`;

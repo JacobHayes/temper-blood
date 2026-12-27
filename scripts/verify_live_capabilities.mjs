@@ -100,7 +100,7 @@ const egressServer = http.createServer((req, res) => {
   res.end(JSON.stringify({ score: 98, cost: 0 }));
 });
 
-const fixture = (name, called) => fs.readFileSync(path.join(ROOT, `fixtures/${name}.blood`), "utf8").replace(`@temper.app(name: "${name}"`, `@temper.app(name: "${called}"`);
+const fixture = (name, called) => fs.readFileSync(path.join(ROOT, `fixtures/${name}.blood`), "utf8").replace(`@temper.automaton(name: "${name}"`, `@temper.automaton(name: "${called}"`);
 const [portA, portB, portGate] = [await freePort(), await freePort(), await freePort()];
 const A = `http://127.0.0.1:${portA}`, B = `http://127.0.0.1:${portB}`, GATE = `http://127.0.0.1:${portGate}`;
 const WAYS = [

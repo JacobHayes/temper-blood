@@ -296,7 +296,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
         l.entity_row_types.insert(s.name.clone(), .TRecord(rfields))
     }
 
-    // App-level attributes: @temper.app, @temper.secret, @temper.egress, @temper.ingress, @temper.module
+    // Automaton-level attributes: @temper.automaton, @temper.secret, @temper.egress, @temper.ingress, @temper.module
     let app_name = ""
     let app_summary = ""
     let global_policies: Vec<BNamedPolicy> = []
@@ -305,7 +305,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
     let assert_never_attrs: Vec<BAttr> = []
 
     for a in all_attrs {
-        if battr_is2(a, "temper", "app") {
+        if battr_is2(a, "temper", "automaton") {
             if battr_first_pos(a) is .Some(v) && bval_as_name(v) is .Some(n) { app_name = n }
             if battr_named(a, "name") is .Some(v) && bval_as_name(v) is .Some(n) { app_name = n }
             if battr_named(a, "summary") is .Some(v) && bval_as_str(v) is .Some(s) { app_summary = s }
@@ -347,6 +347,8 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             policy_stmt_attrs.push(a.clone())
         } else if battr_is2(a, "temper", "assert_never") {
             assert_never_attrs.push(a.clone())
+        } else if battr_is2(a, "temper", "app") {
+            fail wrong(a.pos, "`@temper.app` was renamed to `@temper.automaton`")
         }
     }
 
@@ -361,13 +363,13 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
         }
     }
 
-        // Derive app_name if @temper.app omitted (last stateful entity snake_case, matching temperB)
+    // Derive app_name if @temper.automaton omitted (last stateful entity snake_case)
     if app_name.is_empty() {
         let last = ""
         for s in entity_structs {
             if l.stateful_entities.contains(s.name) { last = s.name.clone() }
         }
-        app_name = if last.is_empty() { "app" } else { bl_to_snake(last) }
+        app_name = if last.is_empty() { "automaton" } else { bl_to_snake(last) }
     }
 
     // Lower each stateful entity struct + its impl blocks
@@ -659,8 +661,8 @@ priv fn bl_lower_import(a: BAttr) -> temper_ir.ImportDecl fails { ParseError } {
         .None => match battr_first_pos(a) { .Some(v) => bval_as_name(v), .None => .None },
     }
     let .Some(alias) = alias_opt else { fail wrong(a.pos, "`@temper.import` requires `alias`") }
-    let app_opt: Option<str> = match battr_named(a, "app") { .Some(v) => bval_as_name(v), .None => .None }
-    let .Some(app) = app_opt else { fail wrong(a.pos, "`@temper.import` requires `app`") }
+    let app_opt: Option<str> = match battr_named(a, "automaton") { .Some(v) => bval_as_name(v), .None => .None }
+    let .Some(app) = app_opt else { fail wrong(a.pos, "`@temper.import` requires `automaton`") }
     let moves: Vec<temper_ir.ImportedMove> = []
     if battr_named(a, "moves") is .Some(v) {
         let .Some(items) = bval_as_str_list(v) else { fail wrong(a.pos, "`moves` must be a list of `Record.move` strings") }
@@ -4276,7 +4278,7 @@ priv fn bl_classify_who_expr(e: BExpr, mut l: BLower) -> Option<temper_ir.Who> {
         },
         .Ident("person") => .Some(.CallerPerson),
         .Ident("agent") => .Some(.CallerAgent),
-        .Ident("app") => .Some(.CallerApp),
+        .Ident("automaton") => .Some(.CallerApp),
         .Ident("hook") => .Some(.CallerHook),
         .Ident("platform") => .Some(.CallerPlatform),
         .Ident("anonymous") => .Some(.CallerAnonymous),

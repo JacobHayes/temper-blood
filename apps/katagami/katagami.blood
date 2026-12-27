@@ -12,24 +12,24 @@
 // A slug is for people to read. Nothing here can see that another item has the same one, so a reader that looks one up
 // by its slug has to expect several, and a curator to notice. Submitting an item opens a Submission, which tells the item
 // its id, and the decision closes it. The pending ones are the curators' queue for all kinds.
-@temper.app(
+@temper.automaton(
     name: "katagami",
     summary: "Katagami's design commons: styles, recipes, characters and dresses, each reviewed before it is public.",
     roles: ["owner", "curator"],
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 // A submission is only ever moved by its item. Whoever sent it in sees how it went, and curators see them all.
-@temper.statement("permit app on Submission moves [open, accept, decline, take_back]")
+@temper.statement("permit automaton on Submission moves [open, accept, decline, take_back]")
 @temper.statement("permit person on Submission read * when is_submitter")
 @temper.statement("permit agent on Submission read * when is_submitter")
 @temper.statement("permit role(curator) on Submission read *")
 @temper.statement("permit role(owner) on Submission read *")
 // Every kind of item: a person or their agent makes and submits their own, curators decide, and all may read what
 // is published. The public isn't told who the author is by id, or what curators wrote.
-@temper.statement("permit app on Ingredient moves [link]")
+@temper.statement("permit automaton on Ingredient moves [link]")
 @temper.statement("permit person on Ingredient moves [create]")
 @temper.statement("permit person on Ingredient moves [edit, submit, withdraw] when is_author")
 @temper.statement("permit person on Ingredient read * when is_author")
@@ -43,7 +43,7 @@
 @temper.statement("permit anonymous on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
 @temper.statement("permit person on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
 @temper.statement("permit agent on Ingredient read [status, slug, name, summary, tags, parents, credit, made_with, kind, content, tokens, picture, version, updated_at] when is_published")
-@temper.statement("permit app on Recipe moves [link]")
+@temper.statement("permit automaton on Recipe moves [link]")
 @temper.statement("permit person on Recipe moves [create]")
 @temper.statement("permit person on Recipe moves [edit, submit, withdraw] when is_author")
 @temper.statement("permit person on Recipe read * when is_author")
@@ -57,7 +57,7 @@
 @temper.statement("permit anonymous on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
 @temper.statement("permit person on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
 @temper.statement("permit agent on Recipe read [status, slug, name, summary, tags, parents, credit, made_with, dish_url, ingredients, method, picture, version, updated_at] when is_published")
-@temper.statement("permit app on MotionStyle moves [link]")
+@temper.statement("permit automaton on MotionStyle moves [link]")
 @temper.statement("permit person on MotionStyle moves [create]")
 @temper.statement("permit person on MotionStyle moves [edit, submit, withdraw] when is_author")
 @temper.statement("permit person on MotionStyle read * when is_author")
@@ -71,7 +71,7 @@
 @temper.statement("permit anonymous on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
 @temper.statement("permit person on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
 @temper.statement("permit agent on MotionStyle read [status, slug, name, summary, tags, parents, credit, made_with, style, sample, picture, version, updated_at] when is_published")
-@temper.statement("permit app on Character moves [link]")
+@temper.statement("permit automaton on Character moves [link]")
 @temper.statement("permit person on Character moves [create]")
 @temper.statement("permit person on Character moves [edit, submit, withdraw] when is_author")
 @temper.statement("permit person on Character read * when is_author")
@@ -85,7 +85,7 @@
 @temper.statement("permit anonymous on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
 @temper.statement("permit person on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
 @temper.statement("permit agent on Character read [status, slug, name, summary, tags, parents, credit, made_with, profile, media, picture, version, updated_at] when is_published")
-@temper.statement("permit app on Dress moves [link]")
+@temper.statement("permit automaton on Dress moves [link]")
 @temper.statement("permit person on Dress moves [create]")
 @temper.statement("permit person on Dress moves [edit, submit, withdraw] when is_author")
 @temper.statement("permit person on Dress read * when is_author")

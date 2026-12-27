@@ -6,7 +6,7 @@ namespace temper_serve
 
 /// An automaton with `n` record types whose walks each go on until they have tried as much as a walk may.
 priv fn large(name: str, n: u64) -> str {
-    let text = "@temper.app(\"$name\", roles: [\"owner\"])\n"
+    let text = "@temper.automaton(\"$name\", roles: [\"owner\"])\n"
     for i in 0..n {
         text = "$text@derive(temper.Entity)\n@temper.permit_read(\"role(\\\"owner\\\")\")\npub struct Desk$i {\n    pub status: Desk${i}Status,\n    pub a: i64,\n    pub b: i64,\n    pub c: i64,\n    pub d: i64,\n}\npub enum Desk${i}Status { Open, Shut }\npub enum Desk${i}Err { Bad }\n@derive(temper.Transitions)\nimpl Desk$i {\n"
         text = "$text    @temper.permit(\"role(\\\"owner\\\")\")\n    pub fn open(a: i64) -> Desk$i fails { Desk${i}Err } {\n        if a < 0 { fail Desk${i}Err.Bad }\n        Desk$i { status: Desk${i}Status.Open, a, b: 0, c: 0, d: 0 }\n    }\n"
@@ -140,7 +140,7 @@ test "a node answers others while a worker judges a large automaton" {
             let crew = fork { do_jobs(jobs, done, bell, .Disabled) }
             let got = try {
                 let first = rounds_while(mut server, jobs, done, big, small, "POST /automatons", large("plant", 8))?
-                let next = edited(large("plant", 8), "@temper.app(\"plant\", roles: [\"owner\"])", "@temper.app(\"plant\", summary: \"v2\", roles: [\"owner\"])")
+                let next = edited(large("plant", 8), "@temper.automaton(\"plant\", roles: [\"owner\"])", "@temper.automaton(\"plant\", summary: \"v2\", roles: [\"owner\"])")
                 let second = rounds_while(mut server, jobs, done, big, small, "POST /automatons/plant/evolve", std.json.encode(Proposed { base_version: 1, source: next }))?
                 [first, second]
             }
@@ -191,7 +191,7 @@ test "a move on one node wakes who waits for it on another at once" {
         let a = pg_engine("a", config, "peers")?
         defer Engine.close(move a)
         clean_up(config, WOKEN)?
-        assert a.admit(edited(REFUNDS, "@temper.app(\"refunds\"", "@temper.app(\"$WOKEN\"")).status == 200
+        assert a.admit(edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"$WOKEN\"")).status == 200
 
         let backend = Backend.Postgres { config: pg.Config { application_name: "$WOKEN/b", ..config.clone() }, roots: tls.TrustStore.new(), timeout_ms: 5_000 }
         let peers = backend.peers()
@@ -280,7 +280,7 @@ test "a statement that takes too long is a 503, and the node goes on" {
         let a = pg_engine("a", config, "refunds_slow", 300)?
         defer Engine.close(move a)
         clean_up(config, "refunds_slow")?
-        assert a.admit(edited(REFUNDS, "@temper.app(\"refunds\"", "@temper.app(\"refunds_slow\"")).status == 200
+        assert a.admit(edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"refunds_slow\"")).status == 200
         let place = Place { app: "refunds_slow", record: "Refund", id: "r" }
         assert make(mut a, place, "ask", "", "{\"cents\":5}").status == 200
         {

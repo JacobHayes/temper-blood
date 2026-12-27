@@ -1,9 +1,9 @@
 // A kind of note that kim and lee read different halves of. A judge reads none that is sealed, by a rule
 // about the note itself.
-@temper.app(name: "notes", roles: ["owner", "scribe", "judge"], groups: ["lefts", "rights", "others"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app delete")
+@temper.automaton(name: "notes", roles: ["owner", "scribe", "judge"], groups: ["lefts", "rights", "others"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton delete")
 @temper.statement("permit role(scribe) on Note moves [write]")
 @temper.statement("permit role(scribe) on Note moves [seal] when is_writer")
 @temper.statement("permit role(scribe) on Note read *")

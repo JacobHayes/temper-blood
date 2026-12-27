@@ -7,8 +7,8 @@ priv const MINUTES: i64 = 60_000
 /// Agents approve deals: at most 5 in 5 minutes each, never one that a person has frozen since, and to close one
 /// they need a person's word on it, that nothing came after.
 priv const DEALS: str = r##"
-@temper.app("deals", roles: ["owner"])
-@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+@temper.automaton("deals", roles: ["owner"])
+@temper.policy_stmt("forbid agent on automaton deploy when temporal count(evolve, same_caller, within 10m) >= 3")
 
 @derive(temper.Entity)
 @temper.permit_read("role(\"owner\")")
@@ -71,7 +71,7 @@ impl Deal {
 "##
 
 priv fn deals(name: str = "deals", version: u64 = 1) -> temper_ir.AppIr needs { std.test.Asserts } {
-    match move temper_parse.parse_spec(DEALS.replace("@temper.app(\"deals\"", "@temper.app(\"$name\""), version) {
+    match move temper_parse.parse_spec(DEALS.replace("@temper.automaton(\"deals\"", "@temper.automaton(\"$name\""), version) {
         .Ok(app) => app,
         .Err(why) => { std.test.fail_msg("${why.line}:${why.col}: ${why.message}"); temper_ir.AppIr.new("none", "", 0) },
     }
@@ -255,7 +255,7 @@ test "a database from before events had a place gets one, and its old events cou
 }
 
 priv fn arena(name: str) -> temper_ir.AppIr needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
-    parsed(source("fixtures/arena.blood")?.replace("@temper.app(name: \"arena\"", "@temper.app(name: \"$name\""))
+    parsed(source("fixtures/arena.blood")?.replace("@temper.automaton(name: \"arena\"", "@temper.automaton(name: \"$name\""))
 }
 
 test "a rule counts for what a move sets off, and for the timers of an automaton" {

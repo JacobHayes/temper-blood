@@ -1,5 +1,5 @@
 // Pure-Blood automaton specification for a bounded counter.
-@temper.app("counter", roles: ["owner", "viewer"])
+@temper.automaton("counter", roles: ["owner", "viewer"])
 
 @derive(temper.Entity)
 @temper.permit_read("role(\"owner\")")

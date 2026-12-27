@@ -165,11 +165,11 @@ test "a source that can't be read is refused with its place" {
 
 /// A note whose rules turn on who moves it, when, and what a move may never do.
 const NOTES: str = r#"
-@temper.app(name: "notes", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.automaton(name: "notes", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 @temper.statement("permit person on Note moves [write, edit, lock]")
 
 pub enum NotePhase {
@@ -353,11 +353,11 @@ test "a move of the timer's comes from no person" {
 
 /// A rule of Bin's that breaks if a Lid sends it a weight of 0 or less.
 priv const BINS: str = r#"
-@temper.app(name: "bins", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.automaton(name: "bins", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 @temper.statement("permit person on Lid moves [add, lean]")
 @temper.statement("permit person on Bin moves [add, press]")
 
@@ -442,7 +442,7 @@ test "a rule that only a message breaks is broken where a record sends that mess
     assert [s.move_name.clone() for s in found.trace] == ["add", "press"]
 
     // What another automaton says is not known, so it may say anything.
-    let open = changed(BINS, "@temper.statement(\"permit person on Bin", "@temper.statement(\"permit app on Bin moves [press]\")\n@temper.statement(\"permit person on Bin")
+    let open = changed(BINS, "@temper.statement(\"permit person on Bin", "@temper.statement(\"permit automaton on Bin moves [press]\")\n@temper.statement(\"permit person on Bin")
     assert admit_spec(open, 1, AdmitConfig.default()) is .Err(.RuleViolated(_))
 }
 

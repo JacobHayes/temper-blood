@@ -61,7 +61,7 @@ export async function follow(app, record, id, { origin = location.origin, token,
 The policy decides, on the server, for every move and every read. Hiding a button is only a kindness.
 
 ```blood polls
-@temper.app("polls", summary: "One question that everybody answers at once.", roles: ["owner", "host"])
+@temper.automaton("polls", summary: "One question that everybody answers at once.", roles: ["owner", "host"])
 
 @derive(temper.Entity)
 @temper.permit_read("person || agent")
@@ -123,7 +123,7 @@ impl Poll {
 }
 ```
 
-- **Sharing (Cedar style):** whatever is not permitted is refused, and a `forbid` wins. An agent is not a `person`, so permit it by itself, and to read what it moves. Share with everyone (`permit person`), with a role (`permit role("host")`) or with those a record names (`when <predicate>`). Give someone a role while the app runs with `POST /automatons/<app>/grants {"subject", "role", "expiry"}`, if the policy has `on app give_grant` for you.
+- **Sharing (Cedar style):** whatever is not permitted is refused, and a `forbid` wins. An agent is not a `person`, so permit it by itself, and to read what it moves. Share with everyone (`permit person`), with a role (`permit role("host")`) or with those a record names (`when <predicate>`). Give someone a role while the app runs with `POST /automatons/<app>/grants {"subject", "role", "expiry"}`, if the policy has `on automaton give_grant` for you.
 - **Secrets:** what a player must not see must not be sent. Permit reading by field, `read [question]`, or keep a hand of cards in a record of its own that only its owner reads.
 - **What happened before (Dogwood style):** `once(m, same_record, within 10m)`, `since(m, until, same_record)`, `previous(m, same_record)`, and `count(Poll.*, same_caller, within 1m) >= 5`. Use them for speed limits, for a yes from a second person and for a pause after a mistake.
 - **While it runs:** `POST /automatons/<app>/policies/temporal` adds one more `forbid` of that kind with no new version, to stop trouble now.

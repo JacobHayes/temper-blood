@@ -1,7 +1,7 @@
 // Pure-Blood automaton specification for an Order workflow with owner-scoped
 // reads, admin-only internal_margin redaction, durable expiration timer, and
 // provable safety invariants.
-@temper.app("shop", roles: ["owner", "admin"])
+@temper.automaton("shop", roles: ["owner", "admin"])
 
 @temper.policy(name: "is_owner", when: "resource.owner == principal")
 @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
@@ -85,7 +85,7 @@ impl Order {
     }
 
     @temper.action
-    @temper.permit("app || is_admin")
+    @temper.permit("automaton || is_admin")
     pub fn expire(mut self, ctx: temper.Ctx) fails { OrderErr } {
         if self.status != OrderStatus.Submitted { fail OrderErr.NotSubmitted }
         if !ctx.by_timer() { fail OrderErr.TimerOnly }

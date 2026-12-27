@@ -226,7 +226,7 @@ test "a bug at one number is admitted by the walk and found by the solver" {
 
 /// `b_ok` only holds while `a_ok` does, which `dip` breaks. After `dip` comes `copy`.
 const LEDGER: str = r#"
-@temper.app(name: "ledger", roles: ["owner"])
+@temper.automaton(name: "ledger", roles: ["owner"])
 @temper.statement("permit role(owner) on Ledger moves [open, copy, dip]")
 
 pub enum LedgerPhase {

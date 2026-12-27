@@ -1,9 +1,9 @@
 namespace temper_parse
 
 const CROSS_RECORD_SPEC: str = r#"
-@temper.app(name: "tensorpg", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "tensorpg", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Database moves [create, begin_delete]")
 @temper.statement("permit role(owner) on Branch moves [create, delete, mark_deleting, fork_many]")
 @temper.statement("permit role(owner) on Database read *")
@@ -162,7 +162,7 @@ test "parse_blood lowers unique keys, entity params, spawn, and bounded foreach 
 
 test "parse_blood rejects unknown field in @temper.unique" {
     let bad = """
-    @temper.app(name: "baduniq", roles: ["owner"])
+    @temper.automaton(name: "baduniq", roles: ["owner"])
     pub enum ItemStatus { Open }
 
     @derive(temper.Entity)
@@ -185,7 +185,7 @@ test "parse_blood rejects unknown field in @temper.unique" {
 
 test "parse_blood rejects mutating a read-only entity parameter" {
     let bad = """
-    @temper.app(name: "badmut", roles: ["owner"])
+    @temper.automaton(name: "badmut", roles: ["owner"])
     pub enum DbStatus { Running }
     pub enum BrStatus { Ready }
 
@@ -220,7 +220,7 @@ test "parse_blood rejects mutating a read-only entity parameter" {
 
 test "parse_blood supports 3-arg temper.spawn and rejects missing spawned fields" {
     let ok_spec = """
-    @temper.app(name: "spawn3", roles: ["owner"])
+    @temper.automaton(name: "spawn3", roles: ["owner"])
     pub enum AStatus { Live }
     pub enum BStatus { Live }
 

@@ -35,7 +35,7 @@ test "pure-Blood order.blood passes BFS admission and unbounded SMT proof" {
 test "pure-Blood spec with missing guard fails unbounded SMT proof with counterexample" {
     provide { std.sys.Host } {
         let broken = r##"
-        @temper.app("bad_counter", roles: ["owner"])
+        @temper.automaton("bad_counter", roles: ["owner"])
 
         @derive(temper.Entity)
         @temper.permit_read("role(\"owner\")")

@@ -1,6 +1,6 @@
 // An automaton that starts by the clock, makes records of its own, keeps records inside records, and hears a
 // sender that signs requests its own way.
-@temper.app(name: "yard", roles: ["owner"])
+@temper.automaton(name: "yard", roles: ["owner"])
 @temper.module(name: "check", source_hash: "dd44", form: Verifying)
 @temper.secret("hook_key")
 @temper.ingress(
@@ -26,8 +26,8 @@
     when: [header("X-Kind", "leave")],
     id: body("/gate"),
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Gate moves [add, round, shift, nudge, shut]")
 @temper.statement("permit role(owner) on Note moves [write]")
 @temper.statement("permit hook on Gate moves [come, go]")

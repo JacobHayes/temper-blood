@@ -10,7 +10,7 @@
 // (check), and `sepcheck`, a pure Blood module, follows the path for 300 s against that. Approval is a second
 // round trip (grant), because only the Sector can say in one step that both runways are free and take one.
 
-@temper.app(name: "sydney_atc", roles: ["owner", "feeder"])
+@temper.automaton(name: "sydney_atc", roles: ["owner", "feeder"])
 // The hash is the BLAKE3 of wasm/sepcheck.wasm, and the runner runs no other file.
 @temper.module(
     name: "sepcheck",
@@ -19,8 +19,8 @@
     input: "SepIn",
     answer: "SepOut",
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 // Only the radar feed brings live traffic and live emergencies. A visitor brings both to a drill of their own.
 @temper.statement("permit role(feeder) on Sector moves [open_sector, sweep, declare_emergency]")
 @temper.statement("permit person on Sector moves [sweep, declare_emergency] when is_own_drill")

@@ -152,7 +152,7 @@ Each word works as a call and after a dot: `append(xs, x)` is `xs.append(x)`. `l
 `fixtures/counter.blood`, `fixtures/order.blood` and `fixtures/caller.blood` are whole automatons in this form.
 
 ```blood
-@temper.app("counter", roles: ["owner"])
+@temper.automaton("counter", roles: ["owner"])
 
 @derive(temper.Entity)
 @temper.permit_read("person")
@@ -193,7 +193,7 @@ impl Counter {
 A statement may also ask what was done before, in the way Dogwood adds the past to Cedar. A statement without such a clause means what it always did, and its automaton keeps its bundle hash.
 
 ```blood
-@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+@temper.policy_stmt("forbid agent on automaton deploy when temporal count(evolve, same_caller, within 10m) >= 3")
 
 @temper.action
 @temper.permit("agent", when_temporal: "once(agree, same_record, within 10m)")

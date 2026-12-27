@@ -1,9 +1,9 @@
 namespace temper_sqldb
 
 const CROSS_DB_SQL_SPEC: str = r#"
-@temper.app(name: "cross_sql", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "cross_sql", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Database moves [create, begin_delete]")
 @temper.statement("permit role(owner) on Branch moves [create, delete_safe, delete_unsafe, mark_deleting, fork_many]")
 @temper.statement("permit role(owner) on Database read *")
@@ -137,9 +137,9 @@ impl Branch {
 "#
 
 const LOCK_ORDER_SPEC: str = r#"
-@temper.app(name: "lock_order", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "lock_order", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Alpha moves [create, touch_self, bump_beta]")
 @temper.statement("permit role(owner) on Beta moves [create, bump_alpha]")
 @temper.statement("permit role(owner) on Zebra moves [create, cross_step]")
@@ -391,9 +391,9 @@ test "Postgres acquires cross-entity locks in canonical (record, id) order and e
 }
 
 const CONCURRENT_LOCK_SPEC: str = r#"
-@temper.app(name: "cross_pg_live", roles: ["owner"])
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
+@temper.automaton(name: "cross_pg_live", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Alpha moves [create, bump_both]")
 @temper.statement("permit role(owner) on Beta moves [create, bump_both]")
 @temper.statement("permit role(owner) on Alpha read *")

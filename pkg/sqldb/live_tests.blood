@@ -4,7 +4,7 @@ namespace temper_sqldb
 
 /// Everybody reads the notes that are open, and an owner reads all of them.
 priv const PADS: str = r##"
-@temper.app("pads", roles: ["owner", "writer", "helper"], groups: ["staff"])
+@temper.automaton("pads", roles: ["owner", "writer", "helper"], groups: ["staff"])
 // MORE_STMTS
 
 @derive(temper.Entity)
@@ -44,14 +44,14 @@ impl Pad {
 
 /// The same with an own say about grants and keys.
 priv const SAYS: str = r##"
-@temper.policy_stmt("permit role(\"helper\") on app give_grant")
-@temper.policy_stmt("permit role(\"helper\") on app take_grant")
-@temper.policy_stmt("permit role(\"helper\") on app write_vault_key")
-@temper.policy_stmt("permit role(\"writer\") on app read grants")
+@temper.policy_stmt("permit role(\"helper\") on automaton give_grant")
+@temper.policy_stmt("permit role(\"helper\") on automaton take_grant")
+@temper.policy_stmt("permit role(\"helper\") on automaton write_vault_key")
+@temper.policy_stmt("permit role(\"writer\") on automaton read grants")
 "##
 
 priv fn pads(name: str, more: str = "") -> temper_ir.AppIr needs { std.test.Asserts } {
-    match move temper_parse.parse_spec(PADS.replace("@temper.app(\"pads\"", "@temper.app(\"$name\"").replace("// MORE_STMTS", more), 1) {
+    match move temper_parse.parse_spec(PADS.replace("@temper.automaton(\"pads\"", "@temper.automaton(\"$name\"").replace("// MORE_STMTS", more), 1) {
         .Ok(app) => app,
         .Err(why) => { std.test.fail_msg("${why.line}:${why.col}: ${why.message}"); temper_ir.AppIr.new("none", "", 0) },
     }
@@ -193,7 +193,7 @@ priv fn live_steps() -> Vec<(Live, str)> {
         (write_key("k", 2, "", who), "version 3"), (vault(who), "j 1 '' 5000"), (.Sealed, "j 1 'cc' 5000, k 3 '' 5000"),
         (write_key("k", 0, "dd", who), "stale, 3"), (write_key("k", 3, "dd", who), "version 4"),
         // A live rule about grants counts, though the policy itself has no word on them.
-        (.Rule("forbid person on app give_grant when temporal count(Pad.write, within 5m) >= 1"), "r by person:mira"), (give(role, who), "PolicyDenied "), (write_key("k", 4, "ee", who), "version 5"),
+        (.Rule("forbid person on automaton give_grant when temporal count(Pad.write, within 5m) >= 1"), "r by person:mira"), (give(role, who), "PolicyDenied "), (write_key("k", 4, "ee", who), "version 5"),
         // What a reader may not see gives no hint, but the store knows how far it looked.
         (.Move("b", "seal", 9), "ok"),
     ]

@@ -3,9 +3,9 @@ namespace temper_serve
 
 /// Refunds that agents approve. The source caps nothing but how often an agent may deploy.
 priv const REFUNDS: str = r##"
-@temper.app("refunds", roles: ["owner", "operator"])
-@temper.policy_stmt("permit role(\"operator\") on app set_standing_policy")
-@temper.policy_stmt("forbid agent on app deploy when temporal count(evolve, same_caller, within 10m) >= 3")
+@temper.automaton("refunds", roles: ["owner", "operator"])
+@temper.policy_stmt("permit role(\"operator\") on automaton set_standing_policy")
+@temper.policy_stmt("forbid agent on automaton deploy when temporal count(evolve, same_caller, within 10m) >= 3")
 
 @derive(temper.Entity)
 @temper.permit_read("role(\"owner\")")

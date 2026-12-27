@@ -1,4 +1,4 @@
-@temper.app(name: "watchloop", roles: ["owner"])
+@temper.automaton(name: "watchloop", roles: ["owner"])
 @temper.module(name: "target_signer", source_hash: "a7c91e04b51288f0", form: Signing)
 @temper.secret("probe_token")
 @temper.egress(
@@ -12,10 +12,10 @@
     signer: "target_signer",
     secrets: ["probe_token"],
 )
-@temper.statement("permit role(owner) on app propose")
-@temper.statement("permit role(owner) on app deploy")
-@temper.statement("permit role(owner) on app give_grant")
-@temper.statement("permit role(owner) on app take_grant")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
 @temper.statement("permit role(owner) on Probe moves [create, tick_check, check_ok, check_alert, check_failed, remediate, halt, resume, resolve]")
 @temper.statement("permit agent on Probe moves [create, tick_check, check_ok, check_alert, check_failed, remediate, halt, resume, resolve]")
 @temper.statement("permit person on Probe read *")
