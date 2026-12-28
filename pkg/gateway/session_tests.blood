@@ -244,9 +244,9 @@ test "a name that a place has taken and nobody has built yet gives nobody a role
 
 /// What the gateway answers `who`, signed in, when they ask for a key for an agent of theirs in these automatons, or
 /// with none for every automaton of the place.
-priv fn roled_key(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, who: str, apps: str) -> str needs { Loop } fails { std.sys.IoError, BadKey } {
+priv fn roled_key(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, who: str, apps: str, more: str = "") -> str needs { Loop } fails { std.sys.IoError, BadKey } {
     let session = issuer()?.sign_for(who, "records/session", [], wall_ms() / 1_000, 600)
-    let body = "{\"key\":\"k1\",\"place\":\"home\",${if apps.is_empty() { "\"wide\":true" } else { "\"apps\":$apps" }},\"agent\":\"helper\",\"agent_kind\":\"builder\"}"
+    let body = "{\"key\":\"k1\",\"place\":\"home\",${if apps.is_empty() { "\"wide\":true" } else { "\"apps\":$apps" }},\"agent\":\"helper\",\"agent_kind\":\"builder\"$more}"
     let asking = roled_call(g, "POST /auth/key HTTP/1.1\r\nHost: gateway\r\nCookie: temper_session=$session\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
     defer std.sys.Net.close_quiet(move asking)
     roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
@@ -285,6 +285,39 @@ test "a person's key is a token that Temper takes from their agent, for as long 
         // The gateway asks nothing when it is used, whoever the record names by then.
         t.key_who = "null"
         assert roled_answer(mut g, t, orders, done, key)?.contains("\"passed\":true")
+    }
+}
+
+/// Bring a code for the key that waits for it.
+priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, code: str) -> str needs { Loop } fails { std.sys.IoError } {
+    let body = "{\"code\":\"$code\"}"
+    let asking = roled_call(g, "POST /auth/redeem HTTP/1.1\r\nHost: gateway\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+    defer std.sys.Net.close_quiet(move asking)
+    roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
+}
+
+test "a key may be left for a code, which fetches it once and holds nothing itself" {
+    provide { std.sys.Host } {
+        let g = roled_gateway(" --dynamic --agent-key molten/AgentKey=who")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+
+        let left = roled_key(mut g, t, orders, done, "p-1", "[\"chores\"]", ",\"as_code\":true,\"code\":\"mine\"")?
+        assert left.starts_with("HTTP/1.1 200") && roled_key_in(left).is_empty()
+        let at = std.text.find(left, "\"code\":\"")?
+        let rest: str = left[at + 8..left.len()].clone()
+        let parts: Vec<str> = rest.split("\"")
+        let code: str = parts[0].clone()
+        // The code is the gateway's own, far shorter than a key, and no word of the asker's.
+        assert code != "mine" && code.len() >= 12 && code.len() <= 32
+        for wrong in ["", "mine", "${code}0"] { assert roled_redeem(mut g, t, orders, done, wrong)?.starts_with("HTTP/1.1 404") }
+        let key = roled_key_in(roled_redeem(mut g, t, orders, done, code)?)
+        assert issuer()?.verify(key, wall_ms() / 1_000) == .Some("p-1") && claims_of(key).contains("\"delegation\":\"k1\"")
+        assert roled_redeem(mut g, t, orders, done, code)?.starts_with("HTTP/1.1 404")
     }
 }
 

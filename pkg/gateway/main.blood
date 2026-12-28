@@ -99,6 +99,9 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
           it names the key's person. So whoever may change the record ends the key at once, and this gateway is
           asked nothing when the key is used. A key is given for automatons of a place that its person has a role
           in, and takes "use_only" and "moves" as --runner does. What its person may do then is Temper's to say.
+          With "as_code": true the answer is a short `code` in place of the key, good once and for ten minutes:
+          POST /auth/redeem {"code"} gives whoever brings it the key, so a command that starts an agent elsewhere
+          need not carry the key itself. A code is lost if this gateway is started again.
       --agent-key-kinds <kind>,<kind>
           The kinds of agent a person may say their own key is for, as "agent_kind". Any other is left out of the
           key, since a policy may let a kind of agent do what its person may not.

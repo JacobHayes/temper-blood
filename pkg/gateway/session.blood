@@ -129,7 +129,7 @@ priv struct DeviceAsk { id: str = "", code: str = "" }
 /// `use_only` the token caps the agent's roles, and Temper then lets it change nothing of an automaton itself.
 /// A person who asks for a key says the same of an agent of their own, and `key` names the record that stands for it.
 @derive(std.Json)
-pub struct AgentAsk { pub person: str = "", pub place: str = "", pub apps: Vec<str> = [], pub agent: str = "", pub agent_kind: str = "", pub use_only: bool = false, pub key: str = "", pub moves: Vec<str> = [], pub only_moves: Vec<str> = [], pub role: str = "", pub wide: bool = false }
+pub struct AgentAsk { pub person: str = "", pub place: str = "", pub apps: Vec<str> = [], pub agent: str = "", pub agent_kind: str = "", pub use_only: bool = false, pub key: str = "", pub moves: Vec<str> = [], pub only_moves: Vec<str> = [], pub as_code: bool = false, pub code: str = "", pub role: str = "", pub wide: bool = false }
 
 /// Whether it names a place, an agent and some automatons, as an ask has to.
 priv fn AgentAsk.is_whole(ask: AgentAsk) -> bool {
@@ -204,7 +204,12 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
             let .Some(rule) = g.config.sessions.keys.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway gives agents no keys"), r.keep_alive); return }
             let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
-            let ask = AgentAsk { person: subject, role: "", ..sent }.narrowed()
+            // A code to fetch the key with is this gateway's to make.
+            let code: str = if sent.as_code {
+                let fresh = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
+                std.enc.hex_str(fresh.view_of())
+            } else { "" }
+            let ask = AgentAsk { person: subject, role: "", code, ..sent }.narrowed()
             if !ask.is_whole() || !is_id(ask.key) || ask.wide && rule.wide.is_none() {
                 g.reply_to(conn, Answer.refuse(400, "the body should have `key`, `place`, `agent` and up to $AGENT_APPS_MAX `apps`"), r.keep_alive)
                 return
@@ -212,6 +217,15 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             g.conns[i].waiting = true
             let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.key.clone() })
             g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .KeyGive { conn, keep_alive: r.keep_alive, ask })
+        },
+        "redeem" => {
+            // Whoever has the code has the key, once: a program that was started with the code and no more.
+            let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
+            g.codes = g.codes.filter({ c => c.until > now })
+            let .Some(at) = g.codes.find_index({ c => !sent.code.is_empty() && c.code == sent.code }) else { g.reply_to(conn, Answer.refuse(404, "there is no such code, or it was used or has ended"), r.keep_alive); return }
+            let answer = g.codes[at].answer.clone()
+            g.codes = g.codes.filter({ c => c.code != sent.code })
+            g.reply_to(conn, Answer.json(200, answer), r.keep_alive)
         },
         "device" => {
             let .Some(rule) = g.config.sessions.device.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway signs no second device in"), r.keep_alive); return }
@@ -366,15 +380,28 @@ fn Gateway.key_give(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk, 
 /// key's record names its person. Nothing stands between the agent and Temper, which reads that record with each request.
 priv fn Gateway.key_given(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk) needs { std.sys.Clock } {
     let now = wall_ms() / 1_000
-    g.reply_to(conn, Answer.json(200, object([
+    let given = object([
         ("subject", std.json.encode(ask.person)),
         ("agent", std.json.encode(ask.agent)),
         ("place", std.json.encode(ask.place)),
         ("apps", "[${std.text.join([std.json.encode(g.temper_name(app)) for app in ask.apps], ",")}]"),
         ("key", std.json.encode(g.agent_token(ask, now))),
         ("expiresAt", "${(now + g.config.sessions.key_secs) * 1_000}"),
-    ])), keep_alive)
+    ])
+    if ask.code.is_empty() { g.reply_to(conn, Answer.json(200, given), keep_alive); return }
+    // The key waits here for whoever brings the code, and the person is given the code alone.
+    g.codes = g.codes.filter({ c => c.until > now })
+    if g.codes.len() >= KEY_CODES_MAX { g.reply_to(conn, Answer.refuse(429, "too many keys wait to be fetched"), keep_alive); return }
+    g.codes.push(KeyCode { code: ask.code.clone(), answer: given, until: now + KEY_CODE_SECS })
+    g.reply_to(conn, Answer.json(200, object([("code", std.json.encode(ask.code)), ("expiresAt", "${(now + KEY_CODE_SECS) * 1_000}")])), keep_alive)
 }
+
+/// A key that waits for whoever brings its code, until then.
+pub struct KeyCode { pub code: str, pub answer: str, pub until: u64 }
+
+/// How long a code is good for, and how many keys may wait at once.
+priv const KEY_CODE_SECS: u64 = 600
+priv const KEY_CODES_MAX: u64 = 256
 
 /// A token for an agent that acts for its person in some automatons alone. It holds no role, so the agent is allowed
 /// what Temper finds its person to be at each request and never more. With `use_only` it is capped at the roles the
