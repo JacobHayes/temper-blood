@@ -50,12 +50,16 @@ temper.take_grant(to, members(members))
   `to` is the other app's name. That app's policy has to say `permit automaton(<list app>) on automaton give_grant` and the same line for `take_grant`. Without them the grant is turned away and `failed` is made. Name a role for `give_grant` too if people should still give grants by hand; once a policy names `give_grant` at all, deploy rights no longer stand in for it.
 - Your app's `roles: [...]` must include every role name the list can give, or that person holds nothing.
 
+- `ctx.sender_automaton()` is `""` when a person or an agent made the move directly, so `if ctx.sender_automaton() != "orders" { fail "..." }` holds a move to one app.
+- The app to send to is fixed in the source. For an answer to whoever asked, both apps import each other: the asker sends its own record's id as an input, and the answerer sends the answer to that id with a move the asker keeps for it, guarded by `ctx.sender_automaton()`. For many askers, have them subscribe to the answerer's record instead.
+
 ## Things that happen later
 
 A timer, a message to another record and the answer to an effect are done as the person whose move set them off, with what that person holds when they happen, not when they were set off. If they lost the role meanwhile the move is refused and the node's troubles say so. So:
 
 - A move that only a timer or an effect answer should make needs a guard (`if !ctx.by_timer() { fail "..." }`) and a permit for the role of whoever arms it, or `permit automaton on <Record> moves [...]` so that it goes on whoever armed it.
 - For work that must go on whoever leaves, permit the automaton itself rather than a role.
+- To show that a firing was refused, name a move for it: `@temper.timer(name: "t", action: "run", refused: "missed")` with `permit automaton on <Record> moves [missed]`. `missed` is made by the app when `run` was refused, and can count it or set a status. Give it `why: String` and `code: String` to keep the reason on the record. No second timer is needed.
 
 ## Secrets
 

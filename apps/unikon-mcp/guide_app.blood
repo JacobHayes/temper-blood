@@ -89,12 +89,25 @@ impl Loan {
 
 - **Types:** `int`, `i64`, `bool`, `str`, `User`, `Time`, `Millis`, `Id<Loan>`, `Blob` (a file), `Option<T>`, `List<T>`, `Set<T>`, `Map<K, V>`.
 - **Moves:** a constructor (`pub fn offer(...) -> Loan`) makes a record and initializes every field and its status. An `@temper.action` method (`mut self`) checks status preconditions (`if self.status != ... { fail ... }`), checks guards (`if <bad> { fail ... }`), and updates fields (`self.x = ...`, `self.x += ...`).
+- **Refusing:** `fail` may stand under several `if`s and in an `else`; the move is refused when every `if` on the way to it holds. What it says is fixed when the app is admitted: `fail Err.Case` or `fail "text"`, never `fail some_variable`. A move's body has no early `return`; put the rest under `else`. A refused guard is a 422 with the code `guard`, a broken rule a 422 `rule`, the wrong status a 409 `wrong_status`, and a caller the policy does not let a 403 `not_allowed`.
 - **Rules:** `@temper.invariant` holds in every state (and `i64 where lo..=hi` generates a range invariant automatically); `@temper.step_rule` holds between `old` and `new`. Only rules that are written down are checked.
 - **Who is asking:** `ctx.principal.id` / `ctx.user()`, `ctx.acting_for()`, `ctx.now()`, `ctx.by_timer()`, `ctx.by_effect_answer()`.
 - **Policy:** whatever is not permitted is refused, and a `forbid` beats every `permit`. Declare named predicates with `@temper.policy(name: "...", when: "...")`, attach `@temper.permit_read(...)` to structs and fields, `@temper.permit(...)` / `@temper.forbid(...)` to actions, and `@temper.cedar(...)` or `@temper.policy_stmt(...)` for app-wide or Cedar rules.
-- **Timers & effects:** `@temper.action(timer: "t", timer_after_ms: ..., timer_action: m)` arms a timer, `cancel_timer: t` cancels it, `@temper.cron(name: "t", schedule: "0 4 * * *", action: m)` schedules UTC cron, and `on_enter: fn_name` invokes an `@temper.effect` function.
+- **Timers & effects:** `@temper.action(timer: "t", timer_after_ms: ..., timer_action: m)` arms a timer, `cancel_timer: t` cancels it, `@temper.cron(name: "t", schedule: "0 4 * * *", action: m)` schedules UTC cron, and `on_enter: fn_name` invokes an `@temper.effect` function. A wait that each record chooses: `@temper.timer(name: "t", action: "m", wait_from_record: "self.wait_ms")` on the record, armed in a move with `temper.arm_timer("t")`. Timers fire as whoever armed them; `refused: "other_move"` on `@temper.timer` or `@temper.cron` names a move the app makes itself when that person is no longer let, so the record can say so (it needs `permit automaton on <Record> moves [other_move]`). If that move takes `why: String` or `code: String` it is given the reason and the code (`not_allowed`, `guard`, `rule`, `wrong_status`).
 - **Secrets, egresses, ingresses and modules:** `@temper.secret("k")`, `@temper.egress(...)`, `@temper.ingress(...)`, and `@temper.module(...)`. `set_app_hook` sets the secret of an ingress.
 - **Other apps and shared people:** sending to or listening to another app, taking roles from a list that another app keeps, giving grants from a move, what timers may do later, and pinned secrets are in the topic `between-apps`. Read it before an app names another one.
+
+## Limits
+
+- A move reads and writes its own record alone. What it needs from another record comes in as an input or as a message from that record's app.
+- A request body is at most 1 MiB. A file (`Blob`) is at most 8 MiB, sent as `PUT .../tdata/<Record>('<id>')/$value` with the bytes as the body and an `Idempotency-Key` header; a record type has one `Blob` field at most.
+- A page is at most 1 MiB, and an app has at most 16 named pages.
+- Cron is UTC only. A timer's wait is in milliseconds.
+- At most 16 subscriptions to one record type, and a chain of messages between apps ends after 8.
+- Guards compare and count; there is no search inside text. Admission tries lists of up to two items, so a guard that needs three or more of them reads UNREACHED on the sheet.
+- What a move sends to another app can't name that app's enums; have the move over there take a `str`. Its record's id is `temper.id(<Record>, text)`.
+- The apps a move sends to are named in the source (`@temper.import`), not chosen while it runs.
+- A move can't be named `fail`, or any other word of the language.
 
 ## The order of work
 
