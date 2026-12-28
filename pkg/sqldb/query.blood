@@ -207,7 +207,9 @@ priv fn read_test(rec: temper_ir.RecordIr, mut w: Words, depth: u64) -> Filter f
             return .AnyText { fields, pattern }
         }
         let on = named(rec, target)?
-        if !(held(on.ty) is .Words) { fail wrong("`$field(...)` only works on text fields, not `${on.name}`", on.name) }
+        // One that may be missing is kept as JSON, the text itself in quotes, so it is only asked what it contains.
+        let is_words = held(on.ty) is .Words || (func is .Contains && on.ty is .TOpt(inner) && held(inner) is .Words)
+        if !is_words { fail wrong("`$field(...)` only works on text fields, not `${on.name}`", on.name) }
         if !w.pass(',') { fail wrong("`$field(...)` needs a comma before the text to match", "$$filter") }
         let pattern = read_quoted(mut w)?
         if !w.pass(')') { fail wrong("`$field(...)` is missing its closing `)`", "$$filter") }
@@ -325,6 +327,8 @@ priv fn filter_names(f: Filter, mut names: Vec<str>) {
         .And(sides) | .Or(sides) => for side in sides { filter_names(side, mut names) },
     }
 }
+
+priv fn inside_quotes(json: str) -> str { json[1..json.len() - 1].clone() }
 
 /// What `contains(*, ..)` looks for, each time the filter has it.
 fn Ask.texts(a: Ask) -> Vec<Filter> {
@@ -462,7 +466,10 @@ priv fn write_filter(mut w: Writer, rec: temper_ir.RecordIr, f: Filter) {
             w.push(")")
         },
         .StrCall { on, func, pattern } => {
-            let escaped = escape_like(pattern)
+            // A text that may be missing is kept as JSON, which writes a quote or a backslash as two characters.
+            let is_json = held(on.ty) is .Json
+            let sought: str = if is_json { inside_quotes(std.json.encode(pattern)) } else { pattern.clone() }
+            let escaped = escape_like(sought)
             let like_pat = match func {
                 .Contains => "%$escaped%",
                 .StartsWith => "$escaped%",
@@ -470,6 +477,7 @@ priv fn write_filter(mut w: Writer, rec: temper_ir.RecordIr, f: Filter) {
             }
             w.push("(")
             w.push(quoted(on.column, w.dialect))
+            if is_json && w.dialect is .Postgres { w.push("::text") }
             // In SQLite `LIKE` takes no notice of case. In Postgres only this one does not.
             w.push(if func is .Contains && w.dialect is .Postgres { " ILIKE " } else { " LIKE " })
             w.bind(.Text(like_pat))

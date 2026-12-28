@@ -1,0 +1,58 @@
+/// What a list is asked about fields that may hold nothing.
+namespace temper_serve
+
+/// Chores that somebody may have taken.
+priv const FIND_CHORES: str = r#"
+@temper.automaton(name: "chores", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Chore moves [add, take]")
+@temper.statement("permit role(owner) on Chore read *")
+
+pub enum ChoreState {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Chore {
+    pub state: ChoreState,
+    pub taken_by: Option<User>,
+}
+
+@derive(temper.Transitions)
+impl Chore {
+    @temper.action
+    pub fn add() -> Chore {
+        Chore { state: ChoreState.Open, taken_by: None }
+    }
+
+    @temper.action
+    pub fn take(mut self, ctx: temper.Context) {
+        self.taken_by = Some(ctx.user())
+    }
+}
+"#
+
+test "a field that may hold nobody is asked whose name it contains" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-find")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            let e = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move e)
+            forget(at, ["chores"])?
+            assert e.admit(FIND_CHORES).status == 200
+            let rita = listed_as("rita", "owner")
+            let odd = listed_as("o\"neil", "owner")
+            for id in ["dishes", "bins", "cat"] { assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/$id/add", rita, "{}")).status == 200 }
+            assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/bins/take", rita, "{}")).status == 200
+            assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/cat/take", odd, "{}")).status == 200
+            for (part, its) in [("rit", "bins"), ("O%22n", "cat"), ("ann", "")] {
+                let found = web(mut e, Gate {}, sent("GET /apps/chores/tdata/Chore?$$filter=contains(taken_by,'$part')", rita, ""))
+                std.test.assert_eq(found.body, found.status, 200)
+                std.test.assert_eq(part, std.text.join([id.clone() for id in ["dishes", "bins", "cat"] if found.body.contains("\"id\":\"$id\"")], " "), its)
+            }
+            forget(at, ["chores"])?
+        }
+    }
+}
