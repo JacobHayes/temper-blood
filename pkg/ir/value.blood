@@ -223,4 +223,7 @@ pub struct Ctx {
     pub mint: str = "",
     /// Through how many automatons' subscriptions this move came about. A caller's own move is 0.
     pub hops: u64 = 0,
+    /// The caller as whoever let them in wrote them down, before anything they were granted. A timer or an effect of
+    /// this move keeps it, so that what they hold is asked again when it goes on.
+    pub said: str = "",
 }

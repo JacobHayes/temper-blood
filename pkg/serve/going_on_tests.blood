@@ -1,0 +1,82 @@
+/// Timers and effects that go on for whoever set them off: with what that caller holds when they do.
+namespace temper_serve
+
+/// Bells that ring by a timer a while after they are hung, which takes the role that hangs them.
+priv const BELLS: str = "@temper.automaton(name: \"bells\", roles: [\"owner\", \"ringer\"])
+@temper.statement(\"permit role(owner) on automaton propose\")
+@temper.statement(\"permit role(owner) on automaton deploy\")
+@temper.statement(\"permit role(ringer) on Bell moves [hang, ring]\")
+@temper.statement(\"permit person on Bell read *\")
+
+pub enum BellState {
+    Hung,
+}
+
+@derive(temper.Entity)
+@temper.timer(name: \"soon\", action: \"ring\")
+pub struct Bell {
+    pub state: BellState,
+    pub rings: i64,
+}
+
+@derive(temper.Transitions)
+impl Bell {
+    @temper.action
+    pub fn hang() -> Bell {
+        temper.arm_timer(\"soon\", seconds(2))
+        Bell { state: BellState.Hung, rings: 0 }
+    }
+
+    @temper.action
+    pub fn ring(mut self) {
+        self.rings = self.rings + 1
+    }
+}
+"
+
+/// Hang a bell as `by`, let its timer come due, and give how often it rang.
+priv fn going_on_rings(mut e: Engine, gate: Gate, id: str, by: str, then: str = "") -> str needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
+    std.test.assert_eq("hanging $id", web(mut e, gate, sent("POST /automatons/bells/Bell/$id/hang", by, "{}")).status, 200)
+    if !then.is_empty() { std.test.assert_eq(then, web(mut e, gate, sent("POST $then", scoped_held("[\"owner\"]", ""), "{\"subject\":\"rita\",\"role\":\"ringer\"}")).status, 200) }
+    pass(mut e, 3_000)
+    going_on_rang(mut e, gate, id)
+}
+
+priv fn going_on_rang(mut e: Engine, gate: Gate, id: str) -> str needs { Outside, std.test.Asserts } {
+    let shown = web(mut e, gate, sent("GET /automatons/bells/Bell/$id", leave_token(""), "")).body
+    if shown.contains("\"rings\":1") { "1" } else if shown.contains("\"rings\":0") { "0" } else { shown }
+}
+
+test "a timer fires with what whoever armed it holds then, and says so if that is nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k") }
+        let owner = scoped_held("[\"owner\"]", "")
+        for source in [LEAVES, BELLS] { std.test.assert_eq("deployed", web(mut e, gate, sent("POST /automatons", owner, source)).status, 200) }
+        let ringer = "{\"subject\":\"rita\",\"role\":\"ringer\"}"
+        assert web(mut e, gate, sent("POST /automatons/bells/grants", owner, ringer)).status == 200
+        let _ = e.take_troubles()
+
+        std.test.assert_eq("while they hold the role", going_on_rings(mut e, gate, "b1", leave_token("")), "1")
+        assert e.take_troubles().is_empty()
+        // The role is taken back between the move that armed it and the time it is due.
+        std.test.assert_eq("once they lost it", going_on_rings(mut e, gate, "b2", leave_token(""), "/automatons/bells/grants/take"), "0")
+        assert !e.take_troubles().is_empty()
+        assert web(mut e, gate, sent("POST /automatons/bells/grants", owner, ringer)).status == 200
+
+        // An agent's timer goes on while the record behind its token names its person, and held to what the token says.
+        assert web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/give", leave_token(""), "{}")).status == 200
+        let under = ",\"agent\":\"bot\",\"delegation\":\"d1\",\"delegation_in\":\"leaves/Leave/d1.who\""
+        std.test.assert_eq("under a delegation", going_on_rings(mut e, gate, "b3", leave_token(under)), "1")
+        std.test.assert_eq("held to another move", going_on_rings(mut e, gate, "b4", leave_token("$under,\"only_moves\":[\"bells/Bell.hang\"]")), "0")
+        assert !e.take_troubles().is_empty()
+        std.test.assert_eq("hanging b5", web(mut e, gate, sent("POST /automatons/bells/Bell/b5/hang", leave_token(under), "{}")).status, 200)
+        assert web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/end", leave_token(""), "{}")).status == 200
+        pass(mut e, 3_000)
+        std.test.assert_eq("once it ended", going_on_rang(mut e, gate, "b5"), "0")
+        assert !e.take_troubles().is_empty()
+        std.test.assert_eq("their own goes on", going_on_rings(mut e, gate, "b6", leave_token("")), "1")
+    }
+}

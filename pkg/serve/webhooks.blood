@@ -115,6 +115,9 @@ fn Engine.claim_notices(mut e: Engine, its: temper_admit.AdmittedApp) -> bool ne
         let caller: Caller = std.json.decode(n.hook.asked_by) catch { std.json.Bad { .. } => fail temper_sqldb.StoreError.Corrupt { what: "who asked for a webhook" } }
         // What the owner may read is decided now, so one who lost a role hears no more.
         let .Some(i) = e.place_of(its.app.name) else { continue }
+        // So is whether the delegation they named it under still stands. What can't be asked now waits for the claim to run out.
+        let still = e.still_let(i, caller) catch { Turned { .. } => continue }
+        let .Some(caller) = still else { e.stores.told(its, n, .None)?; continue }
         let who = e.granted(i, caller, now)?
         let .Some(shown) = shown_move(its.app, h, who, now) else { e.stores.told(its, n, .None)?; continue }
         let event_id: str = hex_sha256(std.bytes.of_str("${its.app.name}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()

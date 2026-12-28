@@ -753,8 +753,10 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
     let did = false
     for t in agenda.timers {
         if t.due_ms > now.to_i64() { next = std.num.min(next, t.due_ms.to_u64()); break }
+        // Whoever armed it fires it with what they hold now. If that can't be asked, it waits for the next look.
+        let stands = e.stands_now(i, t.said, now) catch { Turned { .. } => continue, temper_sqldb.StoreError.Stale { .. } => return, why => fail why }
         // Another node may have been faster.
-        if e.stores.fire_timer(its, t, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
+        if e.stores.fire_timer(its, t.standing(stands), e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         did = true
     }
     let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp | .TellApp | .GrantToApp]
@@ -763,7 +765,8 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
             did = true
             if x.kind is .SendToApp | .TellApp { e.send_to(its.app.name, tenant, x); continue }
             if x.kind is .GrantToApp { e.grant_to(its.app.name, x); continue }
-            if e.stores.carry_out(its, x, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
+            let stands = e.stands_now(i, x.said, now) catch { Turned { .. } => continue, temper_sqldb.StoreError.Stale { .. } => return, why => fail why }
+            if e.stores.carry_out(its, temper_sqldb.Effect { stands, ..x.clone() }, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         }
     }
     if agenda.kinds.contains(.CallEgress) && room.calls > 0 {
@@ -877,6 +880,7 @@ priv fn Engine.settle_later(mut e: Engine, u: Unsettled) {
 /// Go on to a move that the outcome leads to.
 priv fn Engine.settle_once(mut e: Engine, u: Unsettled) needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(u.app)?
+    let stands = e.stands_now(i, u.effect.said, e.now())?
     let its = e.loaded[i].admitted
     let x = u.effect
     let name = effect_name(u.app, x)
@@ -895,6 +899,6 @@ priv fn Engine.settle_once(mut e: Engine, u: Unsettled) needs { Outside } fails 
         if !moves.is_empty() || misfit.is_empty() { break }
     }
     if !misfit.is_empty() && u.outcome is .Applied { e.troubles.push("$name: the answer does not fit: $misfit") }
-    if e.stores.complete(its, x, moves, e.now().to_i64())? is .Some(w) { e.note(u.app, w.notes) }
+    if e.stores.complete(its, temper_sqldb.Effect { stands, ..x.clone() }, moves, e.now().to_i64())? is .Some(w) { e.note(u.app, w.notes) }
     e.has_moved(i)
 }

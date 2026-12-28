@@ -75,3 +75,27 @@ pub fn Engine.delegated(mut e: Engine, who: Admitted) -> Result<Admitted, Answer
     }
     .Ok(Admitted { caller: c, ..who.clone() })
 }
+
+/// What whoever armed a timer or asked for an effect of the automaton at `i` holds now. `said` is them as they came
+/// then. Their roles and lists are read again, and so is the record that their token stood behind; one whose
+/// delegation ended, or whose token is for other automatons now, holds nothing. `.None` for a caller nobody wrote down.
+pub fn Engine.stands_now(mut e: Engine, i: u64, said: str, now: u64) -> Option<temper_sqldb.Stands> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    if said.is_empty() { return .None }
+    let came: Caller = std.json.decode(said) catch { std.json.Bad { .. } => return .Some(temper_sqldb.Stands.lapsed()) }
+    let .Some(still) = e.still_let(i, came)? else { return .Some(temper_sqldb.Stands.lapsed()) }
+    let who = e.granted(i, still, now)?
+    .Some(temper_sqldb.Stands { roles: who.roles.clone(), groups: who.groups.clone(), only_roles: who.only_roles.clone(), only_moves: who.only_moves.clone(), outside: who.outside })
+}
+
+/// A caller of the automaton at `i` who came some time ago, as the records behind their token have them now, or
+/// `.None` if their delegation ended or their token is for other automatons now.
+pub fn Engine.still_let(mut e: Engine, i: u64, came: Caller) -> Option<Caller> needs { Outside } fails { Turned } {
+    let app = e.loaded[i].admitted.app.name.clone()
+    let reach = Reach { tenant: e.loaded[i].tenant.clone() }
+    let still = match e.delegated(Admitted { caller: came.clone(), reach: .Some(reach) }) {
+        .Ok(a) => a.caller.clone(),
+        // What can't be asked now is asked the next time.
+        .Err(answer) => { if answer.status == 503 { fail Turned { answer } }; return .None },
+    }
+    if still.reaches(app) { .Some(still) } else { .None }
+}

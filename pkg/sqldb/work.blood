@@ -66,11 +66,28 @@ pub struct Effect {
     pub hops: u64 = 0,
     /// When the move was made that asked for it.
     pub created_ms: i64 = 0,
+    /// Who asked for it, as `Ctx.said` had them, and what they hold now if someone asked.
+    pub said: str = "",
+    pub stands: Option<Stands> = .None,
 }
+
+/// What whoever armed a timer or asked for an effect holds when it goes on, in place of what they held then.
+@derive(Eq, Show)
+pub struct Stands { pub roles: Vec<str>, pub groups: Vec<str>, pub only_roles: Option<Vec<str>> = .None, pub only_moves: Option<Vec<str>> = .None, pub outside: bool = false }
+
+/// One who holds nothing any more: no permit counts for them.
+pub fn Stands.lapsed() -> Stands { Stands { roles: [], groups: [], only_roles: .Some([]), only_moves: .Some([]), outside: true } }
 
 /// A timer that is armed. A record's own timers and the ones its status armed may share a name.
 @derive(Eq, Show)
-pub struct Timer { pub record: str, pub id: str, pub fires: str, pub due_ms: i64, priv key: str }
+pub struct Timer {
+    pub record: str, pub id: str, pub fires: str, pub due_ms: i64, priv key: str,
+    /// Who armed it, as `Ctx.said` had them, and what they hold now if someone asked.
+    pub said: str = "", pub stands: Option<Stands> = .None,
+}
+
+/// The timer with what whoever armed it holds now.
+pub fn Timer.standing(t: Timer, stands: Option<Stands>) -> Timer { Timer { stands: stands.clone(), ..t.clone() } }
 
 /// The timer's name in the automaton.
 pub fn Timer.name(t: Timer) -> str { t.key[(t.key.find("/") ?? 0) + 1..t.key.len()].clone() }
@@ -95,11 +112,11 @@ pub struct Happened { pub record: str, pub id: str, pub seq: u64, pub move_name:
 
 // ---- Looking
 
-priv const TIMER_COLUMNS: str = "\"record\", \"record_id\", \"fires\", \"due_ms\", \"name\""
+priv const TIMER_COLUMNS: str = "\"record\", \"record_id\", \"fires\", \"due_ms\", \"name\", \"caller\""
 
 priv fn read_timers(rows: Vec<Vec<SqlParam>>) -> Vec<Timer> fails { StoreError } {
     let out: Vec<Timer> = []
-    for c in rows { out.push(Timer { record: cell_text(c, 0)?, id: cell_text(c, 1)?, fires: cell_text(c, 2)?, due_ms: cell_int(c, 3)?, key: cell_text(c, 4)? }) }
+    for c in rows { out.push(Timer { record: cell_text(c, 0)?, id: cell_text(c, 1)?, fires: cell_text(c, 2)?, due_ms: cell_int(c, 3)?, key: cell_text(c, 4)?, said: caller_said(c[5])? }) }
     out
 }
 
@@ -169,8 +186,12 @@ priv fn read_caller(caller: SqlParam) -> Option<Caller> fails { StoreError } {
     .Some(std.json.decode<Caller>(text) catch { std.json.Bad { .. } => fail StoreError.Corrupt { what: "a caller" } })
 }
 
-/// Whoever armed the timer or asked for the effect, as `caller_json` wrote them, or else the automaton.
-fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cause, id: str) -> temper_ir.Ctx fails { StoreError } {
+/// `Ctx.said` of whoever armed a timer or asked for an effect.
+priv fn caller_said(caller: SqlParam) -> str fails { StoreError } { if read_caller(caller)? is .Some(c) { c.said.clone() } else { "" } }
+
+/// Whoever armed the timer or asked for the effect, as `caller_json` wrote them, or else the automaton. With `stands`
+/// they hold what it says, and not what they held then.
+fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cause, id: str, stands: Option<Stands> = .None) -> temper_ir.Ctx fails { StoreError } {
     let ctx = app_ctx(here.app, now_ms, cause, id)
     let .Some(c) = read_caller(caller)? else { return ctx }
     ctx.hops = c.hops
@@ -181,6 +202,14 @@ fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cau
     ctx.roles = c.roles.clone()
     ctx.groups = c.groups.clone()
     ctx.only_roles = c.only_roles.clone()
+    ctx.said = c.said.clone()
+    if stands is .Some(now) {
+        ctx.roles = now.roles.clone()
+        ctx.groups = now.groups.clone()
+        ctx.only_roles = now.only_roles.clone()
+        ctx.only_moves = now.only_moves.clone()
+        ctx.outside = now.outside
+    }
     ctx
 }
 
@@ -199,6 +228,8 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
     w.bind(.Int(now_ms))
     let rows = ask(w.done())?
     if rows.is_empty() { return .None }
+    // Armed again by someone else since it was asked what its caller holds: the next look asks about them.
+    if t.stands.is_some() && caller_said(rows[0][2])? != t.said { return .None }
     let _ = ask(here.drop_timer(t.record, t.id, t.key))?
     let fires = cell_text(rows[0], 0)?
     for d in rec.timers {
@@ -212,7 +243,7 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
     }
     let work = Work {
         record: t.record.clone(), id: t.id.clone(), moves: [(fires, stored_inputs(rec, fires, cell_text(rows[0], 1)?))],
-        ctx: here.going_on(rows[0][2], now_ms, .ByTimer, t.id)?, timer_taken: true,
+        ctx: here.going_on(rows[0][2], now_ms, .ByTimer, t.id, t.stands)?, timer_taken: true,
     }
     let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, work, move stored, { q => ask(q)? })?
     .Some(work.worked(ran))
@@ -284,7 +315,7 @@ fn Here.claim_one<E>(here: Here, c: Vec<SqlParam>, now_ms: i64, ask: |SqlQuery| 
     let e = Effect {
         record: cell_text(c, 0)?, id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), n: cell_int(c, 3)?.to_u64(), kind: kind_of(cell_text(c, 4)?)?, target: cell_text(c, 5)?,
         target_record: cell_text(c, 6)?, target_id: cell_text(c, 7)?, move_name: cell_text(c, 8)?, inputs: cell_text(c, 9)?, paths, again: cell_int(c, 11)? != 0, claimed_ms: now_ms,
-        hops: if read_caller(c[12])? is .Some(by) { by.hops } else { 0 }, created_ms: cell_int(c, 13)?,
+        hops: if read_caller(c[12])? is .Some(by) { by.hops } else { 0 }, created_ms: cell_int(c, 13)?, said: caller_said(c[12])?,
     }
     let taken = Writer { dialect: here.dialect }
     taken.push("UPDATE ${here.table("__outbox")} SET \"claimed_ms\" = ")
@@ -329,7 +360,7 @@ priv fn run_effect<E>(here: Here, e: Effect, moves: Option<Vec<(str, Vec<temper_
     gone.push("DELETE FROM ${here.table("__outbox")}")
     let _ = ask(here.this_effect(move gone, e))?
 
-    let work = Work { record: e.record.clone(), id: e.id.clone(), moves: [], ctx: here.going_on(rows[0][0], now_ms, .ByEffectAnswer, e.id)? }
+    let work = Work { record: e.record.clone(), id: e.id.clone(), moves: [], ctx: here.going_on(rows[0][0], now_ms, .ByEffectAnswer, e.id, e.stands)? }
     if moves is .Some(next) {
         if next.is_empty() { return .Some(Worked { made: false, notes: [] }) }
         work.moves = next.clone()

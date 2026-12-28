@@ -435,6 +435,7 @@ pub fn Stores.listed(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, f
 pub fn Stores.granted(mut s: Stores, a: temper_admit.AdmittedApp, caller: Caller, now_ms: u64, mut lists: Vec<str>, mut alone: Vec<str>) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let out = caller.clone()
     out.also = []
+    if caller.came_as.is_empty() && caller.person.is_some() && !caller.is_platform { out.came_as = std.json.encode(out) }
     for other in caller.also { out.also.push(s.granted(a, other, now_ms, mut lists, mut alone)?) }
     let subject: str = caller.person ?? ""
     let issuer: str = caller.issuer ?? ""
