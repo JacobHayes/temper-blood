@@ -376,7 +376,7 @@ priv fn vault_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Resul
     let version: Option<u64> = if r.header(VAULT_VERSION) is .Some(said) { (try std.num.parse_u64(said)).ok().filter({ n => n <= WHOLE_MAX }) } else { .None }
     let handle: str = parts[4].clone()
     match r.method {
-        "POST" => .Ok(.Vault { app: app.clone(), caller: caller.clone(), work: .Write { handle, version, secret: Secret { bytes: r.body.clone() } } }),
+        "POST" => .Ok(.Vault { app: app.clone(), caller: caller.clone(), work: .Write { handle, version, secret: Secret { bytes: r.body.clone() }, pin: r.header(VAULT_FOR) ?? "" } }),
         "DELETE" => .Ok(.Vault { app: app.clone(), caller: caller.clone(), work: .Delete { handle, version } }),
         _ => .Err(wrong_method("POST or DELETE")),
     }

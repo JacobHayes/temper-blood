@@ -185,13 +185,15 @@ pub struct Way {
 /// secrets.
 priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
     let .Some(egress) = find_egress(app, name) else { fail CannotCall { why: "the automaton has no egress `$name`" } }
-    let keys = keys_for(vault, egress.secrets) catch { NoSuchKey { key } => fail CannotCall { why: "the egress `$name` needs the secret `$key`, which this node does not have" } }
     let params = params_map(egress.params)
     let signer: Option<Signer> = .None
     if egress.signer is .Some(by) {
         let .Some(decl) = find_module(app, by) else { fail CannotCall { why: "the automaton has no module `$by`" } }
         signer = .Some(Signer { decl, params: params.clone() })
     }
+    // A key goes where the automaton says the egress goes, whatever this node was told to reach in its place.
+    let uses = egress_uses(egress.origin, if signer is .Some(s) { .Some(s.decl.source_hash.clone()) } else { .None })
+    let keys = keys_for(vault, egress.secrets, uses) catch { NoSuchKey { key } => fail CannotCall { why: "the egress `$name` needs the secret `$key`, which this node does not have" } }
     Way {
         app: app.name.clone(),
         effect: effect.clone(),
@@ -281,11 +283,13 @@ priv fn find_module(app: temper_ir.AppIr, name: str) -> Option<temper_ir.ModuleD
 priv struct NoSuchKey { key: str }
 
 /// The secrets an automaton names for one egress or ingress, and no other, in its order.
-priv fn keys_for(vault: Map<str, str>, names: Vec<str>) -> Map<str, str> fails { NoSuchKey } {
+/// A key that is pinned to something else than `uses` is not there for them.
+priv fn keys_for(vault: Map<str, str>, names: Vec<str>, uses: Vec<str>) -> Map<str, str> fails { NoSuchKey } {
     let keys: Map<str, str> = Map.new()
     for name in names {
-        let .Some(secret) = vault.get_view(name) else { fail NoSuchKey { key: name.clone() } }
-        keys.insert(name.clone(), secret.to_owned())
+        let .Some(held) = vault.get_view(name) else { fail NoSuchKey { key: name.clone() } }
+        let .Some(secret) = key_for(held.to_owned(), uses) else { fail NoSuchKey { key: name.clone() } }
+        keys.insert(name.clone(), secret)
     }
     keys
 }

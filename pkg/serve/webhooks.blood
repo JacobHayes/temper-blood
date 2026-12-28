@@ -120,7 +120,7 @@ fn Engine.claim_notices(mut e: Engine, its: temper_admit.AdmittedApp) -> bool ne
         let event_id: str = hex_sha256(std.bytes.of_str("${its.app.name}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()
         let body = "{\"event_id\":\"$event_id\",${shown[1..shown.len()]}"
         let telling = Telling { app: its.app.name.clone(), notice: n.clone(), signature: "", event_id, body }
-        let .Some(secret) = keys.get_view(n.hook.secret_key) else {
+        let .Some(secret) = keys.get_view(n.hook.secret_key).and_then({ move held => key_for(held.to_owned(), ["webhooks"]) }) else {
             e.not_told(its, telling, "`${n.hook.secret_key}` is not in this node's vault")?
             continue
         }

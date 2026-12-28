@@ -180,7 +180,8 @@ priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, call
         let keeps = source.contains("\"@${m.file}\"") || source.contains("\"${temper_admit.module_sha256(m.source)}\"")
         if !modules.any({ s => s.file == m.file }) && keeps { modules.push(m.clone()) }
     }
-    Proposal { modules, old: .Some(e.loaded[i].admitted.app.clone()), base: row.version, ..p }
+    let pins = e.pins_of(e.loaded[i].admitted.clone())?
+    Proposal { modules, old: .Some(e.loaded[i].admitted.app.clone()), base: row.version, pins, ..p }
 }
 
 priv fn Came.with_skipped(c: Came, skipped: Vec<str>) -> Came {

@@ -26,10 +26,80 @@ impl std.Show for Secret {
 
 /// What is asked of an automaton's keys. `version` is the one the writer saw, if they said so.
 @derive(Eq, Show)
-pub enum VaultWork { List, Write { handle: str, version: Option<u64>, secret: Secret }, Delete { handle: str, version: Option<u64> } }
+pub enum VaultWork { List, Write { handle: str, version: Option<u64>, secret: Secret, pin: str = "" }, Delete { handle: str, version: Option<u64> } }
 
+/// `for` is what the key is pinned to, and "" for one that is not.
 @derive(std.Json)
-priv struct ShownKey { handle: str, version: u64, updated_at: i64 }
+priv struct ShownKey { handle: str, version: u64, updated_at: i64, @std.Json(rename: "for") pin: str = "" }
+
+/// The header that says what a key is for: the uses it is pinned to, with commas between.
+pub const VAULT_FOR: str = "x-temper-vault-for"
+
+/// The most bytes a pin may have.
+priv const PIN_MAX: u64 = 512
+
+/// What stands between a pin and its key where they are sealed as one. No key and no pin has a line break.
+priv const PINNED: str = "\n"
+
+/// The uses a pin names: `https://host` or `https://host:port` for the egresses that go there, each also with `#` and the
+/// hash of the module that signs; `ingress:<name>#<hash>`, with the hash of the module that checks, since that module
+/// reads the key and says what a move is given; and `webhooks`.
+priv fn pin_parts(pin: str) -> Vec<str> { [part.trim() for part in pin.split(",") if !part.trim().is_empty()] }
+
+priv fn is_pin(pin: str) -> bool {
+    pin.len() <= PIN_MAX && std.bytes.of_str(pin).all({ b => b > ' ' && b < 127 || b == ' ' }) && pin_parts(pin).all({ part =>
+        part == "webhooks" || part.starts_with("ingress:") && part.contains("#") || Origin.parse([piece.clone() for piece in part.split("#")][0]).is_some()
+    })
+}
+
+/// A key as the vault holds it, if it may be used for one of `uses`. One that is not pinned may be used for anything.
+pub fn key_for(held: str, uses: Vec<str>) -> Option<str> {
+    let halves: Vec<str> = [half.clone() for half in held.split(PINNED)]
+    if halves.len() != 2 { return .Some(held.clone()) }
+    if pin_parts(halves[0]).any({ part => uses.contains(part) }) { .Some(halves[1].clone()) } else { .None }
+}
+
+/// What a key as the vault holds it is pinned to, or "" for one that is not.
+pub fn pin_of(held: str) -> str {
+    let halves: Vec<str> = [half.clone() for half in held.split(PINNED)]
+    if halves.len() == 2 { halves[0].clone() } else { "" }
+}
+
+/// The uses that an egress to `origin` makes of a key, with the module `signer` if one signs.
+pub fn egress_uses(origin: Origin, signer: Option<str>) -> Vec<str> {
+    let at: Vec<str> = ["${origin.scheme}://${origin.host}:${origin.port}"]
+    if origin.scheme == "https" && origin.port == 443 || origin.scheme == "http" && origin.port == 80 { at.push("${origin.scheme}://${origin.host}") }
+    if signer is .Some(hash) { for one in at.clone() { at.push("$one#$hash") } }
+    at
+}
+
+/// The use that the ingress `name` makes of a key, with the module that checks.
+pub fn ingress_uses(name: str, verifier: str) -> Vec<str> { ["ingress:$name#$verifier"] }
+
+/// What every key of an automaton is pinned to, by its name. One that is not pinned is not among them.
+fn Engine.pins_of(mut e: Engine, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
+    let pins: Map<str, str> = Map.new()
+    for (name, held) in e.keys_of(its)?.entries() { if !pin_of(held).is_empty() { pins.insert(name.clone(), pin_of(held)) } }
+    pins
+}
+
+/// The first key that `app` would use for something else than it is pinned to, and what would use it.
+pub fn key_misused(app: temper_ir.AppIr, pins: Map<str, str>) -> Option<(str, str)> {
+    for egress in app.egresses {
+        let signer: Option<str> = match egress.signer { .Some(by) => find_module(app, by).map({ move m => m.source_hash.clone() }), .None => .None }
+        let uses = egress_uses(Origin { scheme: egress.scheme.clone(), host: egress.host.clone(), port: egress.port }, signer)
+        for key in egress.secrets {
+            if pins.get_view(key) is .Some(pin) && !pin_parts(pin.to_owned()).any({ part => uses.contains(part) }) { return .Some((key.clone(), "the egress `${egress.name}`")) }
+        }
+    }
+    for i in app.ingresses {
+        let uses = match find_module(app, i.verifier) { .Some(m) => ingress_uses(i.name, m.source_hash), .None => [] }
+        for key in i.secrets {
+            if pins.get_view(key) is .Some(pin) && !pin_parts(pin.to_owned()).any({ part => uses.contains(part) }) { return .Some((key.clone(), "the ingress `${i.name}`")) }
+        }
+    }
+    .None
+}
 
 @derive(std.Json)
 priv struct KeysNow { ok: bool = true, keys: Vec<ShownKey> }
@@ -116,11 +186,19 @@ priv fn Engine.vault_once(mut e: Engine, app: str, caller: Caller, work: VaultWo
     let its = e.loaded[i].admitted
     let (handle, version, sent) = match work {
         .List => {
-            let keys = [ShownKey { handle: k.handle.clone(), version: k.version, updated_at: k.updated_at } for k in e.stores.vault(its, ctx)?]
+            let held = e.keys_of(its)?
+            let keys = [ShownKey { handle: k.handle.clone(), version: k.version, updated_at: k.updated_at, pin: pin_of(held.get(k.handle) ?? "") } for k in e.stores.vault(its, ctx)?]
             return Answer { status: 200, body: std.json.encode(KeysNow { keys }) }
         },
-        .Write { handle, version, secret } => (handle.clone(), version, Option.Some(secret.bytes.clone())),
+        .Write { handle, version, secret, pin } => {
+            let whole: Vec<u8> = if pin.is_empty() { secret.bytes.clone() } else { std.bytes.of_str("$pin$PINNED${std.Vec.to_str(secret.bytes) ?? ""}") }
+            (handle.clone(), version, Option.Some(whole))
+        },
         .Delete { handle, version } => (handle.clone(), version, Option<Vec<u8>>.None),
+    }
+    // What a key is and where it may go is its owner's to say, and no agent's unless the policy names who writes keys.
+    if caller.agent.is_some() && !its.app.statements.any({ s => s.what == .ChangesOfApp(.AppWriteVaultKey) }) {
+        return coded(403, "not_allowed", "an agent writes no key of an automaton whose policy does not say who may `write_vault_key`")
     }
     let sealed: str = ""
     let wrong: Option<Answer> = wrong_key(work)
@@ -153,7 +231,8 @@ priv fn wrong_key(work: VaultWork) -> Option<Answer> {
     let (handle, version) = match work { .List => return .None, .Write { handle, version, .. } => (handle.clone(), version), .Delete { handle, version } => (handle.clone(), version) }
     if !is_name(handle) || handle.len() > HANDLE_MAX { return .Some(coded(400, "bad_handle", "a key's name has letters, digits and `_` only, and $HANDLE_MAX of them at most", "handle")) }
     if version.is_none() { return .Some(coded(400, "bad_vault_version", "`$VAULT_VERSION` should be the version of the key that is there, or 0 for none", VAULT_VERSION)) }
-    let .Write { secret, .. } = work else { return .None }
+    let .Write { secret, pin, .. } = work else { return .None }
+    if !is_pin(pin) { return .Some(coded(400, "bad_pin", "`$VAULT_FOR` names what the key is for, with commas between: `https://host`, `ingress:<name>` or `webhooks`", VAULT_FOR)) }
     let fits = !secret.bytes.is_empty() && secret.bytes.len() <= SECRET_MAX && secret.bytes.all({ b => b >= ' ' && b < 127 })
     if fits { .None } else { .Some(coded(400, "bad_key", "a key has from 1 to $SECRET_MAX characters that can go in a header, and no line break")) }
 }

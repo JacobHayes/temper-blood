@@ -260,6 +260,8 @@ pub struct Proposal {
     priv came: Came = .AsSource,
     /// Whether it may leave other automatons with imports that it no longer takes.
     priv break_imports: bool = false,
+    /// What the keys of the version it would replace are pinned to.
+    priv pins: Map<str, str> = Map.new(),
 }
 
 /// A version that is admitted and has yet to be deployed.
@@ -310,7 +312,8 @@ pub fn Engine.propose_next(mut e: Engine, name: str, base: u64, source: str, cal
             let keeps = source.contains("\"@${m.file}\"") || source.contains("\"${temper_admit.module_sha256(m.source)}\"")
             if !sent.any({ s => s.file == m.file }) && keeps { modules.push(m.clone()) }
         }
-        .Ok(Proposal { modules, sent: sent.clone(), old: .Some(e.loaded[i].admitted.app.clone()), base, break_imports, ..e.propose(source, [], row.tenant, caller) })
+        let pins = e.pins_of(e.loaded[i].admitted.clone())?
+        .Ok(Proposal { modules, sent: sent.clone(), old: .Some(e.loaded[i].admitted.app.clone()), base, break_imports, pins, ..e.propose(source, [], row.tenant, caller) })
     } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(name, why)) }
 }
 
@@ -332,6 +335,8 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     // deployed the one before.
     if its.imports.find({ i => !p.by.reaches(i.app) }) is .Some(i) { return .Err(sends_elsewhere(i.app)) }
     if its.subscriptions.find({ sub => !p.by.reaches(sub.app) }) is .Some(sub) { return .Err(sends_elsewhere(sub.app)) }
+    // A key goes on to what whoever set it said, whatever a later version would do with it.
+    if key_misused(its, p.pins) is .Some((key, user)) { return .Err(Answer.refuse(422, "$user would use the key `$key`, which is pinned to something else")) }
     // One whose name could not be put in its place may still be a spec.
     if p.came is .AsBundle { app, .. } && its.name != app { return .Err(Answer.refuse(422, "the source can't be given the name `$app`")) }
     let tables = if p.old is .Some(old) { try temper_sqldb.evolve_ddl(old, its, p.dialect) } else { try temper_sqldb.schema_ddl(its, p.dialect) }

@@ -398,11 +398,11 @@ pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Resul
     for i in app.ingresses {
         if i.name != k.route && i.path != "/${k.route}" && i.path != "/hooks/${k.route}" { continue }
         if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` names no secret") }) }
-        let its = keys_for(vault, i.secrets) catch { NoSuchKey { key } =>
-            return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
-        }
         let .Some(decl) = find_module(app, i.verifier) else {
             return .Err(Unheard { answer: unchecked(502), trouble: .Some("${app.name}: the ingress `${i.name}` has no module `${i.verifier}`") })
+        }
+        let its = keys_for(vault, i.secrets, ingress_uses(i.name, decl.source_hash)) catch { NoSuchKey { key } =>
+            return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
         }
         let body = std.Vec.to_str(k.body) catch { std.Malformed { .. } => return .Err(Unheard { answer: Answer.refuse(400, "the body is not UTF-8") }) }
         let headers = [temper_modules.Header { name: h.0.clone(), value: h.1.clone() } for h in k.headers]
