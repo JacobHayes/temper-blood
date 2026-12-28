@@ -33,6 +33,10 @@ pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
             _ => false,
         },
         .CallerApp => ctx.principal is .App(_),
+        .CallerAppNamed(wanted) => match ctx.principal {
+            .App(name) => name == wanted,
+            _ => false,
+        },
         .CallerPlatform => ctx.principal is .Platform,
         .CallerHook => ctx.principal is .Hook(_),
         .CallerAnonymous => ctx.principal is .Anonymous,
@@ -43,7 +47,7 @@ pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
 /// counts if it is for one of those, which the caller has to hold too, or for the agent's kind. A `Forbid`
 /// counts for every caller it names.
 pub fn who_permits(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
-    if !who_matches(who, ctx) { return false }
+    if ctx.outside || !who_matches(who, ctx) { return false }
     let .Some(hired) = ctx.only_roles else { return true }
     match who {
         .HasRole(role) => hired.contains(role),

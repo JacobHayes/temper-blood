@@ -474,8 +474,11 @@ fn Here.write(here: Here, rec: temper_ir.RecordIr, work: Work, made: Made, is_ne
             },
             .CallEgress { egress, inputs, paths, extract } => Parcel { kind: "call_outside", target: egress.clone(), inputs: egress_inputs_json(inputs, extract), paths: paths.clone() },
             .RunModule { mod_name, inputs, paths } => Parcel { kind: "run_module", target: mod_name.clone(), inputs: fields_json(inputs), paths: paths.clone() },
-            // `run_all` changes the grant itself, with what follows from that.
-            .ChangeGrant { .. } => continue,
+            // Another automaton's grant is that automaton's to change. Any other `run_all` changes itself, with what follows from that.
+            .ChangeGrant { take, holder, what, paths, .. } => {
+                if !what.is_list() { continue }
+                Parcel { kind: "grant_to_app", target: holder.clone(), record: what.kind(), id: what.value(), move_name: if take { "take" } else { "give" }, inputs: "{}", paths: paths.clone() }
+            },
         }
         out.push(here.post(made.entry, i, parcel, by))
     }
@@ -729,6 +732,7 @@ priv fn run_all<E>(
             }
             for f in m.outcome.follow {
                 let .ChangeGrant { take, holder, what, expiry_ms, paths } = f else { continue }
+                if what.is_list() { continue }
                 let asked = GrantAsk { subject: holder.clone(), issuer: AS_USER, kind: GrantKind.of(what.kind()) ?? .Role, value: what.value(), expiry_ms }
                 let names = match change_grant<E>(here, live, asked, take, work.ctx, mut in_turn, { q => ask(q)? })? {
                     .Done => paths.applied.clone(),

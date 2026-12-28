@@ -666,6 +666,7 @@ priv fn statement_digest(s: PolicyStmt) -> str {
         .CallerAgent => put_str(mut c, "agent"),
         .CallerAgentOfKind(kind) => { put_str(mut c, "agent_of_kind"); put_str(mut c, kind) },
         .CallerApp => put_str(mut c, "app"),
+        .CallerAppNamed(name) => { put_str(mut c, "app_named"); put_str(mut c, name) },
         .CallerPlatform => put_str(mut c, "platform"),
         .CallerHook => put_str(mut c, "hook"),
         .CallerAnonymous => put_str(mut c, "anonymous"),

@@ -115,8 +115,13 @@ priv fn check_follow(
                 known.read_all(inputs, place, mut issues)
             },
             .CallEgress { inputs, .. } | .RunModule { inputs, .. } => known.read_all(inputs, place, mut issues),
-            .ChangeGrant { holder, expiry, .. } => {
-                known.expect(.One(.TUser), holder, place, "the holder of a grant", mut issues)
+            .ChangeGrant { holder, what, expiry, .. } => {
+                if what.is_list() {
+                    known.expect(.One(.TStr), holder, place, "the automaton that is given a list", mut issues)
+                    if !rec.fields.any({ f => f.name == what.value() }) { issues.push(TypeIssue { record_name: rec.name.clone(), place: place.clone(), message: "a list is a field of the record, and `${what.value()}` is none" }) }
+                } else {
+                    known.expect(.One(.TUser), holder, place, "the holder of a grant", mut issues)
+                }
                 known.expect(.Opt(.One(.TTime)), expiry, place, "the expiry of a grant", mut issues)
             },
             .If { cond, then_f, else_f } => {

@@ -61,7 +61,7 @@ priv fn grant_in(body: Vec<u8>, caller: Caller, of_tenant: bool) -> Result<tempe
     }
     let .Some(given) = kind else { return .Err(bad) }
     // A list is for whoever it names, whoever says who they are.
-    if given is .Listed { return if subject.is_empty() { .Ok(temper_sqldb.GrantAsk { subject, issuer: "", kind: given, value, expiry_ms }) } else { .Err(bad) } }
+    if given is .Listed | .Members { return if subject.is_empty() { .Ok(temper_sqldb.GrantAsk { subject, issuer: "", kind: given, value, expiry_ms }) } else { .Err(bad) } }
     if subject.is_empty() || caller.is_platform && issuer.is_empty() { return .Err(bad) }
     .Ok(temper_sqldb.GrantAsk { subject, issuer, kind: given, value, expiry_ms })
 }
@@ -81,7 +81,7 @@ pub fn Engine.grants(mut e: Engine, app: str, caller: Caller, work: GrantWork) -
 priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let first = e.load(app)?
     let now = e.now()
-    if work is .Give { ask } && ask.kind is .Listed && !e.may_list(first, ask.value, caller, now)? {
+    if work is .Give { ask } && ask.kind is .Listed | .Members && !e.may_list(first, ask.value, caller, now)? {
         return coded(422, "bad_grant", "`${ask.value}` is no field of a record that this caller reads, of an automaton beside $app", "listed")
     }
     // Looking at the other automaton may have moved this one.
@@ -104,6 +104,7 @@ priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantW
         .At { position } => {
             // Whoever waits for something that they may see from now on is told by the next look.
             e.has_moved(i)
+            if ask.kind is .Listed | .Members && !e.relisted.contains(app) { e.relisted.push(app.clone()) }
             Answer { status: 200, body: std.json.encode(GrantNow { position }) }
         },
         .NotDeclared => coded(422, "bad_grant", "$app has no such ${ask.kind.word()} as `${ask.value}`", ask.kind.word()),
@@ -126,31 +127,87 @@ fn Engine.answer_new(mut e: Engine, name: str, why: temper_sqldb.StoreError) -> 
 /// The records are read now, so whoever is taken off one holds nothing by it at their next request.
 pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let lists: Vec<str> = []
-    let out = e.stores.granted(e.loaded[at].admitted, caller, now, mut lists)?
+    let alone: Vec<str> = []
+    let out = e.stores.granted(e.loaded[at].admitted, caller, now, mut lists, mut alone)?
     if lists.is_empty() { return out }
     let name = e.loaded[at].admitted.app.name.clone()
     let roles = e.loaded[at].admitted.app.roles.clone()
     let tenant = e.loaded[at].tenant.clone()
+    // An automaton that is for the people on its lists alone has nobody else, whatever they hold and whoever they are,
+    // until a list names them. A list that can't be read names nobody.
+    if !alone.is_empty() { out = shut_out(out) }
     for said in lists {
         let .Some(list) = temper_sqldb.ListedIn.of(said) else { continue }
+        // A change of the list is news for whoever watches this automaton.
+        if !e.listing.any({ pair => pair.0 == name && pair.1 == list.app }) { e.listing.push((name.clone(), list.app.clone())) }
         // An automaton of another tenant, or one that is not there, names nobody.
         let j = e.load_of(tenant, list.app) catch { Turned { .. } => continue }
         // Whoever asked knows this automaton by where it was.
         if e.place_of(name) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
-        out = e.named_in(j, list, out, roles)?
+        out = e.named_in(j, list, out, roles, alone.contains(said))?
     }
     out
 }
 
-priv fn Engine.named_in(mut e: Engine, j: u64, list: temper_sqldb.ListedIn, c: Caller, roles: Vec<str>) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+/// The caller as one whom no list has named yet, and so everyone they read for. Whoever runs the node is never one.
+priv fn shut_out(c: Caller) -> Caller {
+    let out = c.clone()
+    out.outside = !c.is_platform
+    out.also = [shut_out(other) for other in c.also]
+    out
+}
+
+/// `lets_in` says that the automaton is for this list's people alone, so whoever it names is one of them.
+priv fn Engine.named_in(mut e: Engine, j: u64, list: temper_sqldb.ListedIn, c: Caller, roles: Vec<str>, lets_in: bool) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let out = c.clone()
     out.also = []
-    for other in c.also { out.also.push(e.named_in(j, list, other, roles)?) }
+    for other in c.also { out.also.push(e.named_in(j, list, other, roles, lets_in)?) }
     let user: Option<str> = if c.known_as.is_some() { c.known_as.clone() } else { c.person.clone() }
     let .Some(who) = user else { return out }
     let place = Place { app: list.app.clone(), record: list.record.clone(), id: list.id.clone() }
-    if e.stores.listed(e.loaded[j].admitted, place, list.field, who)? is .Some(role) && roles.contains(role) && !out.roles.contains(role) { out.roles.push(role.clone()) }
+    let .Some(role) = e.stores.listed(e.loaded[j].admitted, place, list.field, who)? else { return out }
+    if lets_in { out.outside = false }
+    if roles.contains(role) && !out.roles.contains(role) { out.roles.push(role.clone()) }
     out
+}
+
+/// Give another automaton of the tenant a list of a record of `app`, or take it back, as a move of that record asked.
+/// The other automaton's policy has to let `app` by its name: `permit automaton` there is for what it does by itself,
+/// and lets no other automaton say who its people are. Whatever comes of it, the record is told, as of a message.
+fn Engine.grant_to(mut e: Engine, app: str, x: temper_sqldb.Effect) needs { Outside } {
+    let .Some(from) = e.place_of(app) else { return }
+    let tenant = e.loaded[from].tenant.clone()
+    let take = x.move_name == "take"
+    let came = e.grant_to_once(app, tenant, x, take) catch {
+        Turned { answer } => answer,
+        why => e.answer_new(x.target, why),
+    }
+    // Nobody can say yet. The claim runs out, and then it is asked again.
+    if came.status == 503 { return }
+    if came.status != 200 { e.troubles.push("${effect_name(app, x)}: ${x.target} did not ${x.move_name} its list: ${came.body}") }
+    e.settle(app, x, if came.status == 200 { .Applied } else { .Refused }, "{}")
+}
+
+priv fn Engine.grant_to_once(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Effect, take: bool) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let .Some(kind) = temper_sqldb.GrantKind.of(x.target_record) else { return coded(422, "bad_grant", "`${x.target_record}` is no kind of list") }
+    let i = e.load_of(tenant, x.target)?
+    let its = e.loaded[i].admitted
+    let change: temper_ir.AppChangeKind = if take { .AppTakeGrant } else { .AppGiveGrant }
+    let named = its.app.statements.any { s => s.decide is .Permit && s.what == .ChangesOfApp(change) && s.who == .CallerAppNamed(app.clone()) }
+    if !named { return coded(403, "not_allowed", "the policy of ${x.target} does not let the automaton $app ${x.move_name} it a list") }
+    let now = e.now()
+    let ctx = temper_ir.Ctx { principal: .App(app.clone()), cause: .ByMessage, ..(Caller {}).ctx(now, "") }
+    let ask = temper_sqldb.GrantAsk { subject: "", issuer: "", kind, value: "$app/${x.record}/${x.id}.${x.target_id}", expiry_ms: .None }
+    match e.stores.grant(its, ask, take, ctx)? {
+        .At { .. } => {
+            e.has_moved(i)
+            if !e.relisted.contains(x.target) { e.relisted.push(x.target.clone()) }
+        },
+        // One that is held already, or not held, is as it should be.
+        .HeldAlready | .NotHeld => {},
+        .NotDeclared | .OverAlready => return coded(422, "bad_grant", "${x.target} takes no such list"),
+    }
+    Answer { status: 200, body: "{}" }
 }
 
 /// Whether this caller may give the automaton at `i` the roles that a record names: it is a record of an automaton of

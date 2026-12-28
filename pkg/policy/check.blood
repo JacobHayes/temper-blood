@@ -157,7 +157,7 @@ priv fn check_who(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, who: temper_i
         .CallerAgentOfKind(kind) => if !app.agent_kinds.contains(kind) {
             report(mut out, "UndeclaredAgentKind", "A statement names agents of kind `$kind`, which this automaton does not declare.")
         },
-        .CallerPerson | .CallerAgent | .CallerApp | .CallerPlatform | .CallerHook | .CallerAnonymous => {},
+        .CallerPerson | .CallerAgent | .CallerApp | .CallerAppNamed(_) | .CallerPlatform | .CallerHook | .CallerAnonymous => {},
     }
 }
 
@@ -498,6 +498,7 @@ priv fn callers_meant(who: temper_ir.Who) -> Vec<temper_ir.Ctx> {
         .CallerAgent => [caller(an_agent(""), [], [])],
         .CallerAgentOfKind(kind) => [caller(an_agent(kind), [], [])],
         .CallerApp => [caller(.App(""), [], [])],
+        .CallerAppNamed(name) => [caller(.App(name.clone()), [], [])],
         .CallerPlatform => [caller(.Platform, [], [])],
         .CallerHook => [caller(.Hook(""), [], [])],
         .CallerAnonymous => [caller(.Anonymous, [], [])],

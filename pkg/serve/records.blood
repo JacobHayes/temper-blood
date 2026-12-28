@@ -28,6 +28,8 @@ pub struct Caller {
     pub groups: Vec<str> = [],
     /// The roles an agent was hired for, if its token names them.
     pub only_roles: Option<Vec<str>> = .None,
+    /// Whether the automaton they ask is for the people on a list alone, and they are not on it.
+    pub outside: bool = false,
     /// Who else has to be allowed what this caller is shown. Only a read has any.
     pub also: Vec<Caller> = [],
     /// Who says that `person` is who they are, if a token does.
@@ -60,7 +62,7 @@ pub fn Caller.principal(c: Caller) -> temper_ir.Principal {
 }
 
 pub fn Caller.ctx(c: Caller, now_ms: u64, id: str) -> temper_ir.Ctx {
-    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone() }
+    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), outside: c.outside, now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone() }
 }
 
 // ---- Requests and answers

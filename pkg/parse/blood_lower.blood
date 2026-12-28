@@ -2575,6 +2575,11 @@ priv fn bl_parse_grantable(l: BLower, e: BExpr, pos: Pos) -> temper_ir.Grantable
                     let .Some(c) = bl_expr_as_name(args[0]) else { fail wrong(pos, "`class(...)` expects a class name") }
                     .GrantClass(c)
                 },
+                "listed" | "members" => {
+                    if args.len() != 1 { fail wrong(pos, "`$kind(...)` takes 1 argument") }
+                    let .Some(f) = bl_expr_as_name(args[0]) else { fail wrong(pos, "`$kind(...)` expects a field of the record") }
+                    if kind == "listed" { .GrantListed(f) } else { .GrantMembers(f) }
+                },
                 _ => fail wrong(pos, "unknown grantable `$kind` (expected `role`, `group`, `class`, `ownership`, or `approver`)"),
             }
         },
@@ -4437,6 +4442,7 @@ priv fn bl_lower_policy_term(
                 "role" | "HasRole" => { if !l.explicit_roles { l.ensure_role(arg_s) }; who = .Some(.HasRole(arg_s.clone())); continue },
                 "group" | "InGroup" => { l.ensure_group(arg_s); who = .Some(.InGroup(arg_s.clone())); continue },
                 "agent_kind" | "CallerAgentOfKind" => { l.ensure_agent_kind(arg_s); who = .Some(.CallerAgentOfKind(arg_s.clone())); continue },
+                "automaton" | "CallerAppNamed" => { who = .Some(.CallerAppNamed(arg_s.clone())); continue },
                 _ => {},
             }
         }

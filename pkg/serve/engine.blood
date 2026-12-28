@@ -74,6 +74,10 @@ pub linear struct Engine {
     priv sync_ms: u64 = 0,
     /// Automatons that this node moved a record of since `take_moved`.
     priv moved: Vec<str>,
+    /// Each automaton that takes its callers' roles from a record of another, with that other one.
+    priv listing: Vec<(str, str)>,
+    /// Automatons whose callers may hold other roles since `take_relisted`.
+    priv relisted: Vec<str>,
     priv watched: Vec<Watched>,
     priv news: Vec<News>,
     /// What went wrong, for whoever runs this node.
@@ -116,6 +120,8 @@ pub fn Engine.open(name: str, move backend: Backend, move edges: Edges) -> Engin
         unsettled: [],
         settle_ms: 0,
         moved: [],
+        listing: [],
+        relisted: [],
         watched: [],
         news: [],
         troubles,
@@ -423,8 +429,20 @@ priv fn Engine.receipt(mut e: Engine, i: u64, place: Place, called: str, done: t
 fn Engine.has_moved(mut e: Engine, i: u64) {
     e.loaded[i].look_ms = 0
     let name: str = e.loaded[i].admitted.app.name.clone()
+    e.relist(name)
     if !e.moved.contains(name) { e.moved.push(name) }
 }
+
+/// A record of `lister` moved, so whoever watches an automaton that takes its callers' roles from one may hold another now.
+priv fn Engine.relist(mut e: Engine, lister: str) {
+    for pair in e.listing { if pair.1 == lister && !e.relisted.contains(pair.0) { e.relisted.push(pair.0.clone()) } }
+}
+
+/// The automatons whose callers may hold other roles since the last call, by a list that moved.
+pub fn Engine.take_relisted(mut e: Engine) -> Vec<str> { std.mem.replace(mut e.relisted, []) }
+
+/// Whether the automaton takes roles from a list, as far as this node has seen.
+pub fn Engine.takes_lists(e: Engine, app: str) -> bool { e.listing.any { pair => pair.0 == app } }
 
 priv fn Engine.note(mut e: Engine, app: str, notes: Vec<str>) { for n in notes { e.troubles.push("$app: $n") } }
 
@@ -618,6 +636,7 @@ pub fn Engine.overhear(mut e: Engine, words: Vec<temper_sqldb.Word>) {
     for w in words {
         if e.stores.is_own(w.by) { continue }
         if w.evolved { e.ask_ms = 0 } else if !e.moved.contains(w.app) { e.moved.push(w.app.clone()) }
+        if !w.evolved { e.relist(w.app) }
     }
 }
 
@@ -738,11 +757,12 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
         if e.stores.fire_timer(its, t, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         did = true
     }
-    let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp | .TellApp]
+    let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp | .TellApp | .GrantToApp]
     if !sends.is_empty() {
         for x in e.stores.claim(its, sends, BATCH, now.to_i64(), SEND_HOLD_MS)? {
             did = true
             if x.kind is .SendToApp | .TellApp { e.send_to(its.app.name, tenant, x); continue }
+            if x.kind is .GrantToApp { e.grant_to(its.app.name, x); continue }
             if e.stores.carry_out(its, x, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         }
     }

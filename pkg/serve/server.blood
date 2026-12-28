@@ -1018,8 +1018,18 @@ priv fn Server.tell_watchers(mut s: Server, moved: Vec<str>) needs { Outside } {
     if looks { s.look_ms = now + if s.hears ?? false { HEARING_MS } else { LOOK_MS } }
     for app in apps { if (looks || moved.contains(app)) && s.engine.look_around(app).is_some() { gone.push(app.clone()) } }
     let news = s.engine.take_news()
+    let relisted = s.engine.take_relisted()
     for i in 0..s.conns.len_linear() {
         let .Some(w) = s.conns[i].watcher.take() else { continue }
+        // Whoever was taken off a list that let them watch is let go of: at once where this node hears of it, and else at its next look.
+        if (relisted.contains(w.app) || looks && s.engine.takes_lists(w.app)) && s.engine.may_watch(w.app, w.caller) is .Some(answer) && answer.status != 503 {
+            if w.socket.take() is .Some(k) {
+                say_goodbye(mut s.conns[i].sending, mut k, NOT_ALLOWED)
+                w.socket = .Some(k)
+            } else {
+                s.conns[i].last = true
+            }
+        }
         let who: Option<Caller> = if news.any({ n => n.app == w.app }) { s.engine.held_now(w.app, w.caller) } else { .None }
         for n in news {
             if n.app != w.app { continue }

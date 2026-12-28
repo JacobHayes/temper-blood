@@ -398,8 +398,9 @@ priv fn emit_all(
             }),
             .ChangeGrant { take, holder, what, expiry, paths } => {
                 let user = match value_of(pool, holder, env, mut memo)? {
-                    .VUser(user) => user.clone(),
-                    other => fail .Eval(mismatch("user", other)),
+                    .VUser(user) if !what.is_list() => user.clone(),
+                    .VStr(name) if what.is_list() => name.clone(),
+                    other => fail .Eval(mismatch(if what.is_list() { "str" } else { "user" }, other)),
                 }
                 let expiry_ms: Option<i64> = match value_of(pool, expiry, env, mut memo)? {
                     .VNone => .None,

@@ -6,14 +6,14 @@
 namespace temper_sqldb
 
 @derive(Copy, Eq, Show)
-pub enum GrantKind { Role, Group, Class, Ownership, Approver, Listed }
+pub enum GrantKind { Role, Group, Class, Ownership, Approver, Listed, Members }
 
 pub fn GrantKind.word(k: GrantKind) -> str {
-    match k { .Role => "role", .Group => "group", .Class => "class", .Ownership => "ownership", .Approver => "approver", .Listed => "listed" }
+    match k { .Role => "role", .Group => "group", .Class => "class", .Ownership => "ownership", .Approver => "approver", .Listed => "listed", .Members => "members" }
 }
 
 pub fn GrantKind.of(word: str) -> Option<GrantKind> {
-    match word { "role" => .Some(.Role), "group" => .Some(.Group), "class" => .Some(.Class), "ownership" => .Some(.Ownership), "approver" => .Some(.Approver), "listed" => .Some(.Listed), _ => .None }
+    match word { "role" => .Some(.Role), "group" => .Some(.Group), "class" => .Some(.Class), "ownership" => .Some(.Ownership), "approver" => .Some(.Approver), "listed" => .Some(.Listed), "members" => .Some(.Members), _ => .None }
 }
 
 /// A grant somebody asks for. A subject without an issuer has "".
@@ -26,7 +26,7 @@ pub struct Grant { pub id: str, pub ask: GrantAsk, pub granted_by: str, pub crea
 /// What a caller holds by their grants, as the policy asks about it. `lists` are the records that the automaton takes
 /// its callers' roles from, which whoever asked has still to look them up in.
 @derive(Eq, Show)
-pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str>, pub lists: Vec<str> = [] }
+pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str>, pub lists: Vec<str> = [], pub alone: Vec<str> = [] }
 
 /// A field of one record of another automaton that maps people to roles: `automaton/Record/id.field`. A grant of it
 /// gives everyone whom the field names the role it names for them, for as long as it does.
@@ -77,7 +77,7 @@ priv fn given_by(app: temper_ir.AppIr, kind: GrantKind, value: str) -> Option<Ho
         .Role => if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
         .Approver => if value == "true" || value.is_empty() { .Some(Holding { roles: [], groups: [] }) } else if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
         .Group | .Class => if app.groups.contains(value) { .Some(Holding { roles: [], groups: [value.clone()] }) } else { .None },
-        .Listed => if ListedIn.of(value).is_some() { .Some(Holding { roles: [], groups: [] }) } else { .None },
+        .Listed | .Members => if ListedIn.of(value).is_some() { .Some(Holding { roles: [], groups: [] }) } else { .None },
         .Ownership => {
             let roles = owner_roles(app)
             if roles.is_empty() || !(value == "owner" || roles.contains(value)) { .None } else { .Some(Holding { roles, groups: [] }) }
@@ -129,7 +129,7 @@ fn Here.held_by(here: Here, subject: str, issuer: str, user: str, now_ms: i64) -
         w.bind(.Text(named[i].1.clone()))
     }
     // A list is for whoever it names.
-    w.push(" OR \"kind\" = 'listed'")
+    w.push(" OR \"kind\" IN ('listed', 'members')")
     w.push(") ORDER BY \"id\" ASC")
     w.done()
 }
@@ -138,7 +138,11 @@ priv fn holding_of(app: temper_ir.AppIr, rows: Vec<Vec<SqlParam>>) -> Holding fa
     let all = Holding { roles: [], groups: [] }
     for c in rows {
         let g = read_grant(c)?
-        if g.ask.kind is .Listed { all.lists.push(g.ask.value.clone()); continue }
+        if g.ask.kind is .Listed | .Members {
+            all.lists.push(g.ask.value.clone())
+            if g.ask.kind is .Members { all.alone.push(g.ask.value.clone()) }
+            continue
+        }
         // A later version may have done away with the role.
         let .Some(more) = given_by(app, g.ask.kind, g.ask.value) else { continue }
         all.roles.append_cloned(more.roles)

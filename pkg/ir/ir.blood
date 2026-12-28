@@ -21,17 +21,21 @@ pub fn EffectPaths.none() -> EffectPaths {
 pub struct FieldAssign { pub field: str, pub expr: ExprId }
 
 /// What a grant gives its holder.
+/// The last two give another automaton the roles that a field of the record names, the second for those people alone.
 @derive(Eq, Hash, Show)
-pub enum Grantable { GrantRole(str), GrantGroup(str), GrantClass(str), GrantOwnership, GrantApprover }
+pub enum Grantable { GrantRole(str), GrantGroup(str), GrantClass(str), GrantOwnership, GrantApprover, GrantListed(str), GrantMembers(str) }
 
 /// The word a grant of this kind is kept under.
 pub fn Grantable.kind(g: Grantable) -> str {
-    match g { .GrantRole(_) => "role", .GrantGroup(_) => "group", .GrantClass(_) => "class", .GrantOwnership => "ownership", .GrantApprover => "approver" }
+    match g { .GrantRole(_) => "role", .GrantGroup(_) => "group", .GrantClass(_) => "class", .GrantOwnership => "ownership", .GrantApprover => "approver", .GrantListed(_) => "listed", .GrantMembers(_) => "members" }
 }
 
-/// Which role, group or class it is. The other two have one each.
+/// Whether it is for another automaton: the roles that a field of this record names.
+pub fn Grantable.is_list(g: Grantable) -> bool { g is .GrantListed(_) | .GrantMembers(_) }
+
+/// Which role, group, class or field it is. The other two have one each.
 pub fn Grantable.value(g: Grantable) -> str {
-    match g { .GrantRole(name) | .GrantGroup(name) | .GrantClass(name) => name.clone(), .GrantOwnership => "owner", .GrantApprover => "true" }
+    match g { .GrantRole(name) | .GrantGroup(name) | .GrantClass(name) | .GrantListed(name) | .GrantMembers(name) => name.clone(), .GrantOwnership => "owner", .GrantApprover => "true" }
 }
 
 /// `inputs` is what the move, the destination or the module is given.
@@ -451,6 +455,8 @@ pub enum Who {
     CallerAgent,
     CallerAgentOfKind(str),
     CallerApp,
+    /// The automaton of this name, of the same tenant.
+    CallerAppNamed(str),
     CallerPlatform,
     CallerHook,
     CallerAnonymous,

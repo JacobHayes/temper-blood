@@ -407,7 +407,12 @@ priv fn bs_parse_who(mut p: BsParser) -> temper_ir.Who fails { ParseError } {
         },
         "person" | "CallerPerson" => .CallerPerson,
         "agent" | "CallerAgent" => .CallerAgent,
-        "automaton" | "CallerApp" => .CallerApp,
+        "automaton" | "CallerApp" => {
+            if !p.eat_sign("(") { return .CallerApp }
+            let name = if p.peek().kind == .Text { p.expect_text()? } else { p.expect_ident()? }
+            p.expect_sign(")")?
+            .CallerAppNamed(name)
+        },
         "platform" | "CallerPlatform" => .CallerPlatform,
         "hook" | "CallerHook" => .CallerHook,
         "anonymous" | "CallerAnonymous" => .CallerAnonymous,

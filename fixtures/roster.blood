@@ -4,6 +4,8 @@
 @temper.statement("permit role(keeper) on automaton deploy")
 @temper.statement("permit person on Crew moves [muster]")
 @temper.statement("permit role(keeper) on Crew moves [enlist, dismiss]")
+@temper.statement("permit role(keeper) on Crew moves [admit, bar]")
+@temper.statement("permit automaton on Crew moves [taken, turned]")
 @temper.statement("permit role(keeper) on Crew read *")
 
 pub enum CrewState {
@@ -21,6 +23,9 @@ pub enum Rank {
 pub struct Crew {
     pub state: CrewState,
     pub hands: Map<User, Rank>,
+    /// How many automatons took the list of its hands, and how many would not.
+    pub took: i64,
+    pub turned: i64,
 }
 
 @derive(temper.Transitions)
@@ -30,6 +35,8 @@ impl Crew {
         Crew {
             state: CrewState.Mustered,
             hands: Map(ctx.user() -> Rank.owner),
+            took: 0,
+            turned: 0,
         }
     }
 
@@ -41,5 +48,25 @@ impl Crew {
     @temper.action
     pub fn dismiss(mut self, who: User) {
         self.hands = self.hands.remove(who)
+    }
+
+    @temper.action
+    pub fn admit(mut self, to: str) {
+        temper.give_grant(to, members(hands), applied: ["taken"], failed: ["turned"])
+    }
+
+    @temper.action
+    pub fn bar(mut self, to: str) {
+        temper.take_grant(to, members(hands))
+    }
+
+    @temper.action
+    pub fn taken(mut self) {
+        self.took = self.took + 1
+    }
+
+    @temper.action
+    pub fn turned(mut self) {
+        self.turned = self.turned + 1
     }
 }

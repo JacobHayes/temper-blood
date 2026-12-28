@@ -18,6 +18,8 @@ pub enum EffectKind {
     TellApp,
     CallEgress,
     RunModule,
+    /// A list of one of its records, given to another automaton or taken back from it.
+    GrantToApp,
 }
 
 fn EffectKind.word(k: EffectKind) -> str {
@@ -30,12 +32,13 @@ fn EffectKind.word(k: EffectKind) -> str {
         // DB wire string kept as "call_outside" for rolling-upgrade compatibility with existing __outbox rows.
         .CallEgress => "call_outside",
         .RunModule => "run_module",
+        .GrantToApp => "grant_to_app",
     }
 }
 
 priv fn kind_of(word: str) -> EffectKind fails { StoreError } {
     if word is "call_egress" | "call_outside" { return .CallEgress }
-    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.TellApp, EffectKind.RunModule] { if k.word() == word { return k } }
+    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.TellApp, EffectKind.RunModule, EffectKind.GrantToApp] { if k.word() == word { return k } }
     fail .Corrupt { what: "an effect's kind" }
 }
 
