@@ -256,7 +256,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]`. A private automaton is there for its own callers alone, here and in `/health` |
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
-| `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
+| `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name, or 403 from a caller who is none of the node's `--creators` |
 | `POST /automatons/<name>/evolve` | `{"base_version","source","modules"}`. A module's source that is not sent again stays. 200, 409 for a stale base, 422, or 403 unless the caller may both propose and deploy |
 | `GET /automatons/<name>/sheet` or `/$sheet` | The policy and proof sheet as text, with a state diagram for each record type. `/$sheet` with `Accept: application/json` gives `{"lines":[..]}` |
 | `GET /automatons/<name>/openapi.json` | The automaton as OpenAPI 3.1: its records, its moves with their inputs, and which egresses and ingresses read which secrets |
@@ -273,7 +273,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `DELETE /automatons/<name>/policies/temporal/<id>` | Take the rule off. 200, 403 or 404 |
 | `GET /automatons/<name>/versions` | `{"ok","automaton","current_version","versions":[{"version","bundle_hash","admitted_at","surface_version","pages","source"}]}`, first to last. `surface_version` and `pages` are what it had when it came. 403 unless the caller may deploy the automaton |
 | `POST /automatons/<name>/rewind` | `{"target_version"}`. Deploy that version's source again, as the version after the last. The pages stay as they are. As for `/evolve`, and 404 if there was no such version |
-| `POST /automatons/<name>/replicate` | `{"new_name"}`. Deploy the same source and pages as version 1 of another automaton. 200 with the proofs, 400 for a name that can't be one, 409 for one that is taken, or 403 unless the caller may deploy the automaton |
+| `POST /automatons/<name>/replicate` | `{"new_name"}`. Deploy the same source and pages as version 1 of another automaton. 200 with the proofs, 400 for a name that can't be one, 409 for one that is taken, or 403 unless the caller may deploy the automaton and, where the node names its `--creators`, is one of them |
 | `GET /automatons/<name>/grants` | `{"ok","grants":[{"id","subject","issuer","kind","value","expiry_ms","granted_by","created_at"}]}`, of those that count now |
 | `POST /automatons/<name>/grants` and `/grants/take` | `{"subject","role","expiry","issuer"}`. Give someone a role or take it back. 200 with its `position`, 400, 403, 422, or 404 for one that is not held |
 | `GET /automatons/<name>/vault` | `{"ok","keys":[{"handle","version","updated_at"}]}`, and never what a key is |
@@ -346,6 +346,8 @@ Without either the caller is named by `X-Caller-Role` and `X-Caller-Group` (seve
 
 `TEMPER_AUTH_TOKEN` is one bearer token for the whole node. Every request but a `GET` has to bring it, or a caller's token if there is a key to check those with.
 
+**Who makes automatons.** A new automaton has no policy to ask yet. With `--creators 'role(builder),agent_kind(constructor)'` only the callers that the list names deploy one, each named as a policy names them: `role(<name>)`, `group(<name>)`, `person`, `agent`, `agent_kind(<kind>)`, `platform` or `anonymous`. An agent with a cap counts as it does for a `permit`. Anyone else but whoever runs a node for tenants gets a 403 `not_allowed` from `POST /automatons`, from `/replicate`, and on a node for tenants from `POST /apps` and from an automaton's first bundle. Once an automaton is there, its own policy alone says who deploys its next versions. A caller who only brings `TEMPER_AUTH_TOKEN` is `anonymous`. Without the flag, whoever gets in may.
+
 ### Tenants
 
 With `--platform-issuer <file>` a node is run for tenants. The file has four lines: the issuer of whoever runs the node, the id of their P-256 key, and its `x` and its `y` in hex. Callers are then nobody without a token, and a token counts only by what its `iss` and `aud` are bound to together. The platform's own tokens are for the audience `platform`.
@@ -360,6 +362,8 @@ With `--platform-issuer <file>` a node is run for tenants. The file has four lin
 | `POST /tenants/<tenant>/apps/<name>/hold` and `/serve` | Stop the automaton's timers and calls, and let them go on. Requests are answered meanwhile. The platform only |
 
 A person is known to an automaton by the SHA-256 of their issuer and their `sub`, which is `caller` in the answer to `/api/authorize` and what `User` fields hold. A token's roles count for nothing on such a node: roles come from grants. With `client_id` the caller is that agent, acting for `sub`, and its `agent_kind` counts if the binding lists it. A token for another tenant's automaton is a 403 `names_another_tenant`, and one that is bound to one automaton is `bound_to_another_app` at any other.
+
+With `--creators`, a tenant's caller makes an automaton only if the list names them and their issuer `manages_apps`, and that holds for `/replicate` too. Their tokens bring no roles, so `role(..)` names none of them. Whoever runs the node always may, whatever the list says, so `--creators platform` leaves it to them alone.
 
 **Bundles.** A bundle is the source alone, or several files, each as `<length in bytes> <path>`, a line break, the text and a line break. `.blood` files that are not the source are modules, and files that nothing here reads are `skipped` in the answer. Every version after the first has a file `parent` with the hash of the one that is served. The hash is the SHA-256 of 21 and of the bundle's length, each as 8 bytes with the highest first, and then of the whole bundle. `x-temper-claimed-bundle` is what the sender thinks it is, and another one is a 422 `claimed_hash_differs`. The automaton's maker sends the first version, and from then on its policy says who may propose and deploy. A bundle that is not admitted is a 422 `refused_by_admission` with `why`, and the version before it stays. `?check_only=true` says what would come of it and deploys nothing.
 
@@ -508,7 +512,7 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 
 - **Without `TEMPER_JWT_SECRET` or `TEMPER_JWT_ES256_PUBLIC_KEY` nobody is authenticated.** The caller headers are believed, so the node needs something in front that sets them. Nodes listen on 127.0.0.1 unless `--bind` says otherwise.
 - `GET /health`, the sheet and `openapi.json` ask for no caller, unless the automaton is private. They show the types, the policy and the names of keys, and no record. The page at `/` names its caller in headers, so where tokens are asked for it shows no record either.
-- Any valid token can deploy a new automaton. Whoever can check an HS256 token can make one, which is not so for ES256. A token can't be taken back before its `exp`.
+- Unless `--creators` says who may, any valid token can deploy a new automaton. Whoever can check an HS256 token can make one, which is not so for ES256. A token can't be taken back before its `exp`.
 - `X-Event-Id` is not signed. Someone who holds a signed request can send it again under another event id, so a hook's move should be one that does no harm twice, or take its `id` from the body.
 - Tenants share the names of automatons and the keys of the node. Unless a node is run for tenants, a token does not say whose tenant its caller is, and the policy of each automaton has to.
 - **A node does one thing at a time.** It talks to its database on the thread that serves requests, so a slow query holds up every request of that node. More nodes on one Postgres share the work.

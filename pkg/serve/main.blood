@@ -18,6 +18,7 @@ temper-blood: runs automatons written in Blood
                      [--vault-key <key>=<value>] [--vault-file <path>] [--vault-master-key <64 hex digits>]
                      [--wasm-dir <dir>] [--module-runner-cmd <path>] [--module-runner-url <url>]
                      [--blood-bin <path>] [--jwt-issuer <url>] [--platform-issuer <file>]
+                     [--creators <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
@@ -62,6 +63,12 @@ temper-blood: runs automatons written in Blood
       counts then but those of a bound issuer, for the audience it is bound with, and every request needs one
       but those of hooks. TEMPER_KERNEL_COMMIT is the commit that GET /status/<automaton> says the node is of.
 
+      --creators says who may deploy a new automaton, each in a policy's words: role(<name>), group(<name>),
+      person, agent, agent_kind(<kind>), platform or anonymous. Nobody else then makes one, by POST /automatons,
+      by a first bundle or by replicating one, and each automaton's own policy still says who deploys its next
+      versions. A tenant's caller also needs an issuer that manages automatons, and whoever runs a node for
+      tenants always may, so `platform` alone names nobody else. Without it, whoever gets in may.
+
   temper-blood --help
 """
 
@@ -80,6 +87,7 @@ priv struct Serve {
     blood_bin: str = "",
     jwt_issuer: str = "",
     platform_issuer: str = "",
+    creators: Option<Vec<temper_ir.Who>> = .None,
     smt_on_admit: bool = false,
     pg_timeout_ms: u64 = temper_sqldb.PG_TIMEOUT_MS,
 }
@@ -111,6 +119,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--data" => { data = value },
             "--store" => { store = value },
             "--platform-issuer" => { s.platform_issuer = value },
+            "--creators" => {
+                let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--creators should name callers as a policy does, like role(builder),agent_kind(writer)" } }
+                s.creators = .Some(named.clone())
+            },
             "--wasm-dir" => { s.wasm_dir = value },
             "--module-runner-cmd" => { s.runner_cmd = value },
             "--blood-bin" => { s.blood_bin = value },
@@ -325,6 +337,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     }
     let gate = Gate {
         platform,
+        creators: s.creators.clone(),
         token: std.sys.Env.var_non_empty("TEMPER_AUTH_TOKEN"),
         jwt_secret: std.sys.Env.var_non_empty("TEMPER_JWT_SECRET"),
         es256_key,

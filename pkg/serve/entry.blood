@@ -53,7 +53,30 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     // They tell of every tenant's automatons.
     if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
+    if gate.creators is .Some(creators) && e.makes_new(call, app)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
     Entry { call, app, until_ms: who.until_ms }
+}
+
+/// Whether a request would make an automaton that is not there yet, by whichever path. One that was made with no
+/// version is not there until its first bundle is.
+priv fn Engine.makes_new(mut e: Engine, call: Call, app: str) -> bool needs { Outside } fails { NoEntry } {
+    match call {
+        .Admit { .. } | .Replicate { .. } | .Platform { work: .Make { .. }, .. } => true,
+        .Bundle { .. } => {
+            let row = e.stores.standing(app) catch { why => fail NoEntry { answer: e.answer_for(app, why), app: app.clone() } }
+            row is .Some(its) && its.version == 0
+        },
+        _ => false,
+    }
+}
+
+/// Whether one of `creators` names this caller, as a statement of a policy would. A tenant's caller also needs an
+/// issuer that manages the tenant's automatons, by whichever path they come. Whoever runs the node always may.
+priv fn Admitted.may_make(who: Admitted, creators: Vec<temper_ir.Who>, now_ms: u64) -> bool {
+    if who.caller.is_platform { return true }
+    if who.reach is .Some(its) && !its.manages_apps { return false }
+    let ctx = who.caller.ctx(now_ms, "")
+    creators.any { named => temper_policy.who_permits(named, ctx) }
 }
 
 priv fn only_platform() -> Answer { coded(403, "not_allowed", "only whoever runs this node may ask for this") }

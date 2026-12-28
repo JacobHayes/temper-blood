@@ -39,8 +39,9 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       This gateway keeps no automaton, record or page: each page is Temper's, and Temper says who may change it.
       A page runs on this gateway's own address, so whoever may write one can act for the guests who open it.
       --allow-constructor passes a POST to /api/automatons on to Temper too, which deploys a new automaton for
-      whoever brings a token that it takes. The guests of this gateway have one. Replicating needs no such flag,
-      since Temper lets only those do it who may deploy the automaton that is replicated.
+      whoever brings a token that it takes. The guests of this gateway have one, so a node that guests reach
+      should say who may with its own --creators. Replicating needs no such flag, since Temper lets only
+      those do it who may deploy the automaton that is replicated.
 
       --dev-constructor-token is for development and labs ONLY. Whoever this gateway signed in, any guest too,
       then deploys new automatons as the holder of this token, and not as themselves. Others on this machine can

@@ -231,6 +231,17 @@ pub fn parse_statement(source: str) -> Result<temper_ir.PolicyStmt, ParseError> 
     }
 }
 
+/// The callers that a list names in a policy's own words, as `role(builder), agent_kind(writer)`.
+pub fn parse_callers(source: str) -> Result<Vec<temper_ir.Who>, ParseError> {
+    try {
+        let p = BsParser { toks: bs_lex(source)?, pool: temper_ir.ExprPool.new() }
+        let all: Vec<temper_ir.Who> = [bs_parse_who(mut p)?]
+        while p.eat_sign(",") { all.push(bs_parse_who(mut p)?) }
+        if p.peek().kind != .End { fail wrong(p.peek().pos, "the list goes on after its end, at `${p.peek().text}`") }
+        all
+    }
+}
+
 priv fn bs_parse_policy_stmt(mut p: BsParser) -> temper_ir.PolicyStmt fails { ParseError } {
     let decide = if p.eat_word("permit") || p.eat_word("Permit") {
         temper_ir.Decide.Permit

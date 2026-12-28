@@ -219,3 +219,144 @@ test "a node that proves first refuses a rule that any values at all break" {
         assert has(lost[0], ["HTTP/1.1 503 ", "could not be asked"]) && has(lost[1], ["HTTP/1.1 404 "])
     }
 }
+
+/// Whether the node turned the request away because of who may deploy a new automaton.
+priv fn kept_out(answer: Answer) -> bool { answer.status == 403 && member(answer.body, "code") == "not_allowed" }
+
+test "a node that names its creators lets nobody else deploy a new automaton, by any path" {
+    let source = provide { std.sys.Host } { fixture("album")? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { creators: .Some([.HasRole("builder")]) }
+        let builder: str = "$OWNER, builder"
+        for path in ["/automatons", "/apps", "/tenants/t1/automatons", "/tenants/t1/apps", "/%61pps", "/%74enants/t1/%61utomatons"] {
+            for headers in ["", OWNER, STAFF, "X-Caller-Person: rita\r\nX-Caller-Group: builder"] {
+                let refused = web(mut a, gate, sent("POST $path", headers, source))
+                std.test.assert_eq("$path as $headers: ${refused.status} ${refused.body}", kept_out(refused), true)
+            }
+        }
+        assert a.stores.find("album")? is .None
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons", builder, source)).status == 200
+
+        // Whoever may deploy an automaton makes no other one of it, unless they may make one.
+        for path in ["/automatons/album/replicate", "/apps/album/replicate", "/tenants/t1/automatons/album/replicate", "/%61pps/album/replicate"] {
+            assert kept_out(web(mut a, gate, sent("POST $path", OWNER, "{\"new_name\":\"copy\"}")))
+        }
+        assert a.stores.find("copy")? is .None
+        // And who may make one still has to be let by the automaton that is copied.
+        assert web(mut a, gate, sent("POST /automatons/album/replicate", "X-Caller-Person: bo\r\nX-Caller-Role: builder", "{\"new_name\":\"copy\"}")).status == 403
+        assert a.stores.find("copy")? is .None
+        let copied = web(mut a, gate, sent("POST /automatons/album/replicate", builder, "{\"new_name\":\"copy\"}"))
+        std.test.assert_eq("${copied.body}", copied.status, 200)
+        assert a.stores.find("copy")? is .Some(row) && row.version == 1
+
+        // The next versions of one that is there are its own policy's to give, and nobody else's.
+        let next = std.json.encode(EvolveBody { base_version: 1, source: source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, ") })
+        assert web(mut a, gate, sent("POST /automatons/album/evolve", "X-Caller-Person: bo\r\nX-Caller-Role: builder", next)).status == 403
+        assert web(mut a, gate, sent("POST /automatons/album/evolve", OWNER, next)).status == 200
+        assert web(mut a, gate, sent("POST /automatons/album/rewind", OWNER, "{\"target_version\":1}")).status == 200
+        assert a.stores.find("album")? is .Some(row) && row.version == 3
+
+        // A node that names nobody lets in whoever comes, as it did.
+        assert web(mut a, Gate {}, sent("POST /automatons", "", INBOX)).status == 200
+        assert web(mut a, Gate {}, sent("POST /automatons/album/replicate", OWNER, "{\"new_name\":\"other\"}")).status == 200
+    }
+}
+
+test "a guest's token deploys no new automaton where the node names its creators" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { creators: .Some(temper_parse.parse_callers("role(builder), agent_kind(\"constructor\")")?), ..gate_of("k") }
+        for claims in ["", ",\"roles\":[\"owner\"]", ",\"groups\":[\"builder\"]", ",\"agent\":\"bot\"", ",\"agent\":\"bot\",\"agent_kind\":\"writer\"", ",\"agent\":\"bot\",\"roles\":[\"builder\"],\"only_roles\":[\"owner\"]"] {
+            let refused = web(mut a, gate, sent("POST /automatons", bearer("gil", claims), INBOX))
+            std.test.assert_eq("$claims: ${refused.status} ${refused.body}", kept_out(refused), true)
+        }
+        // Without a token nobody is asked who they are, and that is said first.
+        assert web(mut a, gate, sent("POST /automatons", "", INBOX)).status == 401
+        assert a.stores.find("inbox")? is .None
+        for claims in [",\"roles\":[\"builder\"]", ",\"agent\":\"bot\",\"agent_kind\":\"constructor\"", ",\"agent\":\"bot\",\"roles\":[\"builder\"],\"only_roles\":[\"builder\"]"] {
+            let deployed = web(mut a, gate, sent("POST /automatons", bearer("gil", claims), INBOX))
+            std.test.assert_eq("$claims: ${deployed.body}", deployed.status, 200)
+        }
+        // A guest still does in it what its policy lets them.
+        assert !kept_out(web(mut a, gate, sent("GET /automatons/inbox/sheet", bearer("gil"), "")))
+    }
+}
+
+test "the callers that may deploy are named as a policy names them" {
+    assert temper_parse.parse_callers("role(builder),group(\"staff\") , person, agent, agent_kind(writer), platform, anonymous") == .Ok([.HasRole("builder"), .InGroup("staff"), .CallerPerson, .CallerAgent, .CallerAgentOfKind("writer"), .CallerPlatform, .CallerAnonymous])
+    for odd in ["", ",", "role", "role(builder),", "role(builder) person", "nobody", "role(a b)"] { std.test.assert_eq(odd, temper_parse.parse_callers(odd) is .Err(_), true) }
+}
+
+test "a tenant's callers make automatons where the node and their issuer both let them" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-creators")?
+        defer std.r#test.TempDir.close(move dir)?
+        let source = tenants_album()?
+        for at in stores_there()? {
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let made = creators_hold(mut a, source)
+            forget(at, made)?
+        }
+    }
+}
+
+/// Gives the names of the automatons it made.
+priv fn creators_hold(mut a: Engine, source: str) -> Vec<str> needs { Outside, std.test.Asserts } {
+    let run = std.enc.hex_str(std.sys.Random.bytes(4) ?? [0, 0, 0, 0])
+    let (ours, guests) = ("ours$run", "guests$run")
+    let us = member(ask_run(mut a, 200, "", "POST /tenants", runners_word(), "{}").body, "tenant")
+    let _ = ask_run(mut a, 200, "", "POST /tenants/$us/issuers", runners_word(), bind_body(ours, ",\"manages_apps\":true"))
+    let _ = ask_run(mut a, 200, "", "POST /tenants/$us/issuers", runners_word(), bind_body(guests))
+    let (ada, gil) = (tenants_word(ours, "ada"), tenants_word(guests, "gil"))
+    let runner = Gate { creators: .Some([.CallerPlatform]), ..run_gate() }
+    let people = Gate { creators: .Some([.CallerPerson]), ..run_gate() }
+    let named = "{\"readable_name\":\"Album$run\"}"
+    let early = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "early"), "{\"readable_name\":\"Early$run\"}").body, "app")
+
+    // Where only whoever runs the node may, no tenant's caller makes one, nor gives one its first version.
+    for line in ["POST /apps", "POST /automatons", "POST /tenants/$us/apps"] { assert kept_out(web(mut a, runner, sent(line, with_key(ada, "make"), named))) }
+    assert kept_out(web(mut a, runner, sent("POST /apps/$early/bundles", with_key(ada, "v1"), source)))
+    assert kept_out(web(mut a, runner, sent("POST /apps/$early/bundles?check_only=true", with_key(ada, "v1"), source)))
+    assert (try a.stores.find(early)) is .Ok(.Some(row)) && row.version == 0
+
+    // Whoever runs the node makes one whatever the list says, and a tenant's caller is no nearer to it for that.
+    let late = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "late"), "{\"readable_name\":\"Late$run\"}").body, "app")
+    let theirs = web(mut a, people, sent("POST /apps/$late/bundles", with_key(runners_word(), "v1"), source))
+    std.test.assert_eq("${theirs.body}", theirs.status, 200)
+    assert (try a.stores.find(late)) is .Ok(.Some(row)) && row.version == 1
+    let nobody = Gate { creators: .Some([.HasRole("builder")]), ..run_gate() }
+    let twin = "twin$run"
+    assert kept_out(web(mut a, nobody, sent("POST /apps/$late/replicate", ada, "{\"new_name\":\"$twin\"}")))
+    let twinned = web(mut a, nobody, sent("POST /apps/$late/replicate", runners_word(), "{\"new_name\":\"$twin\"}"))
+    std.test.assert_eq("${twinned.body}", twinned.status, 200)
+
+    // Where people may, those of an issuer that manages the tenant's automatons do, and an agent of theirs does not.
+    assert kept_out(web(mut a, people, sent("POST /apps", with_key(gil, "make"), named)))
+    assert kept_out(web(mut a, people, sent("POST /apps", with_key(tenants_word(ours, "ada", ",\"client_id\":\"bot\""), "make"), named)))
+    let made = web(mut a, people, sent("POST /apps", with_key(ada, "make"), named))
+    std.test.assert_eq("${made.body}", made.status, 200)
+    let app = member(made.body, "app")
+    let first = web(mut a, people, sent("POST /apps/$app/bundles", with_key(ada, "v1"), source))
+    std.test.assert_eq("${first.body}", first.status, 200)
+
+    // Its next version is for its own policy to give, whoever the node lets make one.
+    let next = source.replace("title: title,", "title: title, ")
+    let whole = "64 parent\n${bundle_digest(bytes(source))}\n${next.len()} spec.blood\n$next\n"
+    let second = web(mut a, runner, sent("POST /apps/$app/bundles", with_key(gil, "v2"), whole))
+    std.test.assert_eq("${second.body}", second.status, 200)
+
+    // Whoever may deploy it makes another of it only with an issuer that makes automatons.
+    let copy = "copy$run"
+    assert kept_out(web(mut a, people, sent("POST /apps/$app/replicate", gil, "{\"new_name\":\"$copy\"}")))
+    assert kept_out(web(mut a, runner, sent("POST /apps/$app/replicate", ada, "{\"new_name\":\"$copy\"}")))
+    assert (try a.stores.find(copy)) is .Ok(.None)
+    let copied = web(mut a, people, sent("POST /apps/$app/replicate", ada, "{\"new_name\":\"$copy\"}"))
+    std.test.assert_eq("${copied.body}", copied.status, 200)
+    [early, late, twin, app, copy]
+}

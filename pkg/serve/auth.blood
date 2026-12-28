@@ -18,6 +18,8 @@ pub struct Gate {
     pub issuer: Option<str> = .None,
     /// Whoever runs this node for its tenants. With one, only tokens count, and each by what its issuer is bound to.
     pub platform: Option<PlatformKey> = .None,
+    /// Who may deploy a new automaton, which has no policy of its own to ask yet. Without it, whoever gets in.
+    pub creators: Option<Vec<temper_ir.Who>> = .None,
 }
 
 /// A caller the gate lets in, and when their token ends.
