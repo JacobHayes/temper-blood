@@ -89,7 +89,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
           asks again while the agent works. It says no role either. "agent_kind" says what kind of agent it is.
           With "use_only": true the token caps the agent at the roles its person holds at each request, and Temper
           lets such an agent change nothing of an automaton. With "moves": ["<app>/<Record>.<move>"] it is held to
-          those moves (`only_moves`), `<Record>.*` being every move of a type.
+          those moves (`only_moves`, which the body may call it too), `<Record>.*` being every move of a type.
       --agent-key <name>/<Record>=<who field>
           Lets a person give an agent of their own a key. They make a <Record> first, whose <who field> says that it
           is theirs for as long as the key is to be good. POST /auth/key {"key","place","apps","agent"} then gives

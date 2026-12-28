@@ -162,6 +162,9 @@ test "a runner is given an agent's token for its person, for automatons of their
         assert roled_claims(roled_agent(mut g, t, orders, done, runner, "$ask,\"use_only\":true}")?).contains("\"only_roles\":\"held\"")
         assert roled_claims(roled_agent(mut g, t, orders, done, runner, "$ask,\"moves\":[\"notes/Note.write\",\"chores/Task.*\"]}")?).contains("\"only_moves\":[\"notes/Note.write\",\"chores/Task.*\"]")
         assert roled_agent(mut g, t, orders, done, runner, "$ask,\"moves\":[\"lab/Note.write\"]}")?.starts_with("HTTP/1.1 400")
+        // The claim's own name asks the same, and one of an automaton the ask does not name is as wrong.
+        assert roled_claims(roled_agent(mut g, t, orders, done, runner, "$ask,\"only_moves\":[\"notes/Note.write\"]}")?).contains("\"only_moves\":[\"notes/Note.write\"]")
+        assert roled_agent(mut g, t, orders, done, runner, "$ask,\"only_moves\":[\"lab/Note.write\"]}")?.starts_with("HTTP/1.1 400")
 
         // Nobody is given a role they have not, or an automaton of a place they have it not in.
         assert roled_agent(mut g, t, orders, done, runner, "{\"person\":\"p-2\",\"place\":\"home\",\"apps\":[\"chores\"],\"agent\":\"builder\"}")?.starts_with("HTTP/1.1 403")

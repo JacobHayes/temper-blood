@@ -129,13 +129,20 @@ priv struct DeviceAsk { id: str = "", code: str = "" }
 /// `use_only` the token caps the agent's roles, and Temper then lets it change nothing of an automaton itself.
 /// A person who asks for a key says the same of an agent of their own, and `key` names the record that stands for it.
 @derive(std.Json)
-pub struct AgentAsk { pub person: str = "", pub place: str = "", pub apps: Vec<str> = [], pub agent: str = "", pub agent_kind: str = "", pub use_only: bool = false, pub key: str = "", pub moves: Vec<str> = [], pub role: str = "", pub wide: bool = false }
+pub struct AgentAsk { pub person: str = "", pub place: str = "", pub apps: Vec<str> = [], pub agent: str = "", pub agent_kind: str = "", pub use_only: bool = false, pub key: str = "", pub moves: Vec<str> = [], pub only_moves: Vec<str> = [], pub role: str = "", pub wide: bool = false }
 
 /// Whether it names a place, an agent and some automatons, as an ask has to.
 priv fn AgentAsk.is_whole(ask: AgentAsk) -> bool {
     // A key for the whole place names no automatons: they are whichever the place has when it is used.
     !ask.person.is_empty() && is_id(ask.place) && is_id(ask.agent) && ask.apps.is_empty() == ask.wide && ask.apps.len() <= AGENT_APPS_MAX && ask.apps.all({ app => is_id(app) })
         && ask.moves.len() <= AGENT_MOVES_MAX && ask.moves.all({ one => ask.move_at(one).is_some() })
+}
+
+/// The ask with the moves it gave as `only_moves`, the claim's own name, among its `moves`.
+priv fn AgentAsk.narrowed(ask: AgentAsk) -> AgentAsk {
+    let moves = ask.moves.clone()
+    moves.append_cloned(ask.only_moves)
+    AgentAsk { moves, only_moves: [], ..ask.clone() }
 }
 
 /// The automaton that `one` of its moves is of, and the rest of it: `app/Record.move`, for an automaton it names.
@@ -184,7 +191,7 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             if runner.is_none() || runner != g.config.sessions.runner { g.reply_to(conn, Answer.refuse(401, "this path is for the runner, with its own token"), r.keep_alive); return }
             let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
             // A key is a person's own to ask for.
-            let ask = AgentAsk { key: "", role: "", ..sent }
+            let ask = AgentAsk { key: "", role: "", ..sent }.narrowed()
             if !ask.is_whole() {
                 g.reply_to(conn, Answer.refuse(400, "the body should have `person`, `place`, `agent` and up to $AGENT_APPS_MAX `apps`"), r.keep_alive)
                 return
@@ -197,7 +204,7 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
             let .Some(rule) = g.config.sessions.keys.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway gives agents no keys"), r.keep_alive); return }
             let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
-            let ask = AgentAsk { person: subject, role: "", ..sent }
+            let ask = AgentAsk { person: subject, role: "", ..sent }.narrowed()
             if !ask.is_whole() || !is_id(ask.key) || ask.wide && rule.wide.is_none() {
                 g.reply_to(conn, Answer.refuse(400, "the body should have `key`, `place`, `agent` and up to $AGENT_APPS_MAX `apps`"), r.keep_alive)
                 return
