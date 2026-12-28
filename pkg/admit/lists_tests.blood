@@ -1,0 +1,47 @@
+/// Which lists a move is tried with.
+namespace temper_admit
+
+/// A poll that is opened with its answers, of which there have to be two that say something.
+priv const LISTS_POLL: str = r#"
+@temper.automaton(name: "polls", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Poll moves [ask, shut]")
+
+pub enum PollState {
+    Asked,
+    Shut,
+}
+
+@derive(temper.Entity)
+pub struct Poll {
+    pub state: PollState,
+    pub answers: Vec<String>,
+}
+
+@derive(temper.Transitions)
+impl Poll {
+    @temper.action
+    pub fn ask(answers: Vec<String>) -> Poll {
+        if answers.len() < 2 {
+            fail "few"
+        }
+        if answers.any({ a => a == "" }) {
+            fail "blank"
+        }
+        Poll { state: PollState.Asked, answers: answers }
+    }
+
+    @temper.action
+    pub fn shut(mut self) {
+        self.state = PollState.Shut
+    }
+}
+"#
+
+test "a move that wants several items of a list, and each to say something, is tried with such a list" {
+    let .Some(a) = admitted(LISTS_POLL) else { assert false; return }
+    let p = a.proofs[0]
+    assert !p.unreached()
+    assert p.unreachable_statuses.is_empty() && p.unreachable_moves.is_empty()
+}

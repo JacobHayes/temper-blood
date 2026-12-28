@@ -545,7 +545,11 @@ priv fn values_of(
         .TList(item) => {
             let items = values_of(item, statuses, literals)
             items.truncate(2)
-            [.VList([]), .VList(items.slice(0, 1)), .VList(items)]
+            // Two items that a guard on each of them lets by: texts that are neither blank nor the same, or the plainest twice.
+            let named: Vec<str> = []
+            for v in literals { if v is .VStr(t) { named.push(t.clone()) } }
+            let both: Vec<temper_ir.Value> = if items[0] is .VStr(a) { [items[0].clone(), .VStr(unlike("${a}b", named))] } else { [items[0].clone(), items[0].clone()] }
+            [.VList([]), .VList(items.slice(0, 1)), .VList(items), .VList(both)]
         },
         .TSet(item) => {
             let items = values_of(item, statuses, literals)
