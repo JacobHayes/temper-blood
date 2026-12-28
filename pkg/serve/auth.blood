@@ -251,6 +251,8 @@ priv fn claimed(claims: std.json.DocNode) -> Caller fails { BadToken } {
         issuer: text_claim(claims, "iss")?,
         // A token may be for some automatons alone. An empty list is for none.
         only_automatons: if claims.get("only_automatons").is_some() { .Some(names_claim(claims, "only_automatons")?) } else { .None },
+        // And for some moves alone. An empty list is for none.
+        only_moves: if claims.get("only_moves").is_some() { .Some(names_claim(claims, "only_moves")?) } else { .None },
     }
     // An agent is allowed nothing but by the roles it was hired for, whatever else its token gives it.
     for cap in ["allowed_roles", "hired_roles", "only_roles"] {

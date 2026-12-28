@@ -19,6 +19,14 @@ priv fn no_permit() -> Decision { .Deny { reason: "NoMatchingPermit: nothing let
 /// does not count.
 priv fn hired_to_use() -> Decision { .Deny { reason: "NoMatchingPermit: an agent whose token caps its roles changes nothing of an automaton itself." } }
 
+priv fn held_to_moves() -> Decision { .Deny { reason: "NoMatchingPermit: this caller's token is for other moves than this one." } }
+
+/// Whether the caller's token lets them ask for this move. One that names some moves is for those alone.
+priv fn is_let_ask(app: temper_ir.AppIr, record_name: str, move_name: str, ctx: temper_ir.Ctx) -> bool {
+    let .Some(named) = ctx.only_moves else { return true }
+    named.contains("${app.name}/$record_name.$move_name") || named.contains("${app.name}/$record_name.*")
+}
+
 priv fn forbidden() -> Decision { .Deny { reason: "ExplicitForbid: this caller is kept from doing this." } }
 
 /// Whether `who` names the caller of `ctx`. An agent is never the person it acts for.
@@ -135,6 +143,7 @@ pub fn decide_move(
     ctx: temper_ir.Ctx,
     holding_predicates: [str],
 ) -> Decision {
+    if !is_let_ask(app, record_name, move_name, ctx) { return held_to_moves() }
     decide(app, ctx, holding_predicates, { what => is_move(what, record_name, move_name) })
 }
 
@@ -149,6 +158,7 @@ pub fn decide_move_with_history(
     holding_predicates: [str],
     past: Vec<HistoryFact>,
 ) -> Decision {
+    if !is_let_ask(app, record_name, move_name, ctx) { return held_to_moves() }
     decide(app, ctx, holding_predicates, { what => is_move(what, record_name, move_name) }, record_name, live, .Some(past.clone()))
 }
 
@@ -201,6 +211,7 @@ pub fn allowed_read_fields(
 /// only an `Always` statement counts. An agent hired for some roles is hired to use the automaton, not to change it.
 pub fn decide_app_change(app: temper_ir.AppIr, change: temper_ir.AppChangeKind, ctx: temper_ir.Ctx) -> Decision {
     if ctx.only_roles.is_some() { return hired_to_use() }
+    if ctx.only_moves.is_some() { return held_to_moves() }
     decide(app, ctx, [], { what => is_change(what, change) })
 }
 
@@ -209,6 +220,7 @@ pub fn decide_app_change_with_history(
     app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, change: temper_ir.AppChangeKind, ctx: temper_ir.Ctx, past: Vec<HistoryFact>,
 ) -> Decision {
     if ctx.only_roles.is_some() { return hired_to_use() }
+    if ctx.only_moves.is_some() { return held_to_moves() }
     decide(app, ctx, [], { what => is_change(what, change) }, "", live, .Some(past.clone()))
 }
 

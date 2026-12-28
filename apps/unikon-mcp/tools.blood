@@ -139,7 +139,7 @@ priv fn claims_of(token: str) -> str {
     let told: Vec<(str, str)> = []
     let parts = token.split(".")
     if parts.len() == 3 && (try std.enc.base64_decode_vec(std.bytes.of_str(parts[1]).view_of(), .UrlNoPad)) is .Ok(raw) && (try std.json.Doc.parse_bytes(raw)) is .Ok(doc) {
-        for name in ["sub", "agent", "agent_kind", "roles", "groups", "allowed_roles", "hired_roles", "only_roles", "only_automatons", "iss", "aud", "exp"] {
+        for name in ["sub", "agent", "agent_kind", "roles", "groups", "allowed_roles", "hired_roles", "only_roles", "only_automatons", "only_moves", "iss", "aud", "exp"] {
             if doc.root().get(name) is .Some(value) { told.push((name.clone(), value.encode())) }
         }
     }

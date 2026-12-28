@@ -102,6 +102,7 @@ priv fn bound_caller(claims: std.json.DocNode, b: temper_sqldb.Binding) -> Calle
         issuer: .Some(b.issuer.clone()),
         only_roles: said.only_roles.clone(),
         only_automatons: said.only_automatons.clone(),
+        only_moves: said.only_moves.clone(),
         person: .Some(subject),
     }
 }

@@ -56,6 +56,8 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     if gate.creators is .Some(creators) && e.makes_new(call, app)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
     // A new automaton has no name in the path. A token that is for some automatons alone makes one of those, and no other.
     if who.caller.only_automatons.is_some() && made_by(call) is .Some(name) && !who.caller.reaches(name) { fail NoEntry { answer: held_elsewhere(), app } }
+    // One that is for some moves alone makes none at all.
+    if who.caller.only_moves.is_some() && made_by(call).is_some() { fail NoEntry { answer: coded(403, "not_allowed", "this token is for some moves alone, and deploys no automaton"), app } }
     Entry { call, app, until_ms: who.until_ms }
 }
 

@@ -182,6 +182,30 @@ test "a token for some automatons alone deploys no source that sends to another,
     }
 }
 
+test "a token for some automatons alone deploys no source that listens to another" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-hears")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, ["chores", "tally"])?
+            let e = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move e)
+            let signer = scoped_signers()[0]
+            let gate = signer.gate
+            let free = signer.bearer("")
+            assert web(mut e, gate, sent("POST /automatons", free, CHORES)).status == 200
+            assert scoped_out(web(mut e, gate, sent("POST /automatons", signer.bearer("\"tally\""), TALLY)))
+            assert web(mut e, gate, sent("GET /automatons/tally/sheet", free, "")).status == 404
+            assert web(mut e, gate, sent("POST /automatons", signer.bearer("[\"tally\",\"chores\"]"), TALLY)).status == 200
+            // A next version that still listens there is judged as the first was.
+            let less = edited(TALLY, "@temper.subscribe(automaton: \"chores\", record: \"Chore\", to: \"Card.hear\")\n", "")
+            assert scoped_out(web(mut e, gate, sent("POST /automatons/tally/evolve", signer.bearer("\"tally\""), scoped_next(1, less))))
+            assert web(mut e, gate, sent("POST /automatons/tally/evolve", signer.bearer("[\"tally\",\"chores\"]"), scoped_next(1, less))).status == 200
+            forget(at, ["chores", "tally"])?
+        }
+    }
+}
+
 test "a tenant's token for some automatons alone is refused the tenant's others" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-tenants")?
@@ -214,6 +238,59 @@ test "a tenant's token for some automatons alone is refused the tenant's others"
             let _ = ask_run(mut a, 403, "bound_to_another_app", "POST /apps", with_key(held, "four"), "{\"readable_name\":\"Four\"}")
             let _ = ask_run(mut a, 200, "", "GET /apps/$second/openapi.json", ada)
             forget(at, [first, second, third])?
+        }
+    }
+}
+
+/// Automatons of the test below, which share a database with those above.
+priv const MOVES_OWN: str = "movesown"
+priv const MOVES_OTHER: str = "movesother"
+priv const MOVES_NEW: str = "movesnew"
+
+/// A header with rita's token for these moves alone.
+priv fn scoped_to_moves(moves: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":[\"owner\",\"scribe\"],\"only_moves\":$moves}", "k")}" }
+
+test "a token for some moves alone makes those, reads what its holder reads, and changes nothing else" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-moves")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, [MOVES_OWN, MOVES_OTHER, MOVES_NEW])?
+            let e = node("a", at, dir.join("moves")?)?
+            defer Engine.close(move e)
+            let gate = Gate { jwt_secret: .Some("k") }
+            let free = "Authorization: Bearer ${token(HS256, scoped_claims(""), "k")}"
+            for name in [MOVES_OWN, MOVES_OTHER] { assert web(mut e, gate, sent("POST /automatons", free, scoped_source(name)?)).status == 200 }
+            let writes = scoped_to_moves("[\"$MOVES_OWN/Note.write\"]")
+            let write = "{\"title\":\"t\",\"mark\":1}"
+
+            // The move it names is made, and read as its holder reads it.
+            std.test.assert_eq("the move it names", web(mut e, gate, sent("POST /automatons/$MOVES_OWN/Note/n/write", writes, write)).status, 200)
+            std.test.assert_eq("a read", web(mut e, gate, sent("GET /automatons/$MOVES_OWN/Note/n", writes, "")), web(mut e, gate, sent("GET /automatons/$MOVES_OWN/Note/n", free, "")))
+
+            // No other move is, in this automaton or in one that the token names no move of, by either way of asking.
+            for ask in ["POST /automatons/$MOVES_OWN/Note/n/seal", "POST /automatons/$MOVES_OWN/Note('n')/App.seal"] {
+                std.test.assert_eq(ask, web(mut e, gate, sent(ask, writes, "{}")).status, 403)
+            }
+            std.test.assert_eq("a move of another automaton", web(mut e, gate, sent("POST /automatons/$MOVES_OTHER/Note/n/write", writes, write)).status, 403)
+            std.test.assert_eq("with no move named", web(mut e, gate, sent("POST /automatons/$MOVES_OWN/Note/m/write", scoped_to_moves("[]"), write)).status, 403)
+            assert has(web(mut e, gate, sent("GET /automatons/$MOVES_OWN/Note/n", free, "")).body, ["\"place\":\"Open\""])
+            assert web(mut e, gate, sent("GET /automatons/$MOVES_OTHER/Note/n", free, "")).status == 404
+
+            // Nor is the automaton itself changed, or another one made, though its holder owns it.
+            for (ask, body) in [
+                ("POST /automatons/$MOVES_OWN/grants", "{\"subject\":\"rita\",\"role\":\"judge\"}"), ("POST /automatons/$MOVES_OWN/evolve", scoped_next(1, scoped_source(MOVES_OWN)?)),
+                ("POST /automatons/$MOVES_OWN/surface", "<p>"), ("DELETE /automatons/$MOVES_OWN", ""), ("POST /automatons", scoped_source(MOVES_NEW)?),
+                ("POST /automatons/$MOVES_OWN/replicate", "{\"new_name\":\"$MOVES_NEW\"}"),
+            ] {
+                std.test.assert_eq(ask, web(mut e, gate, sent(ask, writes, body)).status, 403)
+            }
+            assert web(mut e, gate, sent("GET /automatons/$MOVES_NEW/sheet", free, "")).status == 404
+            assert !web(mut e, gate, sent("GET /automatons/$MOVES_OWN/grants", free, "")).body.contains("judge")
+
+            // Every move of a record type can be named at once.
+            std.test.assert_eq("any move of the type", web(mut e, gate, sent("POST /automatons/$MOVES_OWN/Note/n/seal", scoped_to_moves("[\"$MOVES_OWN/Note.*\"]"), "{}")).status, 200)
+            forget(at, [MOVES_OWN, MOVES_OTHER, MOVES_NEW])?
         }
     }
 }

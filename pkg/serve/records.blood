@@ -30,6 +30,8 @@ pub struct Caller {
     pub only_roles: Option<Vec<str>> = .None,
     /// The automatons their token holds them to, if it names them. No other is theirs to ask about.
     pub only_automatons: Option<Vec<str>> = .None,
+    /// The moves their token holds them to, if it names them. They ask for no other, and change no automaton itself.
+    pub only_moves: Option<Vec<str>> = .None,
     /// Whether the automaton they ask is for the people on a list alone, and they are not on it.
     pub outside: bool = false,
     /// Who else has to be allowed what this caller is shown. Only a read has any.
@@ -69,7 +71,7 @@ pub fn Caller.principal(c: Caller) -> temper_ir.Principal {
 }
 
 pub fn Caller.ctx(c: Caller, now_ms: u64, id: str) -> temper_ir.Ctx {
-    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), outside: c.outside, now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone() }
+    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), only_moves: c.only_moves.clone(), outside: c.outside, now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone() }
 }
 
 // ---- Requests and answers
