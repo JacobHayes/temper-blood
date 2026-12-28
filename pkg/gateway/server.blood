@@ -69,8 +69,20 @@ priv enum Why {
     Board { conn: u64, board: u64, slug: str },
     /// To know which automatons there are.
     Look,
-    /// To answer a request with what Temper says. After one that `changes` something, look again.
-    Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool },
+    /// To answer a request with what Temper says. After one that `changes` something, look again. With `is_page`
+    /// the answer is a page that Temper keeps.
+    Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool, is_page: bool },
+    /// To know which place an automaton is in, and then who is in that place, for a token with a person's role.
+    RoleApp { conn: u64, keep_alive: bool, subject: str, app: str },
+    RolePlace { conn: u64, keep_alive: bool, subject: str, app: str, place: str },
+    /// To know that each automaton an agent's token is asked for is in the place, and then who is in that place.
+    AgentApp { conn: u64, keep_alive: bool, ask: AgentAsk, at: u64, unbuilt: Vec<str>, then: Option<Passing> },
+    AgentPlace { conn: u64, keep_alive: bool, ask: AgentAsk, unbuilt: Vec<str>, then: Option<Passing> },
+    KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
+    AgentNew { conn: u64, keep_alive: bool, given: GivenAgent },
+    /// To know who is in a place now, for the sockets that are open with a role in it.
+    /// To use up a link that signs one more device in.
+    Device { conn: u64, keep_alive: bool, over_tls: bool },
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
     List { conn: u64, keep_alive: bool },
 }
@@ -174,6 +186,10 @@ pub linear struct Gateway {
     /// The token this gateway reads with, and when to make another.
     priv reader_token: str,
     priv reader_secs: u64,
+    /// The token it asks with for `--sessions`, which has its own role.
+    priv own_token: str,
+    priv own_secs: u64,
+    /// The places that a socket is open with a role in.
     priv live: Live,
     priv troubles: Vec<str>,
 }
@@ -206,6 +222,8 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
         next_n: BELL + 1,
         reader_token: "",
         reader_secs: 0,
+        own_token: "",
+        own_secs: 0,
         live: Live {},
         troubles: [],
     }
@@ -434,6 +452,7 @@ fn Gateway.route_known(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) need
         }
         return
     }
+    if g.config.sessions.on && parts.len() == 3 && parts[1] == "auth" { g.serve_auth(i, parts[2], r); return }
     if g.config.dynamic && (g.serve_api(i, parts, r) || g.serve_surface(i, parts, r)) { return }
     g.conns[i].answer(g.page(parts, r), r.keep_alive)
 }
@@ -490,7 +509,7 @@ priv fn Gateway.hand_out(mut g: Gateway, orders: std.sync.Channel<Order>) {
 }
 
 /// The record as Temper knows it. Every key here has an automaton that a flag names.
-priv fn Gateway.at_temper(g: Gateway, key: Key) -> Key { Key { app: g.config.temper_name(key.app) ?? key.app, ..key.clone() } }
+fn Gateway.at_temper(g: Gateway, key: Key) -> Key { Key { app: g.config.temper_name(key.app) ?? key.app, ..key.clone() } }
 
 /// A read that this gateway makes for itself.
 priv fn Gateway.read_as_reader(mut g: Gateway, key: Key, beyond: Option<u64>) -> Errand needs { std.sys.Clock } {
@@ -540,18 +559,25 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
             g.conns[i].answer(answer, true)
         },
         .Look => g.has_looked(reply),
-        .Pass { conn, keep_alive, changes, is_held } => {
+        .Pass { conn, keep_alive, changes, is_held, is_page } => {
             if is_held { g.held -= 1 }
             if changes && reply is .Passed { status, .. } && status < 300 { g.look_soon() }
-            g.hand_back(conn, keep_alive, reply)
+            g.hand_back(conn, keep_alive, reply, g.headers_for(is_page))
         },
         .List { conn, keep_alive } => {
             if reply is .Passed { status: 200, body, .. } && Status.read(body) is .Some(status) {
                 g.reply_to(conn, Answer.json(200, g.list_json(status)), keep_alive)
             } else {
-                g.hand_back(conn, keep_alive, reply)
+                g.hand_back(conn, keep_alive, reply, g.headers_for(false))
             }
         },
+        .AgentApp { conn, keep_alive, ask, at, unbuilt, then } => g.agent_app(conn, keep_alive, ask, at, unbuilt, then, reply),
+        .AgentPlace { conn, keep_alive, ask, unbuilt, then } => g.agent_place(conn, keep_alive, ask, unbuilt, then, reply),
+        .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, reply),
+        .AgentNew { conn, keep_alive, given } => g.agent_new(conn, keep_alive, given, .Some(reply.clone())),
+        .RoleApp { conn, keep_alive, subject, app } => g.role_app(conn, keep_alive, subject, app, reply),
+        .RolePlace { conn, keep_alive, subject, app, place } => g.role_place(conn, keep_alive, subject, app, place, reply),
+        .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
     }
 }
 
@@ -577,7 +603,8 @@ priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -
 
 priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs { Loop } {
     let token = r.asked("token") ?? ""
-    let .Some(subject) = g.issuer.verify(token, wall_ms() / 1_000) else { g.conns[i].answer(Answer.refuse(401, "bad token"), r.keep_alive); return }
+    let .Some(bearer) = g.issuer.read(token, g.config.realm.audience, wall_ms() / 1_000) else { g.conns[i].answer(Answer.refuse(401, "bad token"), r.keep_alive); return }
+    let subject: str = bearer.subject.clone()
     let ws_key = match upgrade_key(r) {
         .Ok(k) => k.clone(),
         .Err(answer) => { g.conns[i].answer(answer, r.keep_alive); return },
@@ -638,7 +665,7 @@ priv fn Gateway.hear_socket(mut g: Gateway, i: u64) needs { Loop } {
 
 /// Close a socket with a code, and wait a little for its browser to do the same: hanging up at once could
 /// lose the code on its way.
-priv fn Gateway.hang_up(mut g: Gateway, socket: u64, code: u16) needs { std.sys.Clock } {
+fn Gateway.hang_up(mut g: Gateway, socket: u64, code: u16) needs { std.sys.Clock } {
     if g.conn_at(socket) is .Some(i) {
         write_close(mut g.conns[i].sending, code)
         g.conns[i].linger_ms = .Some(elapsed_ms() + LINGER_MS)

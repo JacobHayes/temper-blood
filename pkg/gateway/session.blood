@@ -1,0 +1,470 @@
+/// People who sign in and stay signed in, for `--sessions`.
+///
+/// A browser keeps a cookie that says who its person is, which no script can read, and trades it for tokens that
+/// last minutes. A token for one automaton has the person's role there, as a record of Temper's says it at that
+/// moment, and names that automaton in `only_automatons`, so Temper takes it for no other. The role is looked up
+/// again each time the token is used here, so somebody who has lost it has lost it with the next request, and a socket
+/// that was opened with it is closed when the place changes so.
+///
+/// This gateway keeps nothing of it. Who is in which place is Temper's to say, and so is which link was used.
+namespace temper_gateway
+
+/// Where a person's role in an automaton is written. The record of `kind` whose id is the automaton's name says in
+/// `place` which record of the type `place_record` the automaton belongs to, and that one's `members` is a map from
+/// each person to their role.
+@derive(Eq, Show)
+pub struct RolesRule {
+    pub kind: Kind, pub place: str, pub place_record: str, pub members: str,
+    /// The field of the automaton's record that is true while a place has the name and nobody has built the automaton.
+    pub building: Option<str> = .None,
+}
+
+/// The move that uses up a link to sign one more device in, and the field that says whose link it was.
+@derive(Eq, Show)
+pub struct DeviceRule { pub kind: Kind, pub name: str, pub who: str }
+
+/// The type of record that stands for an agent's key, and the field that says whose key it is while it is good.
+@derive(Eq, Show)
+pub struct KeyRule { pub kind: Kind, pub who: str, pub wide: Option<WideRule> = .None }
+
+/// How a key's record says that it is for every automaton of its place: `wide` is true and `approved` names whoever
+/// let it be. `apps` is the field of the place's record that names its automatons.
+@derive(Eq, Show)
+pub struct WideRule { pub wide: str, pub approved: str, pub apps: str }
+
+@derive(Eq, Show)
+pub struct Sessions {
+    pub on: bool = false,
+    /// How long a browser stays signed in without coming back, and how long one token lasts.
+    pub session_secs: u64 = 2_592_000,
+    pub token_secs: u64 = 300,
+    /// The role this gateway asks Temper with, for what these rules read and move.
+    pub own_role: Option<str> = .None,
+    pub roles: Option<RolesRule> = .None,
+    pub device: Option<DeviceRule> = .None,
+    /// Who may ask for an agent's tokens, and how long one lasts.
+    pub runner: Option<str> = .None,
+    pub agent_secs: u64 = 120,
+    /// Where the keys are that people give agents of their own, and how long one lasts.
+    pub keys: Option<KeyRule> = .None,
+    pub key_secs: u64 = 2_592_000,
+    /// The kinds of agent that a person may say their own key is for. A policy may let a kind do what its person may
+    /// not, so none is taken on the person's word unless it is named here.
+    pub key_kinds: Vec<str> = [],
+}
+
+priv const COOKIE: str = "temper_session"
+
+/// What the name of everyone who signs in here starts with.
+priv const PERSON: str = "p-"
+
+/// What a browser sent as this cookie.
+pub fn Request.cookie(r: Request, name: str) -> Option<str> {
+    for part in r.header("Cookie")?.split(";") {
+        let at = std.text.find(part, "=") catch { std.NotFound => continue }
+        if part[0..at].trim() == name { return .Some(part[at + 1..part.len()].trim().clone()) }
+    }
+    .None
+}
+
+/// Whether a request comes from a page of this gateway's own address, or from no page at all. A browser says where
+/// a POST comes from, and a page in a sandbox comes from nowhere.
+pub fn is_from_here(r: Request) -> bool {
+    let .Some(origin) = r.header("Origin") else { return true }
+    let host = r.header("Host") ?? ""
+    !host.is_empty() && (origin == "http://$host" || origin == "https://$host")
+}
+
+/// Whom a runner's token is for. Temper takes it for nothing, so all it is good for is asking here.
+priv fn Gateway.runner_audience(g: Gateway) -> str { "${g.config.realm.audience}/runner" }
+
+/// Whom a session is for is not whom Temper would take a token for: it is for another audience.
+priv fn Gateway.session_audience(g: Gateway) -> str { "${g.config.realm.audience}/session" }
+
+/// Who the browser that sent this is signed in as.
+priv fn Gateway.session_of(g: Gateway, r: Request, now_secs: u64) -> Option<str> {
+    .Some(g.issuer.read(r.cookie(COOKIE)?, g.session_audience(), now_secs)?.subject)
+}
+
+/// Whether the browser reached this address over TLS, as its own page's address says or whatever stands in front of
+/// this gateway. One that says so falsely gets a cookie that it does not send back.
+pub fn is_over_tls(r: Request) -> bool {
+    r.header("X-Forwarded-Proto") == .Some("https") || (r.header("Origin") is .Some(origin) && origin.starts_with("https://"))
+}
+
+/// The cookie of a session. A browser that came over TLS sends it over nothing else.
+pub fn cookie_for(value: str, secs: u64, over_tls: bool) -> (str, str) {
+    ("Set-Cookie", "$COOKIE=$value; Path=/auth; Max-Age=$secs; HttpOnly; SameSite=Strict${if over_tls { "; Secure" } else { "" }}")
+}
+
+/// Sign a browser in as this person from now on, and give it a token that says who they are and no more.
+priv fn Gateway.signed_in_as(g: Gateway, subject: str, now_secs: u64, over_tls: bool) -> Answer {
+    let s = g.config.sessions
+    let session = g.issuer.sign_for(subject, g.session_audience(), [], now_secs, s.session_secs)
+    let body = object([
+        ("subject", std.json.encode(subject)),
+        ("token", std.json.encode(g.issuer.sign(subject, now_secs, s.token_secs))),
+        ("expiresAt", "${(now_secs + s.token_secs) * 1_000}"),
+    ])
+    Answer { headers: [("Cache-Control", "no-store"), cookie_for(session, s.session_secs, over_tls)], ..Answer.json(200, body) }
+}
+
+/// The token this gateway asks Temper with for these rules.
+priv fn Gateway.own_token(mut g: Gateway, now_secs: u64) -> str {
+    if now_secs >= g.own_secs {
+        let more: Vec<(str, str)> = if g.config.sessions.own_role is .Some(role) { [("roles", "[${std.json.encode(role)}]")] } else { [] }
+        g.own_token = g.issuer.sign_for(g.config.reader, g.config.realm.audience, more, now_secs, 3_600)
+        g.own_secs = now_secs + 3_000
+    }
+    g.own_token.clone()
+}
+
+@derive(std.Json)
+priv struct TokenAsk { app: str = "" }
+
+@derive(std.Json)
+priv struct DeviceAsk { id: str = "", code: str = "" }
+
+/// What a runner asks for: a token for an agent that acts for `person` in the automatons `apps` of `place`. With
+/// `use_only` the token caps the agent's roles, and Temper then lets it change nothing of an automaton itself.
+/// A person who asks for a key says the same of an agent of their own, and `key` names the record that stands for it.
+@derive(std.Json)
+pub struct AgentAsk { pub person: str = "", pub place: str = "", pub apps: Vec<str> = [], pub agent: str = "", pub agent_kind: str = "", pub use_only: bool = false, pub key: str = "", pub moves: Vec<str> = [], pub role: str = "", pub wide: bool = false }
+
+/// Whether it names a place, an agent and some automatons, as an ask has to.
+priv fn AgentAsk.is_whole(ask: AgentAsk) -> bool {
+    // A key for the whole place names no automatons: they are whichever the place has when it is used.
+    !ask.person.is_empty() && is_id(ask.place) && is_id(ask.agent) && ask.apps.is_empty() == ask.wide && ask.apps.len() <= AGENT_APPS_MAX && ask.apps.all({ app => is_id(app) })
+        && ask.moves.len() <= AGENT_MOVES_MAX && ask.moves.all({ one => ask.move_at(one).is_some() })
+}
+
+/// The automaton that `one` of its moves is of, and the rest of it: `app/Record.move`, for an automaton it names.
+priv fn AgentAsk.move_at(ask: AgentAsk, one: str) -> Option<(str, str)> {
+    let parts: Vec<str> = [part.clone() for part in one.split("/")]
+    if parts.len() != 2 { return .None }
+    let (app, rest) = (parts[0].clone(), "/${parts[1]}")
+    if one.len() > 200 || rest.len() < 4 || !rest.contains(".") || !ask.apps.contains(app) { return .None }
+    .Some((app, rest))
+}
+
+/// How many moves one agent's token may name.
+priv const AGENT_MOVES_MAX: u64 = 64
+
+/// How many automatons one agent's token may name.
+priv const AGENT_APPS_MAX: u64 = 16
+
+/// Answer a request to `/auth/<what>`, or start on it.
+fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loop } {
+    let conn = g.conns[i].token
+    let now = wall_ms() / 1_000
+    if r.method != "POST" { g.reply_to(conn, Answer.refuse(405, "this path takes POST"), r.keep_alive); return }
+    if !is_from_here(r) { g.reply_to(conn, Answer.refuse(403, "this path is for this gateway's own pages"), r.keep_alive); return }
+    let known = g.session_of(r, now)
+    match what {
+        "session" => {
+            let subject: str = if known is .Some(one) { one.clone() } else {
+                let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
+                "$PERSON${std.enc.hex_str(fresh.view_of())}"
+            }
+            g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r)), r.keep_alive)
+        },
+        "leave" => g.reply_to(conn, Answer { headers: [("Cache-Control", "no-store"), cookie_for("", 0, is_over_tls(r))], ..Answer.json(200, "{\"ok\":true}") }, r.keep_alive),
+        "token" => {
+            let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
+            let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
+            let ask: TokenAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => TokenAsk {} }
+            if !is_id(ask.app) { g.reply_to(conn, Answer.refuse(400, "the body should name an automaton in `app`"), r.keep_alive); return }
+            g.conns[i].waiting = true
+            let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.app.clone() })
+            g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .RoleApp { conn, keep_alive: r.keep_alive, subject, app: ask.app })
+        },
+        "agent" => {
+            let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
+            let runner: Option<str> = if bearer_of(r) is .Some(token) && g.issuer.read(token, g.runner_audience(), now) is .Some(its) { .Some(its.subject.clone()) } else { .None }
+            if runner.is_none() || runner != g.config.sessions.runner { g.reply_to(conn, Answer.refuse(401, "this path is for the runner, with its own token"), r.keep_alive); return }
+            let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
+            // A key is a person's own to ask for.
+            let ask = AgentAsk { key: "", role: "", ..sent }
+            if !ask.is_whole() {
+                g.reply_to(conn, Answer.refuse(400, "the body should have `person`, `place`, `agent` and up to $AGENT_APPS_MAX `apps`"), r.keep_alive)
+                return
+            }
+            g.conns[i].waiting = true
+            let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.apps[0].clone() })
+            g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .AgentApp { conn, keep_alive: r.keep_alive, ask, at: 0, unbuilt: [], then: .None })
+        },
+        "key" => {
+            let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
+            let .Some(rule) = g.config.sessions.keys.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway gives agents no keys"), r.keep_alive); return }
+            let sent: AgentAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => AgentAsk {} }
+            let ask = AgentAsk { person: subject, role: "", ..sent }
+            if !ask.is_whole() || !is_id(ask.key) || ask.wide && rule.wide.is_none() {
+                g.reply_to(conn, Answer.refuse(400, "the body should have `key`, `place`, `agent` and up to $AGENT_APPS_MAX `apps`"), r.keep_alive)
+                return
+            }
+            g.conns[i].waiting = true
+            let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.key.clone() })
+            g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .KeyGive { conn, keep_alive: r.keep_alive, ask })
+        },
+        "device" => {
+            let .Some(rule) = g.config.sessions.device.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway signs no second device in"), r.keep_alive); return }
+            let ask: DeviceAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => DeviceAsk {} }
+            if !is_id(ask.id) || ask.code.is_empty() { g.reply_to(conn, Answer.refuse(400, "the body should have the link's `id` and `code`"), r.keep_alive); return }
+            let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
+            g.conns[i].waiting = true
+            let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.id })
+            let errand = Errand.Move { key, token: g.own_token(now), name: rule.name, input: object([("code", std.json.encode(ask.code))]), once: "device-${std.enc.hex_str(fresh.view_of())}" }
+            g.ask(errand, .Device { conn, keep_alive: r.keep_alive, over_tls: is_over_tls(r) })
+        },
+        _ => g.reply_to(conn, Answer.refuse(404, "no such path"), r.keep_alive),
+    }
+}
+
+/// What a record says in one field, if that is a text.
+priv fn field_text(s: Snapshot, name: str) -> Option<str> {
+    let text = fields_in(s.body)
+    let doc = read(text)
+    doc.root().get(name)?.as_str()
+}
+
+/// Whether a record says that its automaton is still to be built: a place has taken the name, and whether Temper has
+/// an automaton of that name, and whose it is, nobody has found out yet.
+priv fn RolesRule.is_unbuilt(rule: RolesRule, s: Snapshot) -> bool {
+    let .Some(name) = rule.building else { return false }
+    let text = fields_in(s.body)
+    let doc = read(text)
+    doc.root().get(name) is .Some(said) && said.as_bool() == .Some(true)
+}
+
+/// Temper has said which place an automaton is in. Ask who is in that place.
+fn Gateway.role_app(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, app: str, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+    let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say where this automaton belongs"), keep_alive); return }
+    let place = field_text(snapshot, rule.place) ?? ""
+    if !is_id(place) { g.reply_to(conn, Answer.refuse(403, "this automaton is in no place"), keep_alive); return }
+    // The name is the place's, and an automaton that had it before is not.
+    if rule.is_unbuilt(snapshot) { g.reply_to(conn, Answer.refuse(403, "this automaton is not built yet"), keep_alive); return }
+    let key = g.at_temper(Key { app: rule.kind.app, record: rule.place_record, id: place.clone() })
+    g.ask(.Read { key, token: g.own_token(wall_ms() / 1_000), beyond: .None, patience_ms: 0 }, .RolePlace { conn, keep_alive, subject: subject.clone(), app: app.clone(), place })
+}
+
+/// Temper has said who is in the place. Give the person a token with their role, for that automaton alone.
+fn Gateway.role_place(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, app: str, place: str, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+    let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this place"), keep_alive); return }
+    let text = fields_in(snapshot.body)
+    let doc = read(text)
+    let said = value_of(column(doc, rule.members), subject) ?? "null"
+    let role_doc = read(said)
+    let .Some(role) = role_doc.root().as_str() else { g.reply_to(conn, Answer.refuse(403, "you have no role in this automaton's place"), keep_alive); return }
+    let now = wall_ms() / 1_000
+    let secs = g.config.sessions.token_secs
+    let token = g.issuer.sign_for(subject, g.config.realm.audience, [("only_automatons", "[${std.json.encode(g.temper_name(app))}]"), ("place", std.json.encode(place)), ("role", std.json.encode(role))], now, secs)
+    g.reply_to(conn, Answer.json(200, object([
+        ("subject", std.json.encode(subject)),
+        ("app", std.json.encode(app)),
+        ("place", std.json.encode(place)),
+        ("role", std.json.encode(role)),
+        ("token", std.json.encode(token)),
+        ("expiresAt", "${(now + secs) * 1_000}"),
+    ])), keep_alive)
+}
+
+/// Temper has used up a link, or said why not. Sign the browser in as whoever the link was.
+fn Gateway.device_done(mut g: Gateway, conn: u64, keep_alive: bool, over_tls: bool, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.device.clone() else { return }
+    match reply {
+        .Seen { snapshot } => {
+            let text = fields_in(snapshot.body)
+            let doc = read(text)
+            let who: Option<str> = if doc.root().get(rule.who) is .Some(n) { user_in(n) } else { .None }
+            let answer = if who is .Some(subject) { g.signed_in_as(subject, wall_ms() / 1_000, over_tls) } else { Answer.refuse(502, "Temper does not say whose link this was") }
+            g.reply_to(conn, answer, keep_alive)
+        },
+        .Refused { status, body } if status < 500 => g.reply_to(conn, Answer.json(403, object([("error", "\"this link does not sign anyone in\""), ("refusal", body.clone())])), keep_alive),
+        _ => g.reply_to(conn, Answer.refuse(502, "Temper gave no answer"), keep_alive),
+    }
+}
+
+// ---- Tokens for one automaton
+
+/// A request that waits for Temper to say whether its token's role is still its holder's.
+pub struct Passing {
+    pub conn: u64, pub keep_alive: bool, pub changes: bool, pub is_held: bool = false, pub is_page: bool = false,
+    pub method: str, pub path: str = "", pub headers: Vec<(str, str)>, pub body: Vec<u8>
+}
+
+/// Send a request on to Temper with the token it came with. What that token lets its caller do is Temper's to say.
+fn Gateway.send_on(mut g: Gateway, p: Passing) {
+    let errand: Errand = .Pass { method: p.method.clone(), path: p.path.clone(), headers: p.headers.clone(), body: p.body.clone(), is_held: p.is_held }
+    g.ask(errand, .Pass { conn: p.conn, keep_alive: p.keep_alive, changes: p.changes, is_held: p.is_held, is_page: p.is_page })
+}
+
+/// The role that a place's record gives this person, if it gives them one.
+priv fn role_in(rule: RolesRule, place: Snapshot, subject: str) -> Option<str> {
+    let text = fields_in(place.body)
+    let doc = read(text)
+    let said = value_of(column(doc, rule.members), subject) ?? "null"
+    let role_doc = read(said)
+    role_doc.root().as_str()
+}
+
+/// The token a request brings.
+priv fn bearer_of(r: Request) -> Option<str> {
+    let said = r.header("Authorization")?
+    if said.starts_with("Bearer ") { .Some(said["Bearer ".len()..said.len()].clone()) } else { .None }
+}
+
+// ---- Tokens for an agent
+
+/// Refuse what was asked about an agent. A request that came with the agent's key and waited for this is done with.
+priv fn Gateway.turn_away(mut g: Gateway, conn: u64, keep_alive: bool, then: Option<Passing>, answer: Answer) needs { std.sys.Clock } {
+    if then is .Some(p) && p.is_held { g.held -= 1 }
+    g.reply_to(conn, answer, keep_alive)
+}
+
+/// Whose key a record says it is, if it is anyone's now.
+priv fn key_owner(rule: KeyRule, reply: Reply) -> Option<str> {
+    let .Seen { snapshot } = reply else { return .None }
+    let text = fields_in(snapshot.body)
+    let doc = read(text)
+    user_in(doc.root().get(rule.who)?)
+}
+
+/// Whether a key's record says that it is for every automaton of its place, and that somebody approved that.
+priv fn is_wide(rule: KeyRule, reply: Reply) -> bool {
+    let (.Some(how), .Seen { snapshot }) = (rule.wide.clone(), reply.clone()) else { return false }
+    let text = fields_in(snapshot.body)
+    let doc = read(text)
+    let (.Some(wide), .Some(by)) = (doc.root().get(how.wide), doc.root().get(how.approved)) else { return false }
+    wide.as_bool() == .Some(true) && user_in(by).is_some()
+}
+
+/// Temper has said whose a key's record is. If it is the asker's, ask what an agent's token is asked: where its
+/// automatons are and which role its person has there now. The key is given once that is known.
+fn Gateway.key_give(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk, reply: Reply) needs { std.sys.Clock } {
+    let (.Some(rule), .Some(roles)) = (g.config.sessions.keys.clone(), g.config.sessions.roles.clone()) else { return }
+    if key_owner(rule, reply) != .Some(ask.person.clone()) { g.reply_to(conn, Answer.refuse(403, "this is no key of yours"), keep_alive); return }
+    if ask.wide {
+        if !is_wide(rule, reply) { g.reply_to(conn, Answer.refuse(403, "nobody has approved this key for the whole place"), keep_alive); return }
+        let key = g.at_temper(Key { app: roles.kind.app, record: roles.place_record, id: ask.place.clone() })
+        g.ask(.Read { key, token: g.own_token(wall_ms() / 1_000), beyond: .None, patience_ms: 0 }, .AgentPlace { conn, keep_alive, ask: ask.clone(), unbuilt: [], then: .None })
+        return
+    }
+    let key = g.at_temper(Key { app: roles.kind.app, record: roles.kind.record, id: ask.apps[0].clone() })
+    g.ask(.Read { key, token: g.own_token(wall_ms() / 1_000), beyond: .None, patience_ms: 0 }, .AgentApp { conn, keep_alive, ask: ask.clone(), at: 0, unbuilt: [], then: .None })
+}
+
+/// Give a person the key of an agent of theirs: a token that Temper takes from the agent itself, for as long as the
+/// key's record names its person. Nothing stands between the agent and Temper, which reads that record with each request.
+priv fn Gateway.key_given(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk) needs { std.sys.Clock } {
+    let now = wall_ms() / 1_000
+    g.reply_to(conn, Answer.json(200, object([
+        ("subject", std.json.encode(ask.person)),
+        ("agent", std.json.encode(ask.agent)),
+        ("place", std.json.encode(ask.place)),
+        ("apps", "[${std.text.join([std.json.encode(g.temper_name(app)) for app in ask.apps], ",")}]"),
+        ("key", std.json.encode(g.agent_token(ask, now))),
+        ("expiresAt", "${(now + g.config.sessions.key_secs) * 1_000}"),
+    ])), keep_alive)
+}
+
+/// A token for an agent that acts for its person in some automatons alone. It holds no role, so the agent is allowed
+/// what Temper finds its person to be at each request and never more. With `use_only` it is capped at the roles the
+/// person holds at each request, and with `moves` held to those moves. A runner's is not for long. One with a key lasts
+/// as the key does and names the key's record: `delegation` is its id, which tells what this agent did from what another
+/// of the same person did, and `delegation_in` the field that has to name the person still. A key for the whole place
+/// names the place's field of automatons in place of a list of them.
+priv fn Gateway.agent_token(g: Gateway, ask: AgentAsk, now: u64) -> str {
+    let says: Vec<(str, str)> = [("agent", std.json.encode(ask.agent)), ("place", std.json.encode(ask.place)), ("role", std.json.encode(ask.role))]
+    let secs = g.config.sessions.agent_secs
+    let wide: Option<str> = .None
+    if !ask.key.is_empty() && g.config.sessions.keys is .Some(rule) {
+        secs = g.config.sessions.key_secs
+        says.push(("delegation", std.json.encode(ask.key)))
+        says.push(("delegation_in", std.json.encode("${g.temper_name(rule.kind.app)}/${rule.kind.record}/${ask.key}.${rule.who}")))
+        if ask.wide && rule.wide is .Some(how) && g.config.sessions.roles is .Some(roles) { wide = .Some("${g.temper_name(roles.kind.app)}/${roles.place_record}/${ask.place}.${how.apps}") }
+    }
+    match wide {
+        .Some(field) => says.push(("only_automatons_in", std.json.encode(field))),
+        .None => says.push(("only_automatons", "[${std.text.join([std.json.encode(g.temper_name(app)) for app in ask.apps], ",")}]")),
+    }
+    // A runner says what its agent is. A person says it of their own key only for the kinds this gateway was told of.
+    let kind_counts = ask.key.is_empty() || g.config.sessions.key_kinds.contains(ask.agent_kind)
+    if !ask.agent_kind.is_empty() && kind_counts { says.push(("agent_kind", std.json.encode(ask.agent_kind))) }
+    if ask.use_only { says.push(("only_roles", "\"held\"")) }
+    let moves: Vec<str> = []
+    for one in ask.moves { if ask.move_at(one) is .Some((app, rest)) { moves.push(std.json.encode("${g.temper_name(app)}$rest")) } }
+    if !moves.is_empty() { says.push(("only_moves", "[${std.text.join(moves, ",")}]")) }
+    g.issuer.sign_for(ask.person, g.config.realm.audience, says, now, secs)
+}
+
+/// Temper has said which place one of an agent's automatons is in. Ask about the next one, or who is in the place.
+fn Gateway.agent_app(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk, at: u64, before: Vec<str>, then: Option<Passing>, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+    let .Seen { snapshot } = reply else { g.turn_away(conn, keep_alive, then, Answer.refuse(502, "Temper does not say where `${ask.apps[at]}` belongs")); return }
+    // A role in one place is no role in an automaton of another.
+    if field_text(snapshot, rule.place) != .Some(ask.place.clone()) { g.turn_away(conn, keep_alive, then, Answer.refuse(403, "`${ask.apps[at]}` is not in this place")); return }
+    let unbuilt = before.clone()
+    if rule.is_unbuilt(snapshot) { unbuilt.push(ask.apps[at].clone()) }
+    let now = wall_ms() / 1_000
+    if at + 1 < ask.apps.len() {
+        let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.apps[at + 1].clone() })
+        g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .AgentApp { conn, keep_alive, ask: ask.clone(), at: at + 1, unbuilt, then: then.clone() })
+        return
+    }
+    let key = g.at_temper(Key { app: rule.kind.app, record: rule.place_record, id: ask.place.clone() })
+    g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .AgentPlace { conn, keep_alive, ask: ask.clone(), unbuilt, then: then.clone() })
+}
+
+/// Temper has said who is in the place. Give the runner a token for the agent, with its person's role and no more,
+/// for those automatons alone and not for long: the runner asks again while the agent works.
+fn Gateway.agent_place(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk, unbuilt: Vec<str>, then: Option<Passing>, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+    let .Seen { snapshot } = reply else { g.turn_away(conn, keep_alive, then, Answer.refuse(502, "Temper does not say who is in this place")); return }
+    let .Some(role) = role_in(rule, snapshot, ask.person) else { g.turn_away(conn, keep_alive, then, Answer.refuse(403, "this person has no role in this place")); return }
+    let given = AgentAsk { role: role.clone(), ..ask.clone() }
+    // A key is asked for by its person, and holds nothing: it is given as soon as they are found in the place.
+    if !ask.key.is_empty() { g.key_given(conn, keep_alive, given); return }
+    let now = wall_ms() / 1_000
+    let token = g.agent_token(given, now)
+    let answer = Answer.json(200, object([
+        ("subject", std.json.encode(ask.person)),
+        ("agent", std.json.encode(ask.agent)),
+        ("place", std.json.encode(ask.place)),
+        ("role", std.json.encode(role)),
+        ("apps", "[${std.text.join([std.json.encode(g.temper_name(app)) for app in ask.apps], ",")}]"),
+        ("token", std.json.encode(token)),
+        ("expiresAt", "${(now + g.config.sessions.agent_secs) * 1_000}"),
+    ]))
+    g.agent_new(conn, keep_alive, GivenAgent { answer, token, unbuilt: unbuilt.clone(), then: then.clone() }, .None)
+}
+
+/// A token for an agent that is not given yet, and the automatons it names that are still to be built.
+/// With `then` it is not given to anyone: a request that came with the agent's key goes on with it.
+pub struct GivenAgent { pub answer: Answer, pub token: str, pub unbuilt: Vec<str>, pub then: Option<Passing> = .None }
+
+/// Give an agent its token once Temper has said, to that very token, that it has no automaton of any name which the
+/// agent is to build. A name that a place takes may be that of an automaton which was there before and is nobody's
+/// in the place, and the token would be its holder's role in that one. Temper says the same of an automaton that is
+/// not there and of one that this token has no permit in, and in neither can the token do anything.
+fn Gateway.agent_new(mut g: Gateway, conn: u64, keep_alive: bool, given: GivenAgent, reply: Option<Reply>) needs { std.sys.Clock } {
+    let left = given.unbuilt.clone()
+    if reply is .Some(said) {
+        let name = left.try_remove(0) ?? ""
+        match said {
+            .Passed { status: 404, .. } => {},
+            .Passed { .. } => { g.turn_away(conn, keep_alive, given.then, Answer.refuse(403, "an automaton `$name` is there already, and this place did not build it")); return },
+            _ => { g.turn_away(conn, keep_alive, given.then, Answer.refuse(502, "Temper does not say whether there is an automaton `$name`")); return },
+        }
+    }
+    if left.is_empty() {
+        let .Some(p) = given.then else { g.reply_to(conn, given.answer, keep_alive); return }
+        let headers: Vec<(str, str)> = [h.clone() for h in p.headers if !is_same(h.0, "Authorization")]
+        headers.push(("Authorization", "Bearer ${given.token}"))
+        g.send_on(Passing { headers, ..p.clone() })
+        return
+    }
+    let errand = Errand.Pass { method: "GET", path: "/automatons/${g.temper_name(left[0])}/sheet", headers: [("Authorization", "Bearer ${given.token}")], body: [], is_held: false }
+    g.ask(errand, .AgentNew { conn, keep_alive, given: GivenAgent { unbuilt: left, ..given.clone() } })
+}

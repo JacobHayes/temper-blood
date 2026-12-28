@@ -42,22 +42,39 @@ pub fn Issuer.public_hex(i: Issuer) -> str { std.enc.hex_str(i.point.view_of()) 
 
 /// A token for `subject`, good for `ttl_secs` from `now_secs`. It has no `kind`: Temper takes that for the kind
 /// of an agent, and would then not know the guest for a person.
-pub fn Issuer.sign(i: Issuer, subject: str, now_secs: u64, ttl_secs: u64) -> str {
+pub fn Issuer.sign(i: Issuer, subject: str, now_secs: u64, ttl_secs: u64) -> str { i.sign_for(subject, i.realm.audience, [], now_secs, ttl_secs) }
+
+/// A token for `subject` and for `audience`, which says `more` besides, each value as JSON.
+pub fn Issuer.sign_for(i: Issuer, subject: str, audience: str, more: Vec<(str, str)>, now_secs: u64, ttl_secs: u64) -> str {
     let head = object([("alg", "\"ES256\""), ("typ", "\"JWT\""), ("kid", std.json.encode(i.realm.kid))])
-    let claims = object([
+    let claims: Vec<(str, str)> = [
         ("iss", std.json.encode(i.realm.issuer)),
-        ("aud", std.json.encode(i.realm.audience)),
+        ("aud", std.json.encode(audience)),
         ("sub", std.json.encode(subject)),
         ("exp", "${now_secs + ttl_secs}"),
         ("iat", "$now_secs"),
-    ])
-    let signed = "${wrapped(std.bytes.of_str(head))}.${wrapped(std.bytes.of_str(claims))}"
+    ]
+    for one in more { claims.push(one.clone()) }
+    let signed = "${wrapped(std.bytes.of_str(head))}.${wrapped(std.bytes.of_str(object(claims)))}"
     let der = tls.ecdsa_p256_sign(i.secret, std.crypto.sha256(std.bytes.of_str(signed)))
     "$signed.${wrapped(raw_signature(der))}"
 }
 
+/// What a token of this issuer's says of whom it is for.
+@derive(Eq, Show)
+pub struct Bearer {
+    pub subject: str,
+    /// The place and the role in it that a token for one automaton was given for.
+    pub place: Option<str> = .None,
+    pub role: Option<str> = .None,
+}
+
+
 /// Who a token of this issuer's is for, if it still holds. A token of anyone else's says nothing.
-pub fn Issuer.verify(i: Issuer, token: str, now_secs: u64) -> Option<str> {
+pub fn Issuer.verify(i: Issuer, token: str, now_secs: u64) -> Option<str> { .Some(i.read(token, i.realm.audience, now_secs)?.subject) }
+
+/// What a token of this issuer's for `audience` says, if it still holds.
+pub fn Issuer.read(i: Issuer, token: str, audience: str, now_secs: u64) -> Option<Bearer> {
     let parts = token.split(".")
     if parts.len() != 3 { return .None }
     let der = der_signature(unwrapped(parts[2])?)?
@@ -67,9 +84,16 @@ pub fn Issuer.verify(i: Issuer, token: str, now_secs: u64) -> Option<str> {
     if head.root().get("alg")?.as_str() != .Some("ES256") { return .None }
     let doc = std.json.Doc.parse_bytes(unwrapped(parts[1])?) catch { std.json.Bad { .. } => return .None }
     let claims = doc.root()
-    if claims.get("iss")?.as_str() != .Some(i.realm.issuer.clone()) || claims.get("aud")?.as_str() != .Some(i.realm.audience.clone()) { return .None }
+    if claims.get("iss")?.as_str() != .Some(i.realm.issuer.clone()) || claims.get("aud")?.as_str() != .Some(audience.clone()) { return .None }
     if claims.get("exp")?.as_i64()? <= now_secs.to_i64() { return .None }
-    claims.get("sub")?.as_str()
+    .Some(Bearer { subject: claims.get("sub")?.as_str()?, place: claim_in(claims, "place"), role: claim_in(claims, "role") })
+}
+
+/// What a token says, as the JSON it holds. Whether it is to be believed is for `read` to say.
+pub fn said_in(token: str) -> Option<Vec<u8>> {
+    let parts = token.split(".")
+    if parts.len() != 3 { return .None }
+    unwrapped(parts[1])
 }
 
 /// When a token says that it ends, in seconds since 1970. Whether it is to be believed is for `verify` to say.
@@ -79,6 +103,8 @@ pub fn ends_secs(token: str) -> Option<u64> {
     let doc = std.json.Doc.parse_bytes(unwrapped(parts[1])?) catch { std.json.Bad { .. } => return .None }
     .Some(std.num.max(doc.root().get("exp")?.as_i64()?, 0).to_u64())
 }
+
+priv fn claim_in(claims: std.json.DocNode, name: str) -> Option<str> { if claims.get(name) is .Some(named) { named.as_str() } else { .None } }
 
 priv fn wrapped(bytes: Vec<u8>) -> str { std.enc.base64_str(bytes.view_of(), .UrlNoPad) }
 

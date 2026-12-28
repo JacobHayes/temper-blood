@@ -32,6 +32,10 @@ pub struct Config {
     /// For a lab only: a token of Temper's operator, which new automatons are deployed with in place of the token of
     /// whoever asks.
     pub dev_constructor_token: Option<str> = .None,
+    /// Sign people in and keep them signed in, and what their tokens say of them.
+    pub sessions: Sessions = Sessions {},
+    /// Send each page that Temper keeps with a header that gives it an origin of its own.
+    pub sandbox_pages: bool = false,
 }
 
 @derive(Eq, Show)
@@ -48,13 +52,17 @@ priv fn named(all: Vec<Named>, name: str) -> Option<str> {
 /// Read `serve`'s flags. Each is `--name value` but for the first three here, which have no value.
 pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     let c = Config {}
+    let building: Option<str> = .None
+    let wide: Option<WideRule> = .None
     let i: u64 = 0
     while i < args.len() {
         let flag = args[i]
-        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" {
+        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" | "--sessions" | "--sandbox-pages" {
             match flag {
                 "--print-pubkey" => { c.print_pubkey = true },
                 "--dynamic" => { c.dynamic = true },
+                "--sessions" => { c.sessions.on = true },
+                "--sandbox-pages" => { c.sandbox_pages = true },
                 _ => { c.may_construct = true },
             }
             i += 1
@@ -81,12 +89,50 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
             "--ephemeral-min-ms" => { c.gap_ms = number_in(flag, value)? },
             "--keepalive-ms" => { c.patience_ms = number_in(flag, value)? },
             "--guest-ttl-secs" => { c.guest_secs = number_in(flag, value)? },
+            "--session-ttl-secs" => { c.sessions.session_secs = number_in(flag, value)? },
+            "--token-ttl-secs" => { c.sessions.token_secs = number_in(flag, value)? },
+            "--own-role" => { c.sessions.own_role = .Some(value) },
+            "--runner" => { c.sessions.runner = .Some(value) },
+            "--agent-ttl-secs" => { c.sessions.agent_secs = number_in(flag, value)? },
+            "--roles-from" => {
+                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<place field>,<place Record>,<members field>", 3)?
+                c.sessions.roles = .Some(RolesRule { kind, place: p[0].clone(), place_record: p[1].clone(), members: p[2].clone() })
+            },
+            "--building-field" => { building = .Some(value) },
+            "--agent-key" => {
+                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<who field>", 1)?
+                c.sessions.keys = .Some(KeyRule { kind, who: p[0].clone() })
+            },
+            "--agent-key-wide" => {
+                let parts = value.split(",")
+                if parts.len() != 3 || parts.any({ p => p.is_empty() }) { fail BadArgs { why: "$flag should be <wide field>,<approved field>,<place's automatons field>" } }
+                wide = .Some(WideRule { wide: parts[0].clone(), approved: parts[1].clone(), apps: parts[2].clone() })
+            },
+            "--agent-key-ttl-secs" => { c.sessions.key_secs = number_in(flag, value)? },
+            "--agent-key-kinds" => { c.sessions.key_kinds = [kind.trim().clone() for kind in value.split(",") if !kind.trim().is_empty()] },
+            "--device-link" => {
+                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<move>,<who field>", 2)?
+                c.sessions.device = .Some(DeviceRule { kind, name: p[0].clone(), who: p[1].clone() })
+            },
             _ => c.rules.add(flag, value)?,
         }
     }
     if c.temper.is_empty() || c.realm.issuer.is_empty() || (c.apps.is_empty() && !c.dynamic) { fail BadArgs { why: "serve needs --temper, --issuer and at least one --app, or --dynamic" } }
     if c.may_construct && !c.dynamic { fail BadArgs { why: "--allow-constructor needs --dynamic" } }
     if c.dev_constructor_token.is_some() && !c.may_construct { fail BadArgs { why: "--dev-constructor-token needs --allow-constructor" } }
+    if !c.sessions.on && (c.sessions.roles.is_some() || c.sessions.device.is_some()) { fail BadArgs { why: "--roles-from and --device-link need --sessions" } }
+    if c.sessions.runner.is_some() && c.sessions.roles.is_none() { fail BadArgs { why: "--runner needs --roles-from" } }
+    if c.sessions.keys.is_some() && c.sessions.roles.is_none() { fail BadArgs { why: "--agent-key needs --roles-from" } }
+    if wide.is_some() {
+        let .Some(rule) = c.sessions.keys.clone() else { fail BadArgs { why: "--agent-key-wide needs --agent-key" } }
+        c.sessions.keys = .Some(KeyRule { wide, ..rule })
+    }
+    if building is .Some(field) {
+        let .Some(rule) = c.sessions.roles.clone() else { fail BadArgs { why: "--building-field needs --roles-from" } }
+        if !is_id(field) { fail BadArgs { why: "--building-field should name a field" } }
+        c.sessions.roles = .Some(RolesRule { building: .Some(field.clone()), ..rule })
+    }
+    if c.sandbox_pages && !c.dynamic { fail BadArgs { why: "--sandbox-pages needs --dynamic" } }
     // With --dynamic a name that no --app gives may be that of an automaton to come.
     if !c.dynamic { c.check_names()? }
     c
@@ -213,5 +259,7 @@ priv fn Config.check_names(c: Config) fails { BadArgs } {
     for x in r.trim { names.push(("--trim-text", x.app.clone())) }
     for x in r.boards { names.push(("--leaderboard", x.app.clone())) }
     for x in r.learn { names.push(("--learn", x.kind.app.clone())) }
+    if c.sessions.roles is .Some(x) { names.push(("--roles-from", x.kind.app.clone())) }
+    if c.sessions.device is .Some(x) { names.push(("--device-link", x.kind.app.clone())) }
     for (flag, name) in names { if c.temper_name(name).is_none() { fail BadArgs { why: "$flag is about $name, which no --app names" } } }
 }
