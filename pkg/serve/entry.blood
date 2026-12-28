@@ -25,6 +25,8 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
         let known = match e.bindings(gate.pairs_in(r)) { .Ok(all) => all.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
         who = match gate.check(r, now_ms, known) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
     }
+    // A token that a record stands behind is as good as that record says now.
+    who = match e.delegated(who) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
     let named = named_in(r.path)
     let app: str = named.app.clone() ?? ""
     let row: Option<temper_sqldb.Automaton> = .None

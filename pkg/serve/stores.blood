@@ -419,6 +419,11 @@ pub fn Stores.grant(mut s: Stores, a: temper_admit.AdmittedApp, ask: temper_sqld
     match s.turn(a)? { .Some(i) => s.files[i].store.grant(ask, take, ctx)?, .None => s.lines[0].grant(ask, take, ctx)? }
 }
 
+/// What a field of a record of `a` holds, for the node's own use. No policy is asked.
+pub fn Stores.field(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, field: str) -> Option<temper_ir.Value> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.field(place.record, place.id, field)?, .None => s.lines[0].field(place.record, place.id, field)? }
+}
+
 /// The role that a field of a record of `a` names for `user`, if it names one.
 pub fn Stores.listed(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, field: str, user: str) -> Option<str> needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(a)? { .Some(i) => s.files[i].store.listed(place.record, place.id, field, user)?, .None => s.lines[0].listed(place.record, place.id, field, user)? }

@@ -1031,6 +1031,15 @@ priv fn Server.tell_watchers(mut s: Server, moved: Vec<str>) needs { Outside } {
             }
         }
         let who: Option<Caller> = if news.any({ n => n.app == w.app }) { s.engine.held_now(w.app, w.caller) } else { .None }
+        // So is whoever holds a token that a record stood behind and stands behind no more.
+        if looks && !s.engine.holds_still(w.app, w.caller) {
+            if w.socket.take() is .Some(k) {
+                say_goodbye(mut s.conns[i].sending, mut k, NOT_ALLOWED)
+                w.socket = .Some(k)
+            } else {
+                s.conns[i].last = true
+            }
+        }
         for n in news {
             if n.app != w.app { continue }
             // What it may hear can't be told now. It has to come again, or it would miss this without knowing.

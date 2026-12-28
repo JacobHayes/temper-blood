@@ -255,6 +255,8 @@ priv fn claimed(claims: std.json.DocNode) -> Caller fails { BadToken } {
         only_moves: if claims.get("only_moves").is_some() { .Some(names_claim(claims, "only_moves")?) } else { .None },
     }
     c.agent = acting_under(c.agent, claims)?
+    c.held_in = text_claim(claims, "delegation_in")?
+    c.automatons_in = text_claim(claims, "only_automatons_in")?
     // An agent is allowed nothing but by the roles it was hired for, whatever else its token gives it.
     for cap in ["allowed_roles", "hired_roles", "only_roles"] {
         if claims.get(cap).is_none() { continue }

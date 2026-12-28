@@ -32,6 +32,10 @@ pub struct Caller {
     pub only_automatons: Option<Vec<str>> = .None,
     /// The moves their token holds them to, if it names them. They ask for no other, and change no automaton itself.
     pub only_moves: Option<Vec<str>> = .None,
+    /// The field of a record that has to name them for their token to be good, if it names one.
+    pub held_in: Option<str> = .None,
+    /// The field of a record that holds the automatons their token is for, if it names one.
+    pub automatons_in: Option<str> = .None,
     /// Whether the automaton they ask is for the people on a list alone, and they are not on it.
     pub outside: bool = false,
     /// Who else has to be allowed what this caller is shown. Only a read has any.

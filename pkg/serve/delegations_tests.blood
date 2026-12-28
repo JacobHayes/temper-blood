@@ -1,0 +1,88 @@
+/// Tokens that a record stands behind: for how long they are good, and what they are held to.
+namespace temper_serve
+
+/// An automaton whose records say who holds a leave and for which automatons, and that lets nobody read them.
+priv const LEAVES: str = "@temper.automaton(name: \"leaves\", roles: [\"owner\"])
+@temper.statement(\"permit role(owner) on automaton propose\")
+@temper.statement(\"permit role(owner) on automaton deploy\")
+@temper.statement(\"permit person on Leave moves [give, end, reach]\")
+
+pub enum LeaveState {
+    Given,
+}
+
+@derive(temper.Entity)
+pub struct Leave {
+    pub state: LeaveState,
+    pub who: Option<User>,
+    pub apps: Set<String>,
+}
+
+@derive(temper.Transitions)
+impl Leave {
+    @temper.action
+    pub fn give(ctx: temper.Context) -> Leave {
+        Leave { state: LeaveState.Given, who: Some(ctx.user()), apps: Set() }
+    }
+
+    @temper.action
+    pub fn end(mut self) {
+        self.who = None
+    }
+
+    @temper.action
+    pub fn reach(mut self, apps: Set<String>) {
+        self.apps = apps
+    }
+}
+"
+
+/// A header with rita's token, which says no role, and whatever else it says.
+priv fn leave_token(more: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000$more}", "k")}" }
+
+test "a token that a record stands behind is good while the record names its person, and is held to what it and the record say" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-leaves")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("leaves")?)?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k") }
+        let owner = scoped_held("[\"owner\"]", "")
+        for source in [LEAVES, scoped_source("leavenotes")?, scoped_source("leaveother")?] { std.test.assert_eq("deployed", web(mut e, gate, sent("POST /automatons", owner, source)).status, 200) }
+        assert web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/give", leave_token(""), "{}")).status == 200
+        let write = "{\"title\":\"t\",\"mark\":1}"
+        let under = ",\"agent\":\"bot\",\"delegation\":\"d1\",\"delegation_in\":\"leaves/Leave/d1.who\""
+        let writes = "POST /automatons/leavenotes/Note"
+
+        // The agent does what its person may now, and no more: a role they are given counts, and one taken back does not.
+        std.test.assert_eq("no role yet", web(mut e, gate, sent("$writes/n1/write", leave_token(under), write)).status, 403)
+        let scribe = "{\"subject\":\"rita\",\"role\":\"scribe\"}"
+        for name in ["leavenotes", "leaveother"] { assert web(mut e, gate, sent("POST /automatons/$name/grants", owner, scribe)).status == 200 }
+        std.test.assert_eq("with their role", web(mut e, gate, sent("$writes/n1/write", leave_token(under), write)).status, 200)
+        // It is held to less than that by what the token names: some roles, some moves, some automatons.
+        std.test.assert_eq("a role they hold", web(mut e, gate, sent("$writes/n2/write", leave_token("$under,\"only_roles\":[\"scribe\"]"), write)).status, 200)
+        std.test.assert_eq("a role that lets no write", web(mut e, gate, sent("$writes/n3/write", leave_token("$under,\"only_roles\":[\"judge\"]"), write)).status, 403)
+        std.test.assert_eq("another move", web(mut e, gate, sent("$writes/n3/write", leave_token("$under,\"only_moves\":[\"leavenotes/Note.seal\"]"), write)).status, 403)
+        std.test.assert_eq("another automaton", web(mut e, gate, sent("$writes/n3/write", leave_token("$under,\"only_automatons\":[\"leaveother\"]"), write)).status >= 400, true)
+        // A role in the token that its person does not hold gives nothing.
+        assert web(mut e, gate, sent("POST /automatons/leavenotes/grants/take", owner, scribe)).status == 200
+        std.test.assert_eq("a role they lost", web(mut e, gate, sent("$writes/n4/write", leave_token("$under,\"only_roles\":[\"scribe\"]"), write)).status, 403)
+        assert web(mut e, gate, sent("POST /automatons/leavenotes/grants", owner, scribe)).status == 200
+
+        // The automatons may be those that a record names, as it names them then.
+        let wide = "$under,\"only_automatons_in\":\"leaves/Leave/d1.apps\""
+        std.test.assert_eq("none named", web(mut e, gate, sent("$writes/n5/write", leave_token(wide), write)).status >= 400, true)
+        assert web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/reach", leave_token(""), "{\"apps\":[\"leavenotes\"]}")).status == 200
+        std.test.assert_eq("named", web(mut e, gate, sent("$writes/n5/write", leave_token(wide), write)).status, 200)
+        std.test.assert_eq("not the other", web(mut e, gate, sent("POST /automatons/leaveother/Note/n5/write", leave_token(wide), write)).status >= 400, true)
+
+        // A record of somebody else's, or none, stands behind nothing. Ended, the token is good no more, anywhere.
+        for other in ["leaves/Leave/none.who", "nowhere/Leave/d1.who", "leaves/Leave/d1.apps"] {
+            std.test.assert_eq(other, web(mut e, gate, sent("$writes/n6/write", leave_token(",\"agent\":\"bot\",\"delegation_in\":\"$other\""), write)).status, 401)
+        }
+        assert web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/end", leave_token(""), "{}")).status == 200
+        std.test.assert_eq("ended", web(mut e, gate, sent("$writes/n7/write", leave_token(under), write)).status, 401)
+        std.test.assert_eq("ended for a new automaton too", web(mut e, gate, sent("POST /automatons", leave_token("$under,\"roles\":[\"owner\"]"), scoped_source("leavenew")?)).status, 401)
+        std.test.assert_eq("their own token is as it was", web(mut e, gate, sent("$writes/n7/write", leave_token(""), write)).status, 200)
+    }
+}
