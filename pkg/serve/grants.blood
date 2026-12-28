@@ -109,6 +109,8 @@ priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantW
         },
         .NotDeclared => coded(422, "bad_grant", "$app has no such ${ask.kind.word()} as `${ask.value}`", ask.kind.word()),
         .OverAlready => coded(422, "bad_grant", "the grant would end before it begins", "expiry"),
+        // A list is given to an automaton by whatever sets it up, which may do so again: it holds it, as was asked.
+        .HeldAlready if ask.kind is .Listed | .Members => Answer { status: 200, body: object([("ok", "true"), ("held", "true")]) },
         .HeldAlready => coded(422, "no_change", "${ask.subject} holds $what already", ask.kind.word()),
         .NotHeld => coded(404, "no_such_grant", "${ask.subject} does not hold $what", ask.kind.word()),
     }

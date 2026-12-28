@@ -401,6 +401,8 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
         let stale = "another version of $name was deployed meanwhile"
         let i = e.load(name)?
         if e.loaded[i].admitted.app.version != was { return coded(409, "stale_version", stale) }
+        // The source that is there already is the version that is there: nothing is written, and its number stays.
+        if e.stores.find(name)? is .Some(now) && now.spec_source == c.row.spec_source && now.modules == c.row.modules { return deployed(e.loaded[i].admitted.clone(), c.admit_ms, proofs) }
         let crossed = e.crossed(c)?
         // Looking at the others may have moved it.
         let i = e.load(name)?
@@ -553,6 +555,8 @@ pub fn Engine.put_surface(mut e: Engine, name: str, body: Vec<u8>, content_type:
         let i = e.load(name)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
         let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
+        // The page that is there already stays the version it is, and nobody who has it open is told of a new one.
+        if e.stores.surface(name)? is .Some(now) && now.body == page && now.content_type == kind { return Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: name.clone(), surface_version: now.version }) } }
         let .Some(version) = e.stores.put_surface(name, page, kind, e.now().to_i64())? else { return no_automaton(name) }
         Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: name.clone(), surface_version: version }) }
     } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
@@ -613,6 +617,9 @@ pub fn Engine.put_page(mut e: Engine, name: str, note: temper_sqldb.PageNote, bo
         let i = e.load(name)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
         let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
+        if e.stores.page(name, note.name)? is .Some(now) && now.surface.body == page && now.surface.content_type == kind && now.note == note {
+            return Answer { status: 200, body: std.json.encode(PageNow { automaton: name.clone(), page: note.name.clone(), version: now.surface.version }) }
+        }
         match e.stores.put_page(name, note, page, kind, e.now().to_i64())? {
             .At { version } => Answer { status: 200, body: std.json.encode(PageNow { automaton: name.clone(), page: note.name.clone(), version }) },
             .NoAutomaton => no_automaton(name),

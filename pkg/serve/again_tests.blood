@@ -1,0 +1,28 @@
+/// What is asked for again as it is already: it is so, and nothing new is made of it.
+namespace temper_serve
+
+priv const AGAIN_NOTES: str = "againnotes"
+
+test "a list, a page and a source that are there already are taken as they are, with no new version" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-again")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("again")?)?
+        defer Engine.close(move e)
+        let gate = Gate {}
+        let rita = listed_as("rita", "owner, keeper")
+        let notes = edited(fixture("notes")?, "name: \"notes\"", "name: \"$AGAIN_NOTES\"")
+        for source in [fixture("roster")?, notes.clone()] { assert web(mut e, gate, sent("POST /automatons", rita, source)).status == 200 }
+        assert web(mut e, gate, sent("POST /automatons/roster/Crew/c/muster", listed_as("rita"), "{}")).status == 200
+
+        let list = "{\"listed\":\"roster/Crew/c.hands\"}"
+        for _ in 0..2 { std.test.assert_eq("the list", web(mut e, gate, sent("POST /automatons/$AGAIN_NOTES/grants", rita, list)).status, 200) }
+
+        let first = e.put_surface(AGAIN_NOTES, bytes("<p>one</p>"), .None, owner()).body
+        std.test.assert_eq("the same page", e.put_surface(AGAIN_NOTES, bytes("<p>one</p>"), .None, owner()).body, first)
+        assert e.put_surface(AGAIN_NOTES, bytes("<p>two</p>"), .None, owner()).body != first
+
+        // Had the first made a version, the second would be written on one that is there no more.
+        for _ in 0..2 { std.test.assert_eq("the same source", e.evolve(AGAIN_NOTES, 1, notes, owner()).status, 200) }
+    }
+}
