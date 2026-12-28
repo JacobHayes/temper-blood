@@ -507,6 +507,8 @@ test "each path means one thing" {
     assert meaning("POST", "/apps", [], "{\"source\":\"@temper.automaton(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
     assert meaning("GET", "/apps/w/sheet", [], "") == .Ok(.Sheet { app: "w" })
     assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\"}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone() })
+    assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\",\"break_imports\":true}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone(), break_imports: true })
+    assert meaning("POST", "/apps/w/rewind", as_owner, "{\"target_version\":1,\"break_imports\":true}") == .Ok(.Rewind { app: "w", target: 1, caller: caller.clone(), break_imports: true })
     assert meaning("GET", "/apps/w/Probe/a%2Fb:c", as_owner, "") == .Ok(.Tell { place: place.clone(), command: .Read { caller: caller.clone() } })
     assert meaning("GET", "/apps/w/Probe/a%2Fb:c/events", [], "") == .Ok(.Tell { place: place.clone(), command: .Events { caller: Caller {} } })
     let moves = meaning("POST", "/apps/w/Probe/a%2Fb:c/create", as_owner, "{\"title\":\"a\",\"req_id\":\"r\",\"n\":1}")

@@ -1,0 +1,80 @@
+namespace temper_parse
+
+priv const HEARER: str = r#"
+@temper.automaton(name: "hearer", roles: ["owner"])
+@temper.statement("permit automaton on Ear moves [hear]")
+
+pub enum EarPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Ear {
+    pub phase: EarPhase,
+    pub heard: i64,
+}
+
+@derive(temper.Transitions)
+impl Ear {
+    @temper.action
+    pub fn open() -> Ear {
+        Ear { phase: EarPhase.Open, heard: 0 }
+    }
+
+    @temper.action
+    pub fn hear(mut self, by: i64, why: Option<String>) {
+        self.heard = self.heard + by
+    }
+}
+"#
+
+priv const TELLER: str = r#"
+@temper.automaton(name: "teller", roles: ["owner"])
+@temper.import(alias: "ears", automaton: "hearer", moves: ["Ear.hear"])
+@temper.statement("permit role(owner) on Mouth moves [open, say]")
+
+pub enum MouthPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Mouth {
+    pub phase: MouthPhase,
+    pub said: i64,
+}
+
+@derive(temper.Transitions)
+impl Mouth {
+    @temper.action
+    pub fn open() -> Mouth {
+        Mouth { phase: MouthPhase.Open, said: 0 }
+    }
+
+    @temper.action
+    pub fn say(mut self, to: temper.Id<Ear>, loud: bool) {
+        if loud {
+            temper.send_app(ears, Ear, to, "hear", SENT)
+        }
+    }
+}
+"#
+
+/// What `TELLER` imports that does not fit `hearer`, when it sends `sent`.
+priv fn misfits(sent: str, hearer: str) -> Vec<ImportIssue> needs { std.test.Asserts } {
+    check_imports(parsed(TELLER.replace("SENT", sent)), parsed(hearer))
+}
+
+test "what is sent to another automaton is checked against the move that takes it" {
+    assert misfits("{ by: 1 }", HEARER) == []
+    assert misfits("{ by: self.said, why: Some(\"so\") }", HEARER) == []
+    // Another automaton's message is refused for an input too many or too few, as well as for one of another type.
+    for sent in ["{ by: \"one\" }", "{ by: loud }", "{}", "{ why: Some(\"so\") }", "{ by: 1, twice: true }"] {
+        let found = misfits(sent, HEARER)
+        assert found.len() > 0 && found.all({ i => i.alias == "ears" && i.record == "Ear" && i.move_name == "hear" })
+    }
+    // A move that is gone, or has another name, is found once, by the import that names it.
+    assert misfits("{ by: 1 }", HEARER.replace("fn hear(", "fn listen(").replace("[hear]", "[listen]")).len() == 1
+    assert misfits("{ by: 1 }", HEARER.replace("by: i64, why", "by: String, why").replace("+ by", "+ 1")).len() == 1
+    // An automaton with another name is not the one that is imported.
+    assert misfits("{}", HEARER.replace("\"hearer\"", "\"other\"")) == []
+}

@@ -1,0 +1,264 @@
+/// What one automaton imports from another, judged when either of them is deployed.
+namespace temper_serve
+
+/// An automaton that hears what others say.
+priv const IMPORTED_TALLY: str = r#"
+@temper.automaton(name: "tally", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton delete")
+@temper.statement("permit role(owner) on Tally moves [open]")
+@temper.statement("permit automaton on Tally moves [hear]")
+@temper.statement("permit role(owner) on Tally read *")
+
+pub enum TallyPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Tally {
+    pub phase: TallyPhase,
+    pub heard: i64,
+    pub last: String,
+}
+
+@derive(temper.Transitions)
+impl Tally {
+    @temper.action
+    pub fn open() -> Tally {
+        Tally { phase: TallyPhase.Open, heard: 0, last: "" }
+    }
+
+    @temper.action
+    pub fn hear(mut self, what: String) {
+        self.heard = self.heard + 1
+        self.last = what
+    }
+}
+"#
+
+/// One that says things to `tally`.
+priv const CRIER: str = r#"
+@temper.automaton(name: "crier", roles: ["owner"])
+@temper.import(alias: "tally", automaton: "tally", moves: ["Tally.hear"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Crier moves [open, cry]")
+@temper.statement("permit automaton on Crier moves [told_it, not_told]")
+@temper.statement("permit role(owner) on Crier read *")
+
+pub enum CrierPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Crier {
+    pub phase: CrierPhase,
+    pub told: i64,
+    pub untold: i64,
+}
+
+@derive(temper.Transitions)
+impl Crier {
+    @temper.action
+    pub fn open() -> Crier {
+        Crier { phase: CrierPhase.Open, told: 0, untold: 0 }
+    }
+
+    @temper.action
+    pub fn cry(mut self, to: temper.Id<Tally>, what: String) {
+        temper.send_app(tally, Tally, to, "hear", { what: what }, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn told_it(mut self) {
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn not_told(mut self) {
+        self.untold = self.untold + 1
+    }
+}
+"#
+
+priv const SAID: str = "{ what: what }"
+priv const HEARS: str = "pub fn hear(mut self, what: String) {"
+
+priv fn tally(id: str) -> Place { Place { app: "tally", record: "Tally", id: id.clone() } }
+
+priv fn crier(id: str) -> Place { Place { app: "crier", record: "Crier", id: id.clone() } }
+
+/// `IMPORTED_TALLY` whose move is called `listen`, so that nothing takes `hear`.
+priv fn renamed_tally() -> str needs { std.test.Asserts } {
+    edited(edited(IMPORTED_TALLY, "Tally moves [hear]", "Tally moves [listen]"), "pub fn hear(", "pub fn listen(")
+}
+
+/// The version of an automaton that the registry has.
+priv fn version_of(mut e: Engine, name: str) -> u64 needs { Outside } fails { temper_sqldb.StoreError } {
+    if e.stores.standing(name)? is .Some(row) { row.version } else { 0 }
+}
+
+test "what an automaton sends another has to fit that one's moves, if it is deployed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        // Nobody can say yet what `tally` takes, so it is deployed, and told that nothing was checked.
+        let early = a.admit(CRIER)
+        assert early.status == 200 && has(member(early.body, "advisories"), ["tally"])
+        let b = engine("b")?
+        defer Engine.close(move b)
+        assert b.admit(IMPORTED_TALLY).status == 200
+        assert !member(a.evolve("crier", 1, CRIER.replace("told: 0, untold: 0", "told: 0, untold: 1"), owner()).body, "advisories").contains("tally")
+
+        // From here on, on either node, it has to fit: the move, each input's type, and no input more or less.
+        let unknown = edited(edited(CRIER, "[\"Tally.hear\"]", "[\"Tally.shout\"]"), "\"hear\"", "\"shout\"")
+        for wrong in [unknown.clone(), edited(CRIER, SAID, "{ what: self.told }"), edited(CRIER, SAID, "{}"), edited(CRIER, SAID, "{ what: what, loud: true }")] {
+            let refused = b.evolve("crier", 2, wrong, owner())
+            assert refused.status == 422 && has(refused.body, ["\"code\":\"ImportIssues\"", "tally", "Tally."])
+        }
+        assert has(b.evolve("crier", 2, unknown, owner()).body, ["Tally.shout"])
+        assert version_of(mut b, "crier")? == 2
+        assert b.evolve("crier", 2, edited(CRIER, SAID, "{ what: \"all is well\" }"), owner()).status == 200
+
+        assert make(mut a, tally("t"), "open", "", "{}").status == 200 && make(mut a, crier("c"), "open", "", "{}").status == 200
+        assert make(mut a, crier("c"), "cry", "", "{\"to\":\"t\",\"what\":\"hello\"}").status == 200
+        pass(mut a, 2_000)
+        assert has(look(mut a, tally("t")), ["\"heard\":1", "\"last\":\"all is well\""]) && has(look(mut a, crier("c")), ["\"told\":1"])
+    }
+}
+
+test "a new automaton that sends what another does not take is not deployed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit(IMPORTED_TALLY).status == 200
+        let refused = a.admit(edited(CRIER, SAID, "{ what: 5 }"))
+        assert refused.status == 422 && has(refused.body, ["\"code\":\"ImportIssues\"", "Tally.hear"])
+        assert version_of(mut a, "crier")? == 0
+        assert a.admit(CRIER).status == 200
+    }
+}
+
+test "a version may not take from an automaton what another imports, unless its caller says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let b = engine("b")?
+        defer Engine.close(move b)
+        assert a.admit(IMPORTED_TALLY).status == 200 && b.admit(CRIER).status == 200
+
+        // `a` has not been asked about `crier`. The registry says who imports what.
+        let wants_more = edited(IMPORTED_TALLY, HEARS, "pub fn hear(mut self, what: String, loud: bool) {")
+        for breaking in [renamed_tally(), wants_more, edited(IMPORTED_TALLY, HEARS, "pub fn hear(mut self, what: i64) {").replace("self.last = what", "self.heard = what")] {
+            let refused = a.evolve("tally", 1, breaking, owner())
+            assert refused.status == 422 && has(refused.body, ["\"code\":\"BrokenImports\"", "crier", "Tally.hear"])
+        }
+        assert version_of(mut a, "tally")? == 1
+        // What `crier` sends still fits these.
+        let harmless = edited(IMPORTED_TALLY, HEARS, "pub fn hear(mut self, what: String, loud: Option<bool>) {")
+        let kept = a.evolve("tally", 1, harmless, owner())
+        assert kept.status == 200 && member(kept.body, "broken_imports") == "[]"
+
+        let broken = a.evolve("tally", 2, renamed_tally(), owner(), [], true)
+        assert broken.status == 200 && has(member(broken.body, "broken_imports"), ["crier", "Tally.hear"])
+        // It was broken before this version, which is said and holds nothing up.
+        let after = a.evolve("tally", 3, renamed_tally().replace("heard: 0", "heard: 1"), owner())
+        assert after.status == 200 && member(after.body, "broken_imports") == "[]" && has(member(after.body, "advisories"), ["crier", "Tally.hear"])
+
+        assert make(mut b, tally("t"), "open", "", "{}").status == 200 && make(mut b, crier("c"), "open", "", "{}").status == 200
+        assert make(mut b, crier("c"), "cry", "", "{\"to\":\"t\",\"what\":\"hello\"}").status == 200
+        pass(mut b, 2_000)
+        assert has(look(mut b, crier("c")), ["\"told\":0", "\"untold\":1"])
+        // And `crier` can't be deployed again as it is.
+        assert b.evolve("crier", 1, CRIER.replace("untold: 0", "untold: 1"), owner()).status == 422
+    }
+}
+
+test "going back to a version is judged by who imports the automaton now" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit(renamed_tally()).status == 200 && a.evolve("tally", 1, IMPORTED_TALLY, owner()).status == 200
+        assert a.admit(CRIER).status == 200
+        let refused = match a.rewind("tally", 1, owner()) { .Ok(p) => a.deploy(p.judge()), .Err(answer) => answer.clone() }
+        assert refused.status == 422 && has(refused.body, ["\"code\":\"BrokenImports\"", "crier", "Tally.hear"])
+        assert version_of(mut a, "tally")? == 2
+        let back = match a.rewind("tally", 1, owner(), true) { .Ok(p) => a.deploy(p.judge()), .Err(answer) => answer.clone() }
+        assert back.status == 200 && has(member(back.body, "broken_imports"), ["crier"]) && version_of(mut a, "tally")? == 3
+    }
+}
+
+test "automatons that import each other are deployed in either order, and one that is retired says who imported it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let both_ways = edited(IMPORTED_TALLY, "roles: [\"owner\"])\n", "roles: [\"owner\"])\n@temper.import(alias: \"crier\", automaton: \"crier\", moves: [\"Crier.told_it\"])\n")
+        let first = a.admit(both_ways)
+        assert first.status == 200 && has(member(first.body, "advisories"), ["crier"])
+        assert a.admit(CRIER).status == 200
+
+        let gone = a.retire("tally", owner())
+        assert gone.status == 200 && member(gone.body, "imported_by") == "[\"crier\"]"
+        // Nothing is there to check it against any more.
+        assert a.evolve("crier", 1, CRIER.replace("untold: 0", "untold: 1"), owner()).status == 200
+    }
+}
+
+/// `CRIER` that sends a number where `tally` takes a text.
+priv fn misfit_crier() -> str needs { std.test.Asserts } { edited(CRIER, SAID, "{ what: 5 }") }
+
+test "an automaton of another tenant, or of none, is to an import as one that is not deployed" {
+    for whose in ["them", ""] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+            set_clock()
+            let a = engine("a")?
+            defer Engine.close(move a)
+            // Nothing is called `tally` yet, and this is what the tenant `us` is told then.
+            let alone = a.admit(misfit_crier(), [], "us")
+            assert alone.status == 200 && a.admit(IMPORTED_TALLY, [], whose).status == 200
+            // What does not fit `tally` is not held against it, and nothing more is said than before.
+            let beside = a.evolve("crier", 1, misfit_crier().replace("untold: 0", "untold: 1"), owner())
+            assert beside.status == 200 && member(beside.body, "advisories") == member(alone.body, "advisories")
+
+            // `tally` may change what `crier` imports, and is not told that anyone does.
+            let changed = a.evolve("tally", 1, renamed_tally(), owner())
+            assert changed.status == 200 && member(changed.body, "broken_imports") == "[]" && !changed.body.contains("crier")
+            let gone = a.retire("tally", owner())
+            assert gone.status == 200 && member(gone.body, "imported_by") == "[]"
+        }
+    }
+}
+
+test "an automaton of no tenant does not see a tenant's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit(IMPORTED_TALLY, [], "them").status == 200
+        let unseen = a.admit(misfit_crier())
+        assert unseen.status == 200 && has(member(unseen.body, "advisories"), ["tally"])
+        let changed = a.evolve("tally", 1, renamed_tally(), owner())
+        assert changed.status == 200 && member(changed.body, "broken_imports") == "[]" && !changed.body.contains("crier")
+    }
+}
+
+test "the automatons of one tenant are judged by each other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit(IMPORTED_TALLY, [], "us").status == 200
+        let refused = a.admit(misfit_crier(), [], "us")
+        assert refused.status == 422 && has(refused.body, ["\"code\":\"ImportIssues\"", "Tally.hear"])
+        assert a.admit(CRIER, [], "us").status == 200
+        let breaking = a.evolve("tally", 1, renamed_tally(), owner())
+        assert breaking.status == 422 && has(breaking.body, ["\"code\":\"BrokenImports\"", "crier", "Tally.hear"])
+        assert member(a.retire("tally", owner()).body, "imported_by") == "[\"crier\"]"
+    }
+}

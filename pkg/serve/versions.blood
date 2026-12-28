@@ -13,7 +13,7 @@ priv struct ShownVersion { version: u64, bundle_hash: str, admitted_at: i64, sur
 priv struct VersionsNow { ok: bool = true, automaton: str, current_version: u64, versions: Vec<ShownVersion> }
 
 @derive(Copy, std.Json)
-priv struct RewindBody { target_version: u64 }
+priv struct RewindBody { target_version: u64, break_imports: bool = false }
 
 @derive(std.Json)
 priv struct ReplicateBody { new_name: str }
@@ -31,9 +31,9 @@ pub fn Engine.versions(mut e: Engine, name: str, caller: Caller) -> Answer needs
 }
 
 /// Propose the source of version `target` as the next version, if this caller may.
-pub fn Engine.rewind(mut e: Engine, name: str, target: u64, caller: Caller) -> Result<Proposal, Answer> needs { Outside } {
+pub fn Engine.rewind(mut e: Engine, name: str, target: u64, caller: Caller, break_imports: bool = false) -> Result<Proposal, Answer> needs { Outside } {
     for _ in 0..TURNS {
-        return .Ok(e.rewind_once(name, target, caller) catch {
+        return .Ok(e.rewind_once(name, target, caller, break_imports) catch {
             Turned { answer } => return .Err(answer),
             temper_sqldb.StoreError.Stale { .. } => { e.drop(name); continue },
             why => return .Err(e.answer_for(name, why)),
@@ -62,13 +62,13 @@ priv fn Engine.versions_once(mut e: Engine, name: str, caller: Caller) -> Answer
     Answer { status: 200, body: std.json.encode(VersionsNow { automaton: name.clone(), current_version: e.loaded[i].admitted.app.version, versions }) }
 }
 
-priv fn Engine.rewind_once(mut e: Engine, name: str, target: u64, caller: Caller) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.rewind_once(mut e: Engine, name: str, target: u64, caller: Caller, break_imports: bool) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(name)?
     // Which versions there are is for those who may deploy.
     if e.kept_from(i, [.AppPropose, .AppDeploy], caller)? is .Some(answer) { fail Turned { answer } }
     let found = if target > WHOLE_MAX { [] } else { e.stores.versions(name, .Some(target))? }
     if found.is_empty() { fail Turned { answer: coded(404, "no_such_version", "$name has had no version $target", "target_version") } }
-    match move e.propose_next(name, e.loaded[i].admitted.app.version, found[0].source, caller, held_modules(found[0].modules)) { .Ok(p) => move p, .Err(answer) => fail Turned { answer } }
+    match move e.propose_next(name, e.loaded[i].admitted.app.version, found[0].source, caller, held_modules(found[0].modules), break_imports) { .Ok(p) => move p, .Err(answer) => fail Turned { answer } }
 }
 
 priv fn Engine.replicate_once(mut e: Engine, name: str, new_name: str, caller: Caller) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {

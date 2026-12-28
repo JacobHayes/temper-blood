@@ -131,7 +131,7 @@ pub enum Came { AsSource, AsBundle { app: str, digest: str, check_only: bool, sk
 /// Someone sends a version of an automaton that was made for them. `claimed` is the digest they say it has, and with
 /// `check_only` they want to hear what would come of it.
 @derive(Eq, Show)
-pub struct BundleAsk { pub bytes: Vec<u8>, pub claimed: Option<str> = .None, pub check_only: bool = false }
+pub struct BundleAsk { pub bytes: Vec<u8>, pub claimed: Option<str> = .None, pub check_only: bool = false, pub break_imports: bool = false }
 
 /// Propose a bundle as the next version of `app`, if this caller may. The automaton's maker sends the first one, and from
 /// then on its own policy says who may.
@@ -171,7 +171,7 @@ priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, call
     }
     // An automaton is called by its id, whatever its source calls it. A source that can't be read is refused with the rest.
     let source = match temper_parse.renamed(bundle.source, app) { .Ok(text) => text.clone(), .Err(_) => bundle.source.clone() }
-    let p = Proposal { came: came.with_skipped(bundle.skipped), by: caller.clone(), ..e.propose(source, bundle.modules, row.tenant) }
+    let p = Proposal { came: came.with_skipped(bundle.skipped), by: caller.clone(), break_imports: ask.break_imports, ..e.propose(source, bundle.modules, row.tenant) }
     if is_first { return p }
     let i = e.load(app)?
     // What it does not bring again is what it had.

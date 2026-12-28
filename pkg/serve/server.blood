@@ -113,7 +113,7 @@ pub enum Call {
     /// Deploy this source as a new automaton of `tenant`, with the modules that come as source.
     Admit { source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "" },
     /// Deploy it as the version of `app` after `base`.
-    Evolve { app: str, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [] },
+    Evolve { app: str, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false },
     /// The proof sheet, as text or as JSON lines.
     Sheet { app: str, lines: bool = false },
     OpenApi { app: str },
@@ -146,7 +146,7 @@ pub enum Call {
     Authorize { asked: MovesAsk, caller: Caller },
     /// Every version there was, going back to one, and making another automaton like this one.
     Versions { app: str, caller: Caller },
-    Rewind { app: str, target: u64, caller: Caller },
+    Rewind { app: str, target: u64, caller: Caller, break_imports: bool = false },
     Replicate { app: str, new_name: str, caller: Caller },
     Knock { knock: Knock },
     /// With `unikon`, the answer is written the way UniKon reads a record.
@@ -163,7 +163,7 @@ pub enum Call {
 priv struct SourceBody { source: str, modules: Option<Map<str, str>> = .None }
 
 @derive(std.Json)
-priv struct EvolveBody { base_version: u64, source: str, modules: Option<Map<str, str>> = .None }
+priv struct EvolveBody { base_version: u64, source: str, modules: Option<Map<str, str>> = .None, break_imports: bool = false }
 
 /// What this request asks for, by what its headers say of its caller.
 pub fn route(r: Request) -> Result<Call, Answer> { route_as(r, "", caller_of(r)) }
@@ -254,7 +254,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         let body: EvolveBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } =>
             return .Err(Answer.refuse(400, "the body should be a JSON object with a base_version, a source and, for modules that come as source, their files as modules"))
         }
-        return .Ok(.Evolve { app, base: body.base_version, source: body.source, caller: caller.clone(), modules: modules_in(body.modules) })
+        return .Ok(.Evolve { app, base: body.base_version, source: body.source, caller: caller.clone(), modules: modules_in(body.modules), break_imports: body.break_imports })
     }
     if parts[3] == "webhooks" && parts.len() <= 5 { return webhooks_in(r, app, parts, caller) }
     if parts[3] == "policies" && parts.len() is 5 | 6 && parts[4] == "temporal" { return guardrails_in(r, app, parts, caller) }
@@ -310,7 +310,7 @@ priv fn bundle_in(r: Request, query: str, app: str, caller: Caller) -> Result<Ca
     if r.method != "POST" { return .Err(wrong_method("POST")) }
     // A bundle that is sent twice is the same version, so its key is asked for and not kept.
     if key_in(r) is .Err(a) { return .Err(a.clone()) }
-    .Ok(.Bundle { app: app.clone(), ask: BundleAsk { bytes: r.body.clone(), claimed: r.header(CLAIMED), check_only: query_part(query, "check_only") == .Some("true") }, caller: caller.clone() })
+    .Ok(.Bundle { app: app.clone(), ask: BundleAsk { bytes: r.body.clone(), claimed: r.header(CLAIMED), check_only: query_part(query, "check_only") == .Some("true"), break_imports: query_part(query, "break_imports") == .Some("true") }, caller: caller.clone() })
 }
 
 /// The key that makes a request that is sent twice one request.
@@ -354,7 +354,7 @@ priv fn versions_in(r: Request, app: str, what: str, caller: Caller) -> Result<C
     if r.method != "POST" { return .Err(wrong_method("POST")) }
     if what == "rewind" {
         let body: RewindBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(coded(400, "malformed_body", "the body should be a JSON object with a target_version")) }
-        return .Ok(.Rewind { app: app.clone(), target: body.target_version, caller: caller.clone() })
+        return .Ok(.Rewind { app: app.clone(), target: body.target_version, caller: caller.clone(), break_imports: body.break_imports })
     }
     let body: ReplicateBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(coded(400, "malformed_body", "the body should be a JSON object with a new_name")) }
     .Ok(.Replicate { app: app.clone(), new_name: body.new_name, caller: caller.clone() })
@@ -856,11 +856,11 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Health { caller } => Answer { status: 200, body: std.json.encode(s.engine.health(caller)) },
         .Status { caller } => s.engine.status(caller),
         .Admit { source, modules, tenant } => return s.have_judged(i, s.engine.propose(source, modules, tenant), keep_alive),
-        .Evolve { app, base, source, caller, modules } => match move s.engine.propose_next(app, base, source, caller, modules) {
+        .Evolve { app, base, source, caller, modules, break_imports } => match move s.engine.propose_next(app, base, source, caller, modules, break_imports) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
             .Err(answer) => answer,
         },
-        .Rewind { app, target, caller } => match move s.engine.rewind(app, target, caller) {
+        .Rewind { app, target, caller, break_imports } => match move s.engine.rewind(app, target, caller, break_imports) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
             .Err(answer) => answer,
         },
