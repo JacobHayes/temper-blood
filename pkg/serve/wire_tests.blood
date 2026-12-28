@@ -121,7 +121,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Standing { app, .. } => e.app_status(app).answer,
         .Bundle { app, ask, caller } => match e.propose_bundle(app, ask, caller) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() },
         .Address { place, caller, origin, inputs } => e.upload_address(place, caller, origin, inputs),
-        .Admit { source, modules, tenant } => e.admit(source, modules, tenant),
+        .Admit { source, modules, tenant, caller } => e.admit(source, modules, tenant, caller),
         .Evolve { app, base, source, caller, modules, break_imports } => e.evolve(app, base, source, caller, modules, break_imports),
         .Webhooks { app, caller, work } => e.webhooks(app, caller, work),
         .Guardrails { app, caller, work } => e.guardrails(app, caller, work),

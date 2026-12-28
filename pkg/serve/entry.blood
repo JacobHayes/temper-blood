@@ -54,6 +54,8 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
     if gate.creators is .Some(creators) && e.makes_new(call, app)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
+    // A new automaton has no name in the path. A token that is for some automatons alone makes one of those, and no other.
+    if who.caller.only_automatons.is_some() && made_by(call) is .Some(name) && !who.caller.reaches(name) { fail NoEntry { answer: held_elsewhere(), app } }
     Entry { call, app, until_ms: who.until_ms }
 }
 
@@ -77,6 +79,17 @@ priv fn Admitted.may_make(who: Admitted, creators: Vec<temper_ir.Who>, now_ms: u
     if who.reach is .Some(its) && !its.manages_apps { return false }
     let ctx = who.caller.ctx(now_ms, "")
     creators.any { named => temper_policy.who_permits(named, ctx) }
+}
+
+/// The name of the automaton that a request would make, if it would make one. A source that can't be read makes none, and
+/// one that is made for a tenant has a name that nobody chose.
+priv fn made_by(call: Call) -> Option<str> {
+    match call {
+        .Admit { source, .. } => .Some(temper_parse.parse_spec(source, 1).ok()?.name),
+        .Replicate { new_name, .. } => .Some(new_name.clone()),
+        .Platform { work: .Make { .. }, .. } => .Some(""),
+        _ => .None,
+    }
 }
 
 priv fn only_platform() -> Answer { coded(403, "not_allowed", "only whoever runs this node may ask for this") }

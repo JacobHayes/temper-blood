@@ -1,0 +1,219 @@
+/// A token that is for some automatons alone: at those it is what it would be without that, and no other is there for
+/// it to ask about, to see in a list or to make, by whichever path and with whichever key it is checked.
+namespace temper_serve
+
+/// The automatons of these tests: two that are deployed, one that a token may make, and a name that nobody has.
+priv const SCOPED_OWN: str = "scopedown"
+priv const SCOPED_OTHER: str = "scopedother"
+priv const SCOPED_NEW: str = "scopednew"
+priv const SCOPED_NONE: str = "scopednone"
+priv const SCOPED_COPY: str = "scopedcopy"
+
+/// `notes` under another name.
+priv fn scoped_source(name: str) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } { edited(fixture("notes")?, "name: \"notes\"", "name: \"$name\"") }
+
+/// `source` with an import of a move of `to` in it.
+priv fn scoped_importing(source: str, to: str, moves: str = "\"Note.write\"") -> str needs { std.test.Asserts } {
+    let propose: str = "@temper.statement(\"permit role(owner) on automaton propose\")"
+    edited(source, propose, "@temper.import(alias: \"there\", automaton: \"$to\", moves: [$moves])\n$propose")
+}
+
+/// Whether it is the refusal of a token that is for other automatons.
+priv fn scoped_out(got: Answer) -> bool { (got.status, member(got.body, "code")) == (403, "bound_to_another_app") }
+
+priv fn scoped_next(base: u64, source: str) -> str { "{\"base_version\":$base,\"source\":${std.json.encode(source)}}" }
+
+/// The claims of rita, who owns and writes whatever she reaches, and with `held` what her token says she is held to.
+priv fn scoped_claims(held: str) -> str { "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":[\"owner\",\"scribe\"]${if held.is_empty() { "" } else { ",\"only_automatons\":$held" }}}" }
+
+/// A node's gate for one way of signing, and a header with rita's token for it.
+priv struct ScopedSigner { gate: Gate, is_es: bool }
+
+priv fn ScopedSigner.bearer(s: ScopedSigner, held: str) -> str {
+    "Authorization: Bearer ${if s.is_es { es_token(scoped_claims(held), NODE_KEY) } else { token(HS256, scoped_claims(held), "k") }}"
+}
+
+priv fn scoped_signers() -> Vec<ScopedSigner> { [ScopedSigner { gate: Gate { jwt_secret: .Some("k") }, is_es: false }, ScopedSigner { gate: Gate { es256_key: .Some(point_of(NODE_KEY)) }, is_es: true }] }
+
+/// Requests about the automaton `@`: records, lists, changes, the stream, a socket, its pages, its sheet, what it is given
+/// while it runs, a new version, and asking first.
+priv fn scoped_asks() -> Vec<(str, str)> {
+    [
+        ("GET /automatons/@/Note/n", ""), ("POST /automatons/@/Note/n/write", "{\"title\":\"t\",\"mark\":1}"), ("GET /automatons/@/Note", ""),
+        ("GET /automatons/@/tdata/Note('n')", ""), ("POST /automatons/@/tdata/Note('n')/App.seal", "{}"), ("GET /automatons/@/tdata/$$events?set=Note&timeout_ms=0", ""),
+        ("GET /automatons/@/stream", ""), ("GET /automatons/@/ws", ""), ("GET /automatons/@/surface", ""), ("POST /automatons/@/surface", "<p>"),
+        ("GET /automatons/@/sheet", ""), ("GET /apps/@/openapi.json", ""), ("GET /automatons/@/versions", ""), ("GET /automatons/@/grants", ""),
+        ("POST /automatons/@/grants", "{\"subject\":\"rita\",\"role\":\"judge\"}"), ("GET /automatons/@/vault", ""), ("GET /automatons/@/webhooks", ""),
+        ("POST /automatons/@/evolve", "{\"base_version\":1,\"source\":\"x\"}"), ("POST /automatons/@/replicate", "{\"new_name\":\"$SCOPED_OWN\"}"),
+        ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}"), ("DELETE /automatons/@", ""),
+    ]
+}
+
+/// The automatons of these tests that `/health` and `/status` name to this caller.
+priv fn scoped_listed(mut e: Engine, gate: Gate, headers: str) -> Vec<str> needs { Outside, std.test.Asserts } {
+    let health = web(mut e, gate, sent("GET /health", headers, "")).body
+    let status = web(mut e, gate, sent("GET /status", headers, "")).body
+    let named: Vec<str> = []
+    for name in [SCOPED_OWN, SCOPED_OTHER, SCOPED_NEW] {
+        std.test.assert_eq("$name in /health and in /status", health.contains("\"$name\""), status.contains("\"name\":\"$name\""))
+        if health.contains("\"$name\"") { named.push(name.clone()) }
+    }
+    named
+}
+
+test "a token for some automatons alone is refused every other, by either key and on either database" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            for signer in scoped_signers() {
+                forget(at, [SCOPED_OWN, SCOPED_OTHER, SCOPED_NEW])?
+                let e = node("a", at, dir.join(if signer.is_es { "es" } else { "hs" })?)?
+                defer Engine.close(move e)
+                scoped_holds(mut e, signer)?
+                forget(at, [SCOPED_OWN, SCOPED_OTHER, SCOPED_NEW])?
+            }
+        }
+    }
+}
+
+priv fn scoped_holds(mut e: Engine, signer: ScopedSigner) needs { Outside, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let gate = signer.gate
+    let free = signer.bearer("")
+    let held = signer.bearer("[\"$SCOPED_OWN\",\"$SCOPED_NEW\"]")
+    for name in [SCOPED_OWN, SCOPED_OTHER] { assert web(mut e, gate, sent("POST /automatons", free, scoped_source(name)?)).status == 200 }
+
+    // At its own automaton it is told what the same caller is told without it.
+    for (line, body) in scoped_asks() {
+        // A stream, a socket and a page are the server's to send, and the last two would leave it another automaton.
+        if line.starts_with("DELETE") || line.contains("/replicate") || line.ends_with("/stream") || line.ends_with("/ws") || line == "GET /automatons/@/surface" { continue }
+        let (ask, said) = (line.replace("@", SCOPED_OWN), body.replace("@", SCOPED_OWN))
+        let got = web(mut e, gate, sent(ask, held, said))
+        assert member(got.body, "code") != "bound_to_another_app"
+        // A move is made once, so the second caller is told that it was.
+        if !ask.starts_with("POST") { std.test.assert_eq(ask, got, web(mut e, gate, sent(ask, free, said))) }
+    }
+    assert has(web(mut e, gate, sent("GET /automatons/$SCOPED_OWN/Note/n", held, "")).body, ["\"title\":\"t\""])
+
+    // Another one is not its to ask about, whatever it asks, and nothing was done there.
+    for (line, body) in scoped_asks() {
+        let got = web(mut e, gate, sent(line.replace("@", SCOPED_OTHER), held, body.replace("@", SCOPED_OTHER)))
+        std.test.assert_eq("$line: ${got.body}", (got.status, member(got.body, "code")), (403, "bound_to_another_app"))
+    }
+    assert web(mut e, gate, sent("GET /automatons/$SCOPED_OTHER/Note/n", free, "")).status == 404
+    assert web(mut e, gate, sent("GET /automatons/$SCOPED_OTHER/sheet", free, "")).status == 200
+    // A name that no automaton has is that to everyone.
+    for (line, body) in scoped_asks() {
+        let got = web(mut e, gate, sent(line.replace("@", SCOPED_NONE), held, body.replace("@", SCOPED_NONE)))
+        std.test.assert_eq("$line: ${got.body}", got.status, 404)
+    }
+    assert web(mut e, gate, sent("GET /automatons/$SCOPED_NONE/sheet", held, "")) == web(mut e, gate, sent("GET /automatons/$SCOPED_NONE/sheet", free, ""))
+
+    // The lists name its own and no other.
+    assert scoped_listed(mut e, gate, free) == [SCOPED_OWN, SCOPED_OTHER] && scoped_listed(mut e, gate, held) == [SCOPED_OWN]
+
+    // It makes an automaton that it names, and no other: not by deploying one and not by copying its own.
+    let refused = web(mut e, gate, sent("POST /automatons", held, scoped_source("scopedstray")?))
+    assert (refused.status, member(refused.body, "code")) == (403, "bound_to_another_app")
+    let copied = web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/replicate", held, "{\"new_name\":\"scopedstray\"}"))
+    assert (copied.status, member(copied.body, "code")) == (403, "bound_to_another_app")
+    assert web(mut e, gate, sent("GET /automatons/scopedstray/sheet", free, "")).status == 404
+    assert web(mut e, gate, sent("POST /automatons", held, scoped_source(SCOPED_NEW)?)).status == 200
+    assert scoped_listed(mut e, gate, held) == [SCOPED_OWN, SCOPED_NEW]
+    // A source that can't be read is told what is wrong with it, as anyone's.
+    assert web(mut e, gate, sent("POST /automatons", held, "not an automaton")).status == web(mut e, gate, sent("POST /automatons", free, "not an automaton")).status
+
+    // One name is as good as a list of one, and a text with commas as a list. An empty list is for none.
+    for one in ["\"$SCOPED_OTHER\"", "[\"$SCOPED_OTHER\"]", "\"$SCOPED_NONE, $SCOPED_OTHER\""] {
+        let word = signer.bearer(one)
+        assert web(mut e, gate, sent("GET /automatons/$SCOPED_OTHER/sheet", word, "")).status == 200
+        assert member(web(mut e, gate, sent("GET /automatons/$SCOPED_OWN/sheet", word, "")).body, "code") == "bound_to_another_app"
+        assert scoped_listed(mut e, gate, word) == [SCOPED_OTHER]
+    }
+    let nowhere = signer.bearer("[]")
+    for name in [SCOPED_OWN, SCOPED_OTHER] { assert member(web(mut e, gate, sent("GET /automatons/$name/sheet", nowhere, "")).body, "code") == "bound_to_another_app" }
+    assert scoped_listed(mut e, gate, nowhere).is_empty()
+    assert web(mut e, gate, sent("POST /automatons", nowhere, scoped_source("scopedstray")?)).status == 403
+    assert web(mut e, gate, sent("GET /automatons/$SCOPED_OWN/sheet", signer.bearer("7"), "")).status == 401
+
+    // Whoever a read is also for has to reach the automaton too.
+    let both = "$free\r\nX-Temper-Also-Authorize: ${held["Authorization: ".len()..held.len()]}"
+    assert web(mut e, gate, sent("GET /automatons/$SCOPED_OWN/Note/n", both, "")).status == 200
+    assert member(web(mut e, gate, sent("GET /automatons/$SCOPED_OTHER/Note", both, "")).body, "code") == "bound_to_another_app"
+}
+
+test "a token for some automatons alone deploys no source that sends to another, by any path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-sends")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, [SCOPED_OWN, SCOPED_OTHER, SCOPED_NEW, SCOPED_COPY])?
+            let e = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move e)
+            let signer = scoped_signers()[0]
+            let gate = signer.gate
+            let free = signer.bearer("")
+            let held = signer.bearer("[\"$SCOPED_OWN\",\"$SCOPED_NEW\",\"$SCOPED_COPY\"]")
+            for name in [SCOPED_OWN, SCOPED_OTHER] { assert web(mut e, gate, sent("POST /automatons", free, scoped_source(name)?)).status == 200 }
+            let out = scoped_importing(scoped_source(SCOPED_OWN)?, SCOPED_OTHER)
+
+            // A new one that sends out of its set is not made, and one that sends within it is.
+            assert scoped_out(web(mut e, gate, sent("POST /automatons", held, scoped_importing(scoped_source(SCOPED_NEW)?, SCOPED_OTHER))))
+            assert web(mut e, gate, sent("GET /automatons/$SCOPED_NEW/sheet", free, "")).status == 404
+            assert web(mut e, gate, sent("POST /automatons", held, scoped_importing(scoped_source(SCOPED_NEW)?, SCOPED_OWN))).status == 200
+
+            // Nor is a next version, though anyone else who may deploy it deploys the same.
+            assert scoped_out(web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/evolve", held, scoped_next(1, out))))
+            assert web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/evolve", free, scoped_next(1, out))).status == 200
+
+            // What was deployed by another is judged whole when this token deploys it again: as a next version, as a copy
+            // and as a version that is brought back.
+            assert scoped_out(web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/evolve", held, scoped_next(2, scoped_importing(scoped_source(SCOPED_OWN)?, SCOPED_OTHER, "\"Note.write\", \"Note.seal\"")))))
+            assert scoped_out(web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/replicate", held, "{\"new_name\":\"$SCOPED_COPY\"}")))
+            assert web(mut e, gate, sent("GET /automatons/$SCOPED_COPY/sheet", free, "")).status == 404
+            // It may take the import out, and then the version that had it does not come back by this token.
+            assert web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/evolve", held, scoped_next(2, scoped_importing(scoped_source(SCOPED_OWN)?, SCOPED_NEW)))).status == 200
+            assert scoped_out(web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/rewind", held, "{\"target_version\":2}")))
+            assert web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/rewind", held, "{\"target_version\":1}")).status == 200
+            assert web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/replicate", held, "{\"new_name\":\"$SCOPED_COPY\"}")).status == 200
+            assert web(mut e, gate, sent("POST /automatons/$SCOPED_OWN/rewind", free, "{\"target_version\":2}")).status == 200
+            forget(at, [SCOPED_OWN, SCOPED_OTHER, SCOPED_NEW, SCOPED_COPY])?
+        }
+    }
+}
+
+test "a tenant's token for some automatons alone is refused the tenant's others" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-tenants")?
+        defer std.r#test.TempDir.close(move dir)?
+        let source = tenants_album()?
+        for at in stores_there()? {
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let ours = "held${std.enc.hex_str(std.sys.Random.bytes(4) ?? [0, 0, 0, 0])}"
+            let us = member(ask_run(mut a, 200, "", "POST /tenants", runners_word(), "{}").body, "tenant")
+            let _ = ask_run(mut a, 200, "", "POST /tenants/$us/issuers", runners_word(), bind_body(ours, ",\"manages_apps\":true"))
+            let ada = tenants_word(ours, "ada")
+            let first = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "one"), "{\"readable_name\":\"One\"}").body, "app")
+            let second = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "two"), "{\"readable_name\":\"Two\"}").body, "app")
+            for app in [first.clone(), second.clone()] { let _ = ask_run(mut a, 200, "", "POST /apps/$app/bundles", with_key(ada, "v1-$app"), source) }
+
+            let held = tenants_word(ours, "ada", ",\"only_automatons\":[\"$first\"]")
+            let _ = ask_run(mut a, 200, "", "GET /apps/$first/openapi.json", held)
+            let _ = ask_run(mut a, 200, "", "GET /tenants/$us/apps/$first/tdata/Memo", held)
+            for line in ["GET /apps/$second/openapi.json", "GET /tenants/$us/apps/$second/tdata/Memo", "GET /apps/$second/ws", "POST /apps/$second/bundles"] {
+                let _ = ask_run(mut a, 403, "bound_to_another_app", line, with_key(held, "k"), source)
+            }
+            let _ = ask_run(mut a, 403, "bound_to_another_app", "POST /api/authorize", held, "{\"app\":\"$second\",\"moves\":[]}")
+            // Nor does a bundle of its own automaton that sends to another one get in.
+            let sends = edited(source, "@temper.statement(\"permit person on automaton propose\")", "@temper.import(alias: \"there\", automaton: \"$second\", moves: [\"Memo.keep\"])\n@temper.statement(\"permit person on automaton propose\")")
+            let third = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "three"), "{\"readable_name\":\"Three\"}").body, "app")
+            let _ = ask_run(mut a, 403, "bound_to_another_app", "POST /apps/$third/bundles", with_key(tenants_word(ours, "ada", ",\"only_automatons\":[\"$third\"]"), "v1-held"), sends)
+            let _ = ask_run(mut a, 200, "", "POST /apps/$third/bundles", with_key(tenants_word(ours, "ada", ",\"only_automatons\":[\"$third\",\"$second\"]"), "v1-both"), sends)
+            // It makes no automaton with a name that nobody chose.
+            let _ = ask_run(mut a, 403, "bound_to_another_app", "POST /apps", with_key(held, "four"), "{\"readable_name\":\"Four\"}")
+            let _ = ask_run(mut a, 200, "", "GET /apps/$second/openapi.json", ada)
+            forget(at, [first, second, third])?
+        }
+    }
+}

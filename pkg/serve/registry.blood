@@ -282,8 +282,8 @@ pub struct Candidate {
 
 /// Admit an automaton that is new to the database and deploy it as version 1. The same one sent again gets the same
 /// answer. This and `evolve` do all of it here and now. A server has its workers judge.
-pub fn Engine.admit(mut e: Engine, source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "") -> Answer needs { Outside } {
-    e.deploy(e.propose(source, modules, tenant).judge())
+pub fn Engine.admit(mut e: Engine, source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "", by: Caller = Caller {}) -> Answer needs { Outside } {
+    e.deploy(e.propose(source, modules, tenant, by).judge())
 }
 
 /// Deploy a source as the version after `base`, if that is still the current one. Only a caller the
@@ -292,9 +292,9 @@ pub fn Engine.evolve(mut e: Engine, name: str, base: u64, source: str, caller: C
     match e.propose_next(name, base, source, caller, modules, break_imports) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() }
 }
 
-/// Propose an automaton as version 1, of whichever tenant is named.
-pub fn Engine.propose(mut e: Engine, source: str, modules: Vec<temper_admit.ModuleSource>, tenant: str) -> Proposal needs { std.sys.Clock } {
-    Proposal { source: source.clone(), modules: modules.clone(), sent: modules.clone(), tenant: tenant.clone(), dialect: e.stores.backend.dialect(), now_ms: e.now().to_i64() }
+/// Propose an automaton as version 1, of whichever tenant is named, for whoever asks.
+pub fn Engine.propose(mut e: Engine, source: str, modules: Vec<temper_admit.ModuleSource>, tenant: str, by: Caller = Caller {}) -> Proposal needs { std.sys.Clock } {
+    Proposal { source: source.clone(), modules: modules.clone(), sent: modules.clone(), tenant: tenant.clone(), by: by.clone(), dialect: e.stores.backend.dialect(), now_ms: e.now().to_i64() }
 }
 
 /// Propose a source as the version after `base`, if this caller may. A module that it names and that is not sent again
@@ -310,7 +310,7 @@ pub fn Engine.propose_next(mut e: Engine, name: str, base: u64, source: str, cal
             let keeps = source.contains("\"@${m.file}\"") || source.contains("\"${temper_admit.module_sha256(m.source)}\"")
             if !sent.any({ s => s.file == m.file }) && keeps { modules.push(m.clone()) }
         }
-        .Ok(Proposal { modules, sent: sent.clone(), old: .Some(e.loaded[i].admitted.app.clone()), base, by: caller.clone(), break_imports, ..e.propose(source, [], row.tenant) })
+        .Ok(Proposal { modules, sent: sent.clone(), old: .Some(e.loaded[i].admitted.app.clone()), base, break_imports, ..e.propose(source, [], row.tenant, caller) })
     } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(name, why)) }
 }
 
@@ -327,6 +327,11 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     let admit_ms = ms_since(start)
     let its = admitted.app
     if p.old is .Some(old) && its.name != old.name { return .Err(Answer.refuse(422, "the source is of the automaton `${its.name}`, not of `${old.name}`")) }
+    // What an automaton sends to another and hears of it, it does for whoever deployed it. One whose token is for some
+    // automatons alone deploys none that sends to any other or listens to one, new or as the next version, whoever
+    // deployed the one before.
+    if its.imports.find({ i => !p.by.reaches(i.app) }) is .Some(i) { return .Err(sends_elsewhere(i.app)) }
+    if its.subscriptions.find({ sub => !p.by.reaches(sub.app) }) is .Some(sub) { return .Err(sends_elsewhere(sub.app)) }
     // One whose name could not be put in its place may still be a spec.
     if p.came is .AsBundle { app, .. } && its.name != app { return .Err(Answer.refuse(422, "the source can't be given the name `$app`")) }
     let tables = if p.old is .Some(old) { try temper_sqldb.evolve_ddl(old, its, p.dialect) } else { try temper_sqldb.schema_ddl(its, p.dialect) }
@@ -347,6 +352,8 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     let was: Option<u64> = if p.old is .Some(old) { .Some(old.version) } else if p.came is .AsBundle { .. } { .Some(0) } else { .None }
     .Ok(Candidate { was, came: p.came.clone(), break_imports: p.break_imports, by: p.by.clone(), is_copy: p.is_copy, surface: p.surface.clone(), pages: p.pages.clone(), admitted, admit_ms, row })
 }
+
+priv fn sends_elsewhere(app: str) -> Answer { coded(403, "bound_to_another_app", "this token is for other automatons than `$app`, which the source names", "source") }
 
 /// Deploy a version that was judged, or say why not.
 pub fn Engine.deploy(mut e: Engine, judged: Result<Candidate, Answer>) -> Answer needs { Outside } {

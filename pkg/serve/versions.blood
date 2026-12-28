@@ -81,7 +81,7 @@ priv fn Engine.replicate_once(mut e: Engine, name: str, new_name: str, caller: C
     if (try temper_sqldb.schema_ddl(app, e.stores.backend.dialect())) is .Err(_) { fail Turned { answer: bad } }
     // Asked again when it is deployed.
     if e.stores.standing(new_name)?.is_some() { fail Turned { answer: name_taken(new_name) } }
-    Proposal { surface: e.stores.surface(name)?, pages: e.stores.whole_pages(name)?, is_copy: true, ..e.propose(source, held_modules(row.modules), row.tenant) }
+    Proposal { surface: e.stores.surface(name)?, pages: e.stores.whole_pages(name)?, is_copy: true, ..e.propose(source, held_modules(row.modules), row.tenant, caller) }
 }
 
 priv fn name_taken(name: str) -> Answer { Answer.refuse(409, "the name $name is taken") }

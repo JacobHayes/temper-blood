@@ -101,6 +101,7 @@ priv fn bound_caller(claims: std.json.DocNode, b: temper_sqldb.Binding) -> Calle
         known_as: .Some(temper_sqldb.person_hash(b.issuer, subject)),
         issuer: .Some(b.issuer.clone()),
         only_roles: said.only_roles.clone(),
+        only_automatons: said.only_automatons.clone(),
         person: .Some(subject),
     }
 }
@@ -133,10 +134,13 @@ fn Engine.out_of_reach(mut e: Engine, who: Admitted, named: Named, app: str) -> 
         if named.is_hook && !(e.stores.has_tenant(tenant) catch { why => return .Err(e.answer_for(app, why)) }) && !belongs(row, tenant) { return .Err(coded(404, "no_such_tenant", "there is no tenant `$tenant`", tenant)) }
         if !belongs(row, tenant) { return .Err(no_automaton(app)) }
     }
+    // A token that is for some automatons alone is told of another what a tenant's token is told of one it is not bound
+    // to, and of a private one or a name that no automaton has what anyone is told.
+    if !who.caller.reaches(app) { return .Err(if row is .Some(its) && !its.is_private { held_elsewhere() } else { no_automaton(app) }) }
     let .Some(reach) = who.reach else { return .Ok(row) }
     let .Some(its) = row else { return .Err(no_automaton(app)) }
     if its.tenant != reach.tenant { return .Err(if its.is_private { no_automaton(app) } else { coded(403, "names_another_tenant", "this token is for another tenant's automatons") }) }
-    if !reach.app.is_empty() && reach.app != app { return .Err(if its.is_private { no_automaton(app) } else { coded(403, "bound_to_another_app", "this token is for another automaton") }) }
+    if !reach.app.is_empty() && reach.app != app { return .Err(if its.is_private { no_automaton(app) } else { held_elsewhere() }) }
     // A token that reaches nothing is told so before its request is read, and so is one that this one is not there for.
     if e.is_hidden(its, who.caller) { return .Err(no_automaton(app)) }
     .Ok(row)
@@ -154,6 +158,8 @@ fn Engine.is_hidden(mut e: Engine, row: temper_sqldb.Automaton, caller: Caller) 
     let who = e.granted(i, caller, now) catch { why => { let _ = e.answer_for(row.name, why); return true } }
     !temper_policy.has_permit_for(e.loaded[i].admitted.app, who.ctx(now, ""))
 }
+
+priv fn held_elsewhere() -> Answer { coded(403, "bound_to_another_app", "this token is for another automaton") }
 
 /// What the pairs that a request's tokens name are bound to.
 fn Engine.bindings(mut e: Engine, pairs: Vec<(str, str)>) -> Result<Vec<temper_sqldb.Binding>, Answer> needs { Outside } {

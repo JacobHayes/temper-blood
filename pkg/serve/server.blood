@@ -111,7 +111,7 @@ pub enum Call {
     /// Deploy a bundle as the next version of `app`.
     Bundle { app: str, ask: BundleAsk, caller: Caller },
     /// Deploy this source as a new automaton of `tenant`, with the modules that come as source.
-    Admit { source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "" },
+    Admit { source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "", caller: Caller = Caller {} },
     /// Deploy it as the version of `app` after `base`.
     Evolve { app: str, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false },
     /// The proof sheet, as text or as JSON lines.
@@ -200,7 +200,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts.len() == 2 {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
         if reach is .Some(its) { return make_in(r, its, caller) }
-        return match source_in(r.body) { .Ok(b) => .Ok(.Admit { source: b.source.clone(), modules: modules_in(b.modules), tenant }), .Err(a) => .Err(a.clone()) }
+        return match source_in(r.body) { .Ok(b) => .Ok(.Admit { source: b.source.clone(), modules: modules_in(b.modules), tenant, caller: caller.clone() }), .Err(a) => .Err(a.clone()) }
     }
     // An automaton and a record type are named by identifiers. Anything else can't be in the database, and
     // must not reach the name of a file or a table.
@@ -855,7 +855,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Address { place, caller, origin, inputs } => s.engine.upload_address(place, caller, origin, inputs),
         .Health { caller } => Answer { status: 200, body: std.json.encode(s.engine.health(caller)) },
         .Status { caller } => s.engine.status(caller),
-        .Admit { source, modules, tenant } => return s.have_judged(i, s.engine.propose(source, modules, tenant), keep_alive),
+        .Admit { source, modules, tenant, caller } => return s.have_judged(i, s.engine.propose(source, modules, tenant, caller), keep_alive),
         .Evolve { app, base, source, caller, modules, break_imports } => match move s.engine.propose_next(app, base, source, caller, modules, break_imports) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
             .Err(answer) => answer,

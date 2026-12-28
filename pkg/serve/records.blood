@@ -28,6 +28,8 @@ pub struct Caller {
     pub groups: Vec<str> = [],
     /// The roles an agent was hired for, if its token names them.
     pub only_roles: Option<Vec<str>> = .None,
+    /// The automatons their token holds them to, if it names them. No other is theirs to ask about.
+    pub only_automatons: Option<Vec<str>> = .None,
     /// Whether the automaton they ask is for the people on a list alone, and they are not on it.
     pub outside: bool = false,
     /// Who else has to be allowed what this caller is shown. Only a read has any.
@@ -38,6 +40,11 @@ pub struct Caller {
     pub known_as: Option<str> = .None,
     /// Whether it is whoever runs this node.
     pub is_platform: bool = false,
+}
+
+/// Whether the caller's token lets them ask about this automaton, and that of everyone they read for.
+pub fn Caller.reaches(c: Caller, app: str) -> bool {
+    (if c.only_automatons is .Some(names) { names.contains(app) } else { true }) && c.also.all { other => other.reaches(app) }
 }
 
 /// Those this caller reads for besides themselves.
