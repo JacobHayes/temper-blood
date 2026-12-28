@@ -185,7 +185,7 @@ fn Gateway.serve_surface(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) ->
 /// The headers of a request that mean something to Temper.
 priv fn passed_on(r: Request) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
-    for name in ["Authorization", "Content-Type", "Accept", "Idempotency-Key", "X-Temper-Vault-Version"] { if r.header(name) is .Some(value) { all.push((name.clone(), value)) } }
+    for name in ["Authorization", "Content-Type", "Accept", "Idempotency-Key", "Repr-Digest", "Range", "X-Temper-Vault-Version", "X-Temper-Vault-For"] { if r.header(name) is .Some(value) { all.push((name.clone(), value)) } }
     all
 }
 
@@ -274,7 +274,9 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     let writes = r.method == "POST"
     let under = parts.slice(std.num.min(4, parts.len()), parts.len())
     let kept = is_kept(under)
-    if !writes && r.method != "GET" && !(kept && r.method == "DELETE") { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
+    // A file for a record is put where it is read, as whoever sends it.
+    let files = is_file_put(r.method, r.path) && under.len() > 2 && under[0] == "tdata"
+    if !writes && r.method != "GET" && !(kept && r.method == "DELETE") && !files { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
     if parts.len() == 3 {
         if !writes && r.header("Authorization").is_none() { return .Some(Answer.json(200, g.list_json(g.live.status))) }
         if !writes {

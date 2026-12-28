@@ -43,6 +43,15 @@ pub enum Parsed {
 pub const HEAD_MAX: u64 = 16_384
 pub const BODY_MAX: u64 = 1_048_576
 
+/// The longest file a record is given, which is what Temper takes. Only a `PUT` to a record's `$$value` is one.
+pub const RECORD_FILE_MAX: u64 = 8_388_608
+
+/// Whether a request line's method and path are those of a file for a record.
+pub fn is_file_put(method: str, path: str) -> bool {
+    let at = path.find("?") ?? path.len()
+    method == "PUT" && (path[0..at].ends_with("/$$value") || path[0..at].ends_with("/%24value"))
+}
+
 /// The first request in what a connection has sent.
 pub fn parse_request(sent: [u8]) -> Parsed {
     let .Some(end) = head_end(sent) else { return if sent.len() > HEAD_MAX { bad(431, "the request's headers are too long") } else { .Partial } }
@@ -77,7 +86,8 @@ pub fn parse_request(sent: [u8]) -> Parsed {
         headers.push((name, value))
     }
     let size = length ?? 0
-    if size > BODY_MAX { return bad(413, "the body is longer than $BODY_MAX bytes") }
+    let most = if is_file_put(first[0], first[1]) { RECORD_FILE_MAX } else { BODY_MAX }
+    if size > most { return bad(413, "the body is longer than $most bytes") }
     let used = end + 4 + size
     if sent.len() < used { return .Partial }
     let body: Vec<u8> = [b for b in sent[end + 4..used]]

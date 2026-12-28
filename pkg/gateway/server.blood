@@ -342,7 +342,7 @@ priv fn Conn.receive(mut c: Conn) needs { std.sys.Clock, std.sys.Net } {
         return
     } }
     // One whole request or message may wait behind the one being answered. More than that is not a browser's.
-    if n == 0 || c.received.len() > HEAD_MAX + BODY_MAX + 131_072 { c.broken = true }
+    if n == 0 || c.received.len() > HEAD_MAX + RECORD_FILE_MAX + 131_072 { c.broken = true }
     c.active_ms = elapsed_ms()
 }
 

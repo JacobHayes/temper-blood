@@ -68,3 +68,19 @@ test "a writer's version of a key goes on with the request, and headers that say
     let bytes = std.bytes.of_str(sent)
     assert parse_request(bytes) is .Whole { request, .. } && passed_on(request) == [("Authorization", "Bearer t"), ("X-Temper-Vault-Version", "3")]
 }
+
+test "what a key is pinned to goes on with the request that writes it" {
+    let sent = "POST /api/automatons/desk/vault/k HTTP/1.1\r\nauthorization: Bearer t\r\nx-temper-vault-for: https://api.example.com\r\ncontent-length: 1\r\n\r\nv"
+    let bytes = std.bytes.of_str(sent)
+    assert parse_request(bytes) is .Whole { request, .. } && passed_on(request) == [("Authorization", "Bearer t"), ("X-Temper-Vault-For", "https://api.example.com")]
+}
+
+test "a file for a record may be as long as Temper takes one, and nothing else may" {
+    let long = "Content-Length: ${BODY_MAX * 4}\r\n\r\n"
+    let file = std.bytes.of_str("PUT /api/automatons/desk/tdata/Doc('d')/$$value HTTP/1.1\r\n$long")
+    assert parse_request(file) is .Partial
+    for line in ["POST /api/automatons/desk/tdata/Doc('d')/$$value", "PUT /api/automatons/desk/tdata/Doc('d')", "PUT /api/automatons/desk/surface"] {
+        assert !(parse_request(std.bytes.of_str("$line HTTP/1.1\r\n$long")) is .Partial)
+    }
+    assert !(parse_request(std.bytes.of_str("PUT /api/automatons/desk/tdata/Doc('d')/$$value HTTP/1.1\r\nContent-Length: ${RECORD_FILE_MAX + 1}\r\n\r\n")) is .Partial)
+}
