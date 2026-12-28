@@ -17,6 +17,8 @@ pub struct Hub {
     pub failing: bool = false,
     /// How many reads in a row were of no use.
     pub misses: u64 = 0,
+    /// Whether Temper refused this gateway's reader the record. Each socket then watches it by itself.
+    pub is_refused: bool = false,
 }
 
 /// How soon to read again after a read that Temper held for as long as it does.
@@ -30,6 +32,7 @@ pub fn wait_after(misses: u64) -> u64 { 500 << std.num.min(misses, 5) }
 pub fn Hub.take(mut h: Hub, s: Snapshot, was_held: bool, now_ms: u64) -> bool {
     h.reading = false
     h.failing = false
+    h.is_refused = false
     // One read may be answered after a later one.
     let is_new = if h.latest is .Some(old) { s.position > old.position } else { true }
     if is_new { h.latest = .Some(s.clone()) }

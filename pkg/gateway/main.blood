@@ -15,6 +15,13 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       and keep browsers up to date over WebSockets at /apps/<name>/ws/<Record>/<id>?token=<token>.
       --app names an automaton. It and --ui may be given more than once, and / leads to the first UI.
 
+      A socket follows the record in its path, and up to 8 more that it asks for with SUBSCRIBE. It is shown
+      each one by a read with its own token, and then sent the record's moves as --reader-subject may read
+      them. A record that Temper refuses that reader, or has none of for it, is read with the socket's own
+      token instead, and the socket is sent what its own caller may read. {"type":"SUBSCRIBE","set":"<Record>","after":<n>} follows a
+      type of record: each CHANGES it is sent has the rows that Temper's tdata/$$events lists for the socket's
+      caller, and the `after` to come back with. A socket is closed with 1008 when its token ends.
+
       Guests' tokens are ES256 JWTs, signed with a P-256 private key. TEMPER_GATEWAY_KEY_HEX holds it, or
       --key-hex, which others on this machine can see. Without either a new one is made, and guests of
       an earlier run have to sign in again. Temper needs the public key: --pubkey-out writes it to a file

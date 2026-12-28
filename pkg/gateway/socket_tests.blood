@@ -1,0 +1,218 @@
+/// Sockets against a Temper that these tests play: what each caller is sent of a record that moves, of the records of a
+/// type as they change, and for how long.
+namespace temper_gateway
+
+/// A Temper with one record, `chores/Task/t1`. Each caller is shown their own name in it, so that what a socket is sent
+/// says whose read it was.
+priv struct PlayedTemper {
+    issuer: Issuer,
+    position: u64 = 1,
+    /// Who Temper refuses the record.
+    kept_from: Vec<str> = [],
+    /// Who Temper has no such record for, which a read says as the record being none.
+    none_for: Vec<str> = [],
+}
+
+priv fn PlayedTemper.reader_of(t: PlayedTemper, token: str) -> str needs { std.sys.Clock } { t.issuer.verify(token, wall_ms() / 1_000) ?? "nobody" }
+
+priv fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { std.sys.Clock } {
+    let refused = Reply.Refused { status: 403, body: "{\"code\":\"not_allowed\"}" }
+    match errand {
+        .Read { token, .. } => {
+            let who = t.reader_of(token)
+            if t.none_for.contains(who) { return .Seen { snapshot: Snapshot { position: 0, body: "null" } } }
+            if t.kept_from.contains(who) { refused } else { .Seen { snapshot: Snapshot { position: t.position, body: "{\"shown_to\":\"$who\"}" } } }
+        },
+        .Pass { path, headers, .. } => {
+            let who = t.reader_of(if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() })
+            if t.kept_from.contains(who) || !path.contains("set=Task") { return .Passed { status: 403, kind: "application/json", body: std.bytes.of_str("{\"code\":\"not_allowed\"}") } }
+            let rows = if path.contains("after=${t.position}") { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
+            .Passed { status: 200, kind: "application/json", body: std.bytes.of_str("{\"rows\":[$rows],\"after\":${t.position}}") }
+        },
+        _ => refused,
+    }
+}
+
+/// A gateway for `chores` that listens on a port of its own.
+priv fn played_gateway() -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=chores --listen 127.0.0.1:0".split(" "))?, issuer()?)?
+}
+
+/// What a browser's connection has been sent, and the code it was closed with if it was.
+priv struct PlayedHeard { text: str = "", closed: Option<u16> = .None }
+
+/// Turn the gateway, with `t` for its Temper, until the connection has been sent `want` or closed, or `ms` have passed.
+/// The channels are the test's own, because an answer may be taken turns after it was given.
+priv fn played_turns(mut g: Gateway, t: PlayedTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, want: str, ms: u64) -> PlayedHeard needs { Loop } fails { std.sys.IoError } {
+    let heard = PlayedHeard {}
+    let until = elapsed_ms() + ms
+    while elapsed_ms() < until && heard.closed.is_none() && (want.is_empty() || !heard.text.contains(want)) {
+        g.turn(orders, done)?
+        while orders.try_recv() is .Ok(order) {
+            // Nothing rings for it, so the gateway finds the answer on its next turn.
+            let _ = done.send(Finished { n: order.n, reply: t.answer(order.errand) }).is_ok()
+        }
+        let more = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(client, mut more, 65_536) catch { e => { if would_block(e) { continue } else { fail e } } }
+        if n == 0 { break }
+        let raw = more.view_of()
+        // A close frame is its opcode, its length, and then its code.
+        for i in 0..raw.len() { if raw[i] == 0x88 && i + 3 < raw.len() && heard.closed.is_none() { heard.closed = .Some(raw[i + 2].to_u16() * 256 + raw[i + 3].to_u16()) } }
+        heard.text.push(std.Vec.to_str([if b < 0x80 { b } else { '.' } for b in raw]) ?? "")
+    }
+    heard
+}
+
+/// Open a socket on the record as `subject`, whose token lasts `secs`.
+priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let token = t.issuer.sign(subject, wall_ms() / 1_000, secs)
+    played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1?token=$token HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
+    fd
+}
+
+priv fn played_send(client: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.from_vec(bytes.clone())
+    let gone: u64 = 0
+    while gone < out.len() { gone += std.sys.Net.send_from(client, out, gone)? }
+}
+
+test "a socket is sent a record's moves as its own caller may read them, also where the gateway's reader may not" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        // The record is for those with a role, which the gateway's own reader has not.
+        let t = PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let viewer = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move viewer)
+        let first = played_turns(mut g, t, orders, done, viewer, "\"position\":1,", 5_000)?
+        assert first.text.contains("\"shown_to\":\"vera\"") && first.closed.is_none()
+
+        // Someone else moves it at Temper.
+        t.position = 2
+        let moved = played_turns(mut g, t, orders, done, viewer, "\"position\":2,", 5_000)?
+        assert moved.text.contains("\"position\":2,") && moved.text.contains("\"shown_to\":\"vera\"") && !moved.text.contains("temper-gateway")
+
+        // Once they may read it no more, they are told so, and of nothing after that.
+        t.kept_from.push("vera")
+        t.position = 3
+        let kept = played_turns(mut g, t, orders, done, viewer, "\"ERROR\"", 5_000)?
+        assert kept.text.contains("\"status\":403") && !kept.text.contains("\"position\":3,")
+        t.position = 4
+        assert !played_turns(mut g, t, orders, done, viewer, "\"position\":4,", 600)?.text.contains("\"SNAPSHOT\"")
+    }
+}
+
+test "a record that Temper has for a socket's caller and not for the gateway's reader is sent as that caller may read it" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, none_for: ["temper-gateway", "lee"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let theirs = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move theirs)
+        let other = played_socket(g, t, "lee", 600)?
+        defer std.sys.Net.close_quiet(move other)
+        assert played_turns(mut g, t, orders, done, theirs, "\"position\":1,", 5_000)?.text.contains("\"shown_to\":\"vera\"")
+        assert !played_turns(mut g, t, orders, done, other, "\"SNAPSHOT\"", 5_000)?.text.contains("shown_to")
+
+        t.position = 2
+        assert played_turns(mut g, t, orders, done, theirs, "\"position\":2,", 5_000)?.text.contains("\"shown_to\":\"vera\"")
+        // Whoever there is no record for hears nothing of it, also once the reader finds it.
+        t.none_for = ["lee"]
+        t.position = 3
+        assert played_turns(mut g, t, orders, done, theirs, "\"position\":3,", 5_000)?.text.contains("\"position\":3,")
+        assert played_turns(mut g, t, orders, done, other, "\"position\":3,", 600)?.text == ""
+    }
+}
+
+test "a socket is told when a record that it was shown is there for its caller no more, and is shown it again once it is" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, none_for: ["temper-gateway"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let theirs = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move theirs)
+        assert played_turns(mut g, t, orders, done, theirs, "\"position\":1,", 5_000)?.text.contains("\"shown_to\":\"vera\"")
+
+        t.none_for = ["temper-gateway", "vera"]
+        t.position = 2
+        let lost = played_turns(mut g, t, orders, done, theirs, "\"SNAPSHOT\"", 5_000)?.text
+        assert lost.contains("\"data\":null") && !lost.contains("shown_to")
+        // They are told once, and not of what moves where they do not see.
+        t.position = 3
+        assert played_turns(mut g, t, orders, done, theirs, "\"SNAPSHOT\"", 1_500)?.text == ""
+
+        t.none_for = ["temper-gateway"]
+        assert played_turns(mut g, t, orders, done, theirs, "\"position\":3,", 20_000)?.text.contains("\"shown_to\":\"vera\"")
+    }
+}
+
+test "a socket ends when its token does, and is sent nothing after that" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()? }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let brief = played_socket(g, t, "vera", 2)?
+        defer std.sys.Net.close_quiet(move brief)
+        let lasting = played_socket(g, t, "lee", 600)?
+        defer std.sys.Net.close_quiet(move lasting)
+        assert played_turns(mut g, t, orders, done, brief, "\"position\":1,", 5_000)?.closed.is_none()
+        assert played_turns(mut g, t, orders, done, lasting, "\"position\":1,", 5_000)?.closed.is_none()
+
+        // It is closed as one that may read no more, with nobody having moved anything.
+        let ended = played_turns(mut g, t, orders, done, brief, "", 5_000)?
+        assert ended.closed == .Some(1008)
+        t.position = 2
+        assert played_turns(mut g, t, orders, done, lasting, "\"position\":2,", 5_000)?.text.contains("\"position\":2,")
+        assert !played_turns(mut g, t, orders, done, brief, "\"position\":2,", 600)?.text.contains("\"position\":2,")
+    }
+}
+
+test "a socket follows the records of a type, as Temper lists them for its own caller" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let viewer = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move viewer)
+        let _ = played_turns(mut g, t, orders, done, viewer, "\"position\":1,", 5_000)?
+        played_send(viewer, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
+        let listed = played_turns(mut g, t, orders, done, viewer, "\"CHANGES\"", 5_000)?
+        assert listed.text.contains("\"set\":\"Task\"") && listed.text.contains("\"after\":1") && listed.text.contains("\"fields\":{\"shown_to\":\"vera\"}")
+
+        // Nothing is said while nothing changes, and then what has changed.
+        assert !played_turns(mut g, t, orders, done, viewer, "\"CHANGES\"", 400)?.text.contains("\"CHANGES\"")
+        t.position = 2
+        assert played_turns(mut g, t, orders, done, viewer, "\"after\":2", 5_000)?.text.contains("\"position\":2,\"fields\":{\"shown_to\":\"vera\"}")
+
+        // A type that Temper does not list for them is refused, and one they no longer follow says no more.
+        played_send(viewer, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Secret\"}"))?
+        assert played_turns(mut g, t, orders, done, viewer, "\"ERROR\"", 5_000)?.text.contains("\"status\":403")
+        played_send(viewer, text_frame(0x81, "{\"type\":\"UNSUBSCRIBE\",\"set\":\"Task\"}"))?
+        let _ = played_turns(mut g, t, orders, done, viewer, "", 300)?
+        t.position = 3
+        assert !played_turns(mut g, t, orders, done, viewer, "\"after\":3", 600)?.text.contains("\"CHANGES\"")
+    }
+}

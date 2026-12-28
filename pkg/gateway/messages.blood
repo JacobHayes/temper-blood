@@ -1,7 +1,8 @@
 /// What a browser and this gateway say to each other, one JSON object in each WebSocket message.
 ///
-/// A browser sends MOVE, EPHEMERAL, SUBSCRIBE, UNSUBSCRIBE and PING. It is sent HELLO, SNAPSHOT, ACK, ERROR,
+/// A browser sends MOVE, EPHEMERAL, SUBSCRIBE, UNSUBSCRIBE and PING. It is sent HELLO, SNAPSHOT, CHANGES, ACK, ERROR,
 /// EPHEMERAL, EVOLVED and PONG. A MOVE or an EPHEMERAL that names no record is about the one in the socket's path.
+/// A SUBSCRIBE names a record, or with `set` a type of record, whose records it then hears of as they change.
 namespace temper_gateway
 
 /// Which record of the socket's automaton a message is about, if it says.
@@ -17,6 +18,9 @@ pub enum Ask {
     /// `is_back` if the client has seen the record before.
     Subscribe { target: Target, is_back: bool },
     Unsubscribe { target: Target },
+    /// Follow the records of a type, from the change after `after` on, or from now.
+    SubscribeSet { set: str, after: Option<u64> },
+    UnsubscribeSet { set: str },
     Ping,
 }
 
@@ -56,10 +60,12 @@ pub fn Ask.parse(text: str) -> Ask fails { BadAsk } {
             .Ephemeral { channel, data: said, target: target_in(root)? }
         },
         "SUBSCRIBE" => {
+            if set_in(root)? is .Some(set) { return .SubscribeSet { set, after: count_in(root, "after") } }
             let .Some(target) = target_in(root)? else { fail wrong("there is no record") }
             .Subscribe { target, is_back: root.get("lastPosition") is .Some(n) && n.is_number() }
         },
         "UNSUBSCRIBE" => {
+            if set_in(root)? is .Some(set) { return .UnsubscribeSet { set } }
             let .Some(target) = target_in(root)? else { fail wrong("there is no record") }
             .Unsubscribe { target }
         },
@@ -82,6 +88,13 @@ priv fn target_in(root: std.json.DocNode) -> Option<Target> fails { BadAsk } {
     fail wrong("the record and the id should both be names")
 }
 
+/// The type of record a message names in `set`, `.None` if it names none.
+priv fn set_in(root: std.json.DocNode) -> Option<str> fails { BadAsk } {
+    let .Some(named) = root.get("set") else { return .None }
+    if named.as_str() is .Some(set) && is_id(set) && root.get("record").is_none() && root.get("id").is_none() { return .Some(set) }
+    fail wrong("the set should be the name of a type of record, with no record beside it")
+}
+
 // ---- What is sent
 
 pub fn hello_text(subject: str, now_ms: u64) -> str { object([("type", "\"HELLO\""), ("subject", std.json.encode(subject)), ("serverTime", "$now_ms")]) }
@@ -89,7 +102,8 @@ pub fn hello_text(subject: str, now_ms: u64) -> str { object([("type", "\"HELLO\
 pub fn pong_text(now_ms: u64) -> str { object([("type", "\"PONG\""), ("serverTime", "$now_ms")]) }
 
 /// A record as it is now. `reason` says why it is sent: `initial` or `reconnect` for the first one, `commit`
-/// once it has moved, and `evolved` when its automaton has a new version.
+/// once it has moved, `evolved` when its automaton has a new version, and `gone` with no data when a record that
+/// was shown is there for this caller no more.
 pub fn snapshot_text(target: Target, s: Snapshot, reason: str, now_ms: u64) -> str {
     object([
         ("type", "\"SNAPSHOT\""),
@@ -100,6 +114,12 @@ pub fn snapshot_text(target: Target, s: Snapshot, reason: str, now_ms: u64) -> s
         ("serverTime", "$now_ms"),
         ("reason", std.json.encode(reason)),
     ])
+}
+
+/// The records of a type that have changed, as Temper's `$$events` lists them: `rows` is its list, each with an `id`, a
+/// `position` and the `fields` as Temper writes them, and `after` is where the next one goes on from.
+pub fn changes_text(set: str, after: u64, rows: str) -> str {
+    object([("type", "\"CHANGES\""), ("set", std.json.encode(set)), ("after", "$after"), ("rows", rows.clone())])
 }
 
 /// A move that was made, and the player it showed its maker to be.

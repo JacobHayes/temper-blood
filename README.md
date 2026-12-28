@@ -413,6 +413,14 @@ Each message is one JSON object, by its `type`:
 
 A socket is pinged every 15 seconds and is cut off once it has said nothing for 45. A message may have 16 KiB. The close code is 1008 when the token has ended or the caller may not read any more, 4410 when the automaton is retired, and 1013 when the client should come again. As with the stream, what was missed while nobody was connected is not said.
 
+### The gateway's sockets
+
+A browser opens `ws://<gateway>/apps/<name>/ws/<Record>/<id>?token=<jwt>` with a token that the gateway signed, and follows that record and up to 8 more of the automaton that it names with `{"type":"SUBSCRIBE","record","id"}`. The gateway holds no rights of its own in this: it shows a socket a record once a read with the socket's own token has, and Temper makes each `MOVE` as the socket's caller.
+
+- A record's moves come as `SNAPSHOT`. One read, by the gateway's reader (`--reader-subject`), watches a record for all its sockets, and they are sent what that reader may read. A record that Temper refuses the reader, or has none of for the reader, is watched for each socket with its own token, and each is sent what its own caller may read. A socket whose own read found no record is sent nothing of it until a read of its own finds one. One that was shown a record which is there for its caller no more is sent a `SNAPSHOT` with no data and the reason `gone`, and the record again if it comes back. One who may read it no more is sent an `ERROR` with Temper's refusal and hears no more of it.
+- `{"type":"SUBSCRIBE","set":"<Record>","after":<n>}` follows a type of record, up to 4 of them. `after` may be left out. The answer is `{"type":"CHANGES","set","after","rows"}`, at once and then whenever some record of the type has changed: `rows` is what `tdata/$events` lists for the socket's caller, each row as Temper writes it, and `after` is what to send after connecting again. `{"type":"UNSUBSCRIBE","set"}` ends it.
+- A socket is closed with 1008 when its token ends, whatever it follows. The browser comes again with a new token and `lastPosition`.
+
 ## How it holds together
 
 - A move is one transaction. It locks the record's row, checks the move, and writes the row, the event, the timers, the effects and the `req_id`. The answer leaves after the commit. Two nodes that move one record wait for each other in the database, so no node owns a record and any node can answer.
@@ -515,4 +523,5 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - A webhook goes on with the roles its owner's token had when they named it, and with their grants as they are. Delete it when they lose them. It may name a private address, as an egress may.
 - What a module gives is checked when it runs. One that is written for the envelope is not checked against its contract when it is deployed. Tests in a module's source are not run.
 - `--module-runner-url` does not build modules: its runner has a directory of its own.
+- The gateway sends everyone who follows a record what its reader may read of it. Where some callers may read more of a record than others, the reader should be one that Temper refuses it, so that each socket is sent its own caller's part.
 - Anyone may `GET` a surface. A page that is not for everyone should not hold what is private, and read it from the records instead.

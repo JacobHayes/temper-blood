@@ -13,6 +13,8 @@ pub const GOING_AWAY: u16 = 1001
 pub const BAD_PROTOCOL: u16 = 1002
 pub const NOT_TEXT: u16 = 1003
 pub const BAD_TEXT: u16 = 1007
+/// The caller may hear no more: their token has ended.
+pub const NOT_ALLOWED: u16 = 1008
 pub const TOO_BIG: u16 = 1009
 pub const OPENED_ELSEWHERE: u16 = 4409
 pub const RECORD_CLOSED: u16 = 4410
@@ -157,6 +159,7 @@ priv fn close_words(code: u16) -> str {
         BAD_PROTOCOL => "Bad frame",
         NOT_TEXT => "Text only",
         BAD_TEXT => "Not UTF-8",
+        NOT_ALLOWED => "Not allowed any more",
         TOO_BIG => "Message too long",
         OPENED_ELSEWHERE => "Opened elsewhere",
         RECORD_CLOSED => "Room closed",
