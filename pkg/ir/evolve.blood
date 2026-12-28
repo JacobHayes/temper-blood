@@ -75,6 +75,7 @@ priv fn node_digest(n: ExprNode, exprs: Vec<str>) -> str {
         .CtxNow => put_str(mut c, "now"),
         .CtxOwnId => put_str(mut c, "own_id"),
         .CtxSender => put_str(mut c, "sender"),
+        .CtxSenderApp => put_str(mut c, "sender_automaton"),
         .CtxMintedId => put_str(mut c, "minted_id"),
         .CtxCauseIs(cause) => { put_str(mut c, "cause_is"); put_str(mut c, cause_word(cause)) },
         .CtxIsPerson => put_str(mut c, "is_person"),

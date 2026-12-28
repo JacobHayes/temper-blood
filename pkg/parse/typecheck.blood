@@ -412,6 +412,7 @@ priv fn node_type(known: Known, node: temper_ir.ExprNode) -> Ty fails { Clash } 
             reads_caller(known)?
             .One(.TId(""))
         },
+        .CtxSenderApp => { reads_caller(known)?; .One(.TStr) },
         .CtxMintedId => .One(.TId("")),
         .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => { reads_caller(known)?; .One(.TBool) },
         .Unary { op, arg } => match op {

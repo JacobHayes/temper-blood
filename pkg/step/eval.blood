@@ -413,6 +413,12 @@ priv fn read(n: temper_ir.ExprNode, env: EvalEnv) -> temper_ir.Value fails { Eva
             if ctx.sender.is_empty() { fail .NoSender }
             .VId(ctx.sender.clone())
         },
+        // Only the node says which automaton a message is from, so the name is as sure as the message.
+        .CtxSenderApp => match ctx_of(env)? {
+            temper_ir.Ctx { principal: .App(name), cause: .ByMessage, .. } => .VStr(name.clone()),
+            // No automaton sent it: a move that both people and automatons make tells them apart by this.
+            _ => .VStr(""),
+        },
         .CtxMintedId => fail .NoValue,
         .CtxCauseIs(cause) => .VBool(ctx_of(env)?.cause == cause),
         .CtxIsPerson => .VBool(ctx_of(env)?.principal is .Person(_)),

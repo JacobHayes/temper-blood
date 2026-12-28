@@ -49,6 +49,8 @@ pub enum ExprNode {
     CtxOwnId,
     /// The id of the record whose message this is. There is none unless a message came.
     CtxSender,
+    /// The name of the automaton whose message set the move off.
+    CtxSenderApp,
     /// The id of a record this move makes, which the kernel makes up. Only a follow-on's target may read it.
     CtxMintedId,
     CtxCauseIs(Cause),
@@ -159,7 +161,7 @@ pub fn ExprNode.operands(n: ExprNode) -> Vec<ExprId> {
     match n {
         .Lit(_) | .RowField(_) | .RowStatus | .InputField(_) | .OldField(_) | .OldStatus | .NewField(_) | .NewStatus | .ChildRows { .. }
         | .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } => [],
-        .CtxActingFor | .CtxUser | .CtxNow | .CtxOwnId | .CtxSender | .CtxMintedId | .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => [],
+        .CtxActingFor | .CtxUser | .CtxNow | .CtxOwnId | .CtxSender | .CtxSenderApp | .CtxMintedId | .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => [],
         // What a parameter stands for is an operand of the node that binds it.
         .Local { .. } => [],
         .Unary { arg, .. } => [arg],

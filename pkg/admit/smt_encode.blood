@@ -849,7 +849,7 @@ priv fn encode_node(
             let .Some(sort) = held else { fail .Unsupported("what `None` holds") }
             Term { ok: both(t.ok, t.some), ..plain(sort, t.val) }
         },
-        .CtxSender => fail .Unsupported("the sender of a message"),
+        .CtxSender | .CtxSenderApp => fail .Unsupported("the sender of a message"),
         .CtxMintedId => fail .Unsupported("an id the kernel makes up"),
         .ListAt { .. } | .ListConcat { .. } => fail .Unsupported("a list"),
         .MakeSum { .. } | .SumIs { .. } | .SumPayload { .. } => fail .Unsupported("a type with cases"),
