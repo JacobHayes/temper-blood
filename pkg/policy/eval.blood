@@ -52,6 +52,12 @@ pub fn who_permits(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
     }
 }
 
+/// Whether some permit of the automaton counts for the caller of `ctx`, whatever it is for and whatever else it
+/// asks. A private automaton is there for nobody else.
+pub fn has_permit_for(app: temper_ir.AppIr, ctx: temper_ir.Ctx) -> bool {
+    app.statements.any { s => s.decide is .Permit && who_permits(s.who, ctx) }
+}
+
 /// The record a statement is about, or `.None` for one about the automaton itself.
 priv fn record_of(what: temper_ir.What) -> Option<view str> {
     match what {

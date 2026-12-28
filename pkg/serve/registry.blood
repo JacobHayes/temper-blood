@@ -333,6 +333,7 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
         modules: object([(m.file.clone(), std.json.encode(m.source)) for m in p.modules]),
         admitted_json: temper_admit.evidence_json(admitted),
         digest: if p.came is .AsBundle { digest, .. } { digest.clone() } else { bundle_digest(framed(p.source, p.modules)) },
+        is_private: its.is_private,
     }
     // One that was made for somebody is in the registry before its first version.
     let was: Option<u64> = if p.old is .Some(old) { .Some(old.version) } else if p.came is .AsBundle { .. } { .Some(0) } else { .None }

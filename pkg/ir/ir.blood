@@ -513,6 +513,8 @@ pub struct AppIr {
     pub statements: Vec<PolicyStmt>,
     pub rules: Vec<RuleIr>,
     pub exprs: ExprPool,
+    /// Whether it is there only for those its policy has a permit for.
+    pub is_private: bool = false,
 }
 
 /// An automaton with nothing declared yet.

@@ -48,6 +48,9 @@ test "a hub knows news from what it has, and slows down when there is none" {
     assert waits == [500, 1_000, 2_000, 4_000, 8_000, 16_000, 16_000]
     assert h.fail(0) && h.read_ms == 16_000 && !h.fail(0)
     assert h.take(Snapshot { position: 6, body: "{}" }, true, 900) && h.read_ms == 900 && !h.failing
+    // A read that was to be held and is answered at once was not held, so it is not asked again at once.
+    h.asked_ms = 1_000
+    assert !h.take(Snapshot { position: 6, body: "{}" }, true, 1_001) && h.read_ms == 1_501
 }
 
 priv fn seat(open: bool) -> Seat { Seat { key: at("a"), subject: "ann", sockets: 1, open } }

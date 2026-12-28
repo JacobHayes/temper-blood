@@ -1,0 +1,181 @@
+/// Private automatons through the gateway, against a Temper that these tests play: `diary` is there for its own callers
+/// alone, and this gateway hears of `chores` only.
+namespace temper_gateway
+
+/// A Temper with a record `diary/Entry/e1`, which is there for `callers`. Each of them is shown their own name in it, so
+/// that what a socket is sent says whose read it was.
+priv struct VeiledTemper {
+    issuer: Issuer,
+    callers: Vec<str>,
+    position: u64 = 1,
+}
+
+priv fn veiled_status(with_diary: bool) -> Vec<u8> {
+    let diary = if with_diary { ",{\"name\":\"diary\",\"version\":1,\"bundle_hash\":\"d\",\"surface_version\":0}" } else { "" }
+    std.bytes.of_str("{\"ok\":true,\"automatons\":[{\"name\":\"chores\",\"version\":1,\"bundle_hash\":\"c\",\"surface_version\":0}$diary]}")
+}
+
+/// Whose token this is, if it is one of the callers'.
+priv fn VeiledTemper.is_caller(t: VeiledTemper, token: str) -> Option<str> needs { std.sys.Clock } {
+    let who = t.issuer.verify(token, wall_ms() / 1_000)?
+    if t.callers.contains(who) { .Some(who) } else { .None }
+}
+
+priv fn VeiledTemper.answer(t: VeiledTemper, errand: Errand) -> Reply needs { std.sys.Clock } {
+    match errand {
+        // To anyone else there is no such record, which a read says as the record being none.
+        .Read { key, token, .. } => .Seen { snapshot: if key.app == "diary" && t.is_caller(token) is .Some(who) { Snapshot { position: t.position, body: "{\"shown_to\":\"$who\"}" } } else { Snapshot { position: 0, body: "null" } } },
+        .Look => if Status.read(veiled_status(false)) is .Some(status) { .Found { status } } else { .Lost { why: "no status" } },
+        .Pass { path, headers, .. } => {
+            let token: str = if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() }
+            if path != "/status" { return .Passed { status: 404, kind: "application/json", body: std.bytes.of_str("{}") } }
+            if !token.is_empty() && t.issuer.verify(token, wall_ms() / 1_000).is_none() { return .Passed { status: 401, kind: "application/json", body: std.bytes.of_str("{\"code\":\"bad_token\"}") } }
+            .Passed { status: 200, kind: "application/json", body: veiled_status(t.is_caller(token).is_some()) }
+        },
+        _ => .Refused { status: 404, body: "{}" },
+    }
+}
+
+/// A gateway for whatever Temper runs, which listens on a port of its own.
+priv fn veiled_gateway() -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --dynamic --listen 127.0.0.1:0".split(" "))?, issuer()?)?
+}
+
+/// Turn the gateway, with `t` for its Temper, until the connection has been sent `want` or `ms` have passed, and return
+/// what it was sent. The channels are the test's own, because an answer may be taken turns after it was given.
+priv fn veiled_turns(mut g: Gateway, t: VeiledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, want: str, ms: u64) -> str needs { Loop } fails { std.sys.IoError } {
+    let heard = ""
+    let until = elapsed_ms() + ms
+    while elapsed_ms() < until && !heard.contains(want) {
+        g.turn(orders, done)?
+        while orders.try_recv() is .Ok(order) {
+            // Nothing rings for it, so the gateway finds the answer on its next turn.
+            let _ = done.send(Finished { n: order.n, reply: t.answer(order.errand) }).is_ok()
+        }
+        let more = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(client, mut more, 65_536) catch { e => { if would_block(e) { continue } else { fail e } } }
+        if n == 0 { break }
+        heard.push(std.Vec.to_str([if b < 0x80 { b } else { '.' } for b in more.view_of()]) ?? "")
+    }
+    heard
+}
+
+/// A connection to the gateway that has sent this request.
+priv fn veiled_call(g: Gateway, request: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let out = std.bytes.Bytes.from_vec(std.bytes.of_str(request))
+    let gone: u64 = 0
+    while gone < out.len() { gone += std.sys.Net.send_from(fd, out, gone)? }
+    fd
+}
+
+/// A socket on the diary's record, with this in the address after its path.
+priv fn veiled_socket(g: Gateway, query: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+    veiled_call(g, "GET /apps/diary/ws/Entry/e1$query HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+}
+
+test "a socket opens a record of a private automaton for its callers, and anyone else hears nothing of it" {
+    provide { std.sys.Host } {
+        let g = veiled_gateway()?
+        defer Gateway.close(move g)
+        // The gateway's own reader is one of the diary's callers, so its read finds every move.
+        let t = VeiledTemper { issuer: issuer()?, callers: ["vera", "temper-gateway"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let now = wall_ms() / 1_000
+        let theirs = veiled_socket(g, "?token=${t.issuer.sign("vera", now, 600)}")?
+        defer std.sys.Net.close_quiet(move theirs)
+        let other = veiled_socket(g, "?token=${t.issuer.sign("olga", now, 600)}")?
+        defer std.sys.Net.close_quiet(move other)
+        let nobody = veiled_socket(g, "")?
+        defer std.sys.Net.close_quiet(move nobody)
+        assert veiled_turns(mut g, t, orders, done, theirs, "\"position\":1,", 5_000)?.contains("\"shown_to\":\"vera\"")
+        let none = veiled_turns(mut g, t, orders, done, other, "\"SNAPSHOT\"", 5_000)?
+        assert none.contains("\"SNAPSHOT\"") && !none.contains("shown_to")
+        assert veiled_turns(mut g, t, orders, done, nobody, "\r\n\r\n", 5_000)?.starts_with("HTTP/1.1 404")
+
+        // Its moves are for the caller. Whoever Temper has no such record for is told nothing, not even that it moved.
+        t.position = 2
+        assert veiled_turns(mut g, t, orders, done, theirs, "\"position\":2,", 5_000)?.contains("\"position\":2,")
+        assert veiled_turns(mut g, t, orders, done, other, "\"SNAPSHOT\"", 600)? == ""
+
+        // Once it is there for them too, they are shown it by a read of their own.
+        t.callers.push("olga")
+        t.position = 3
+        assert veiled_turns(mut g, t, orders, done, other, "\"position\":3,", 5_000)?.contains("\"shown_to\":\"olga\"")
+    }
+}
+
+test "the list of automatons is Temper's for whoever asks with a token, and has no private automaton for anyone else" {
+    provide { std.sys.Host } {
+        let g = veiled_gateway()?
+        defer Gateway.close(move g)
+        let t = VeiledTemper { issuer: issuer()?, callers: ["vera"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let now = wall_ms() / 1_000
+        let lists: Vec<str> = []
+        for said in ["Authorization: Bearer ${t.issuer.sign("vera", now, 600)}\r\n", "Authorization: Bearer ${t.issuer.sign("olga", now, 600)}\r\n", "", "Authorization: Bearer not.a.token\r\n"] {
+            let asking = veiled_call(g, "GET /api/automatons HTTP/1.1\r\nHost: gateway\r\n$said\r\n")?
+            defer std.sys.Net.close_quiet(move asking)
+            lists.push(veiled_turns(mut g, t, orders, done, asking, "}", 5_000)?)
+        }
+        assert lists[0].starts_with("HTTP/1.1 200") && lists[0].contains("\"name\":\"diary\"") && lists[0].contains("\"name\":\"chores\"")
+        // What the gateway adds to each automaton is there for a caller's list too.
+        assert lists[0].contains("\"constructor\":") && lists[0].contains("\"ui\":")
+        for k in [1u64, 2] { assert lists[k].starts_with("HTTP/1.1 200") && lists[k].contains("\"name\":\"chores\"") && !lists[k].contains("diary") }
+        assert lists[3].starts_with("HTTP/1.1 401")
+    }
+}
+
+/// A Temper on a port of this machine, which has the diary's record and its document for whoever brings `token`, and
+/// a 404 for anyone else. It answers until `stop` has something.
+priv fn veiled_site(listener: std.os.Fd, token: str, stop: std.sync.Channel<bool>) needs { std.sys.Clock, std.sys.Net } {
+    while stop.try_recv() is .Err(_) {
+        let fd = std.sys.Net.accept(listener) catch { _ => { std.sys.Clock.sleep(std.time.millis(2)); continue } }
+        defer std.sys.Net.close_quiet(move fd)
+        let got = std.bytes.Bytes.new()
+        while std.bytes.find(got.view_of(), 0, got.len(), "\r\n\r\n") == got.len() && (std.sys.Net.recv_upto(fd, mut got, 65_536) ?? 0) > 0 {}
+        let asked = std.text.from_utf8_lossy(got.view_of())
+        let body = if !asked.contains("Bearer $token\r\n") {
+            ""
+        } else if asked.starts_with("GET /apps/diary/openapi.json ") {
+            "{\"components\":{\"schemas\":{\"Entry\":{\"properties\":{\"tags\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}}}}}}"
+        } else {
+            "{\"position\":4,\"fields\":{\"tags\":{\"mood\":\"calm\"}}}"
+        }
+        let status = if body.is_empty() { "404 Not Found" } else { "200 OK" }
+        let _ = (try std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body").view_of())).is_ok()
+    }
+}
+
+test "a record of a private automaton is written by the document that Temper has for the record's own caller" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let stop = std.sync.Channel.unbounded<bool>()
+        defer std.sync.Channel.release(move stop)
+        let shapes = std.sync.Mutex.new(Shapes.new())
+        defer { let _ = std.sync.Mutex.into_inner(move shapes) }
+        let key = Key { app: "diary", record: "Entry", id: "e1" }
+        let (theirs, others) = scope {
+            let site = fork { veiled_site(listener, "veras-token", stop) }
+            let theirs = run_errand(shapes, base, .Read { key: key.clone(), token: "veras-token", beyond: .None, patience_ms: 0 })
+            let others = run_errand(shapes, base, .Read { key, token: "olgas-token", beyond: .None, patience_ms: 0 })
+            let _ = stop.send(true).is_ok()
+            std.tasks.Task.join_ok(move site)
+            (theirs, others)
+        }
+        // The map is in pairs, which only the document says it is.
+        assert theirs is .Seen { snapshot } && snapshot.position == 4 && snapshot.body.contains("\"tags\":[[\"mood\",\"calm\"]]")
+        assert others == .Seen { snapshot: Snapshot { position: 0, body: "null" } }
+    }
+}

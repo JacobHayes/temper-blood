@@ -13,6 +13,8 @@ pub struct Hub {
     pub reading: bool = false,
     /// When to read again.
     pub read_ms: u64 = 0,
+    /// When the read under way was asked for.
+    pub asked_ms: u64 = 0,
     /// Whether the last read failed, so that what is wrong is said once.
     pub failing: bool = false,
     /// How many reads in a row were of no use.
@@ -36,7 +38,8 @@ pub fn Hub.take(mut h: Hub, s: Snapshot, was_held: bool, now_ms: u64) -> bool {
     // One read may be answered after a later one.
     let is_new = if h.latest is .Some(old) { s.position > old.position } else { true }
     if is_new { h.latest = .Some(s.clone()) }
-    if is_new || was_held {
+    // Temper holds no read of what is not there for its caller, and an answer that came at once is no held one.
+    if is_new || (was_held && now_ms >= h.asked_ms + HELD_MS) {
         h.misses = 0
         h.read_ms = if is_new { now_ms } else { now_ms + HELD_MS }
     } else {

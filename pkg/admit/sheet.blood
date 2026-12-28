@@ -8,6 +8,7 @@ pub fn format_admit_sheet(admitted: AdmittedApp) -> str {
     let out = ""
     put_line(mut out, "Admission of ${app.name}, version ${app.version}")
     put_line(mut out, "Bundle ${admitted.bundle_hash}")
+    if app.is_private { put_line(mut out, "Private: it is not there for a caller that its policy has no permit for") }
     put_line(mut out, "")
     out.push(temper_policy.format_policy_sheet(app))
     put_line(mut out, "")

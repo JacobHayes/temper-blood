@@ -502,7 +502,7 @@ test "each path means one thing" {
     let as_owner: Vec<(str, str)> = [("x-caller-role", "owner, staff"), ("X-Caller-Person", "rita")]
     let caller = Caller { person: .Some("rita"), roles: ["owner", "staff"] }
     let place = Place { app: "w", record: "Probe", id: "a/b:c" }
-    assert meaning("GET", "/health", [], "") == .Ok(.Health) && meaning("GET", "/status", [], "") == .Ok(.Status) && meaning("POST", "/status", [], "") == .Err(405)
+    assert meaning("GET", "/health", [], "") == .Ok(.Health { caller: Caller {} }) && meaning("GET", "/status", [], "") == .Ok(.Status { caller: Caller {} }) && meaning("POST", "/status", [], "") == .Err(405)
     assert meaning("POST", "/apps", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
     assert meaning("POST", "/apps", [], "{\"source\":\"@temper.automaton(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
     assert meaning("GET", "/apps/w/sheet", [], "") == .Ok(.Sheet { app: "w" })

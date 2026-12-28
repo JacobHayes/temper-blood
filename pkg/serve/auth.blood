@@ -109,7 +109,7 @@ priv fn described(claims: std.json.DocNode) -> Caller fails { BadToken } {
 }
 
 /// Whether callers prove who they are with tokens.
-priv fn Gate.takes_tokens(g: Gate) -> bool { g.jwt_secret.is_some() || g.es256_key.is_some() || g.platform.is_some() }
+fn Gate.takes_tokens(g: Gate) -> bool { g.jwt_secret.is_some() || g.es256_key.is_some() || g.platform.is_some() }
 
 priv fn Gate.check_caller(g: Gate, r: Request, now_ms: u64, known: Vec<temper_sqldb.Binding>) -> Result<Admitted, Answer> {
     if g.platform.is_some() { return g.check_bound(r, now_ms, known) }

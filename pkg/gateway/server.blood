@@ -71,6 +71,8 @@ priv enum Why {
     Look,
     /// To answer a request with what Temper says. After one that `changes` something, look again.
     Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool },
+    /// To answer a request for the list of automatons with those that Temper lists for its caller.
+    List { conn: u64, keep_alive: bool },
 }
 
 // ---- What the loop holds
@@ -543,6 +545,13 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
             if changes && reply is .Passed { status, .. } && status < 300 { g.look_soon() }
             g.hand_back(conn, keep_alive, reply)
         },
+        .List { conn, keep_alive } => {
+            if reply is .Passed { status: 200, body, .. } && Status.read(body) is .Some(status) {
+                g.reply_to(conn, Answer.json(200, g.list_json(status)), keep_alive)
+            } else {
+                g.hand_back(conn, keep_alive, reply)
+            }
+        },
     }
 }
 
@@ -560,7 +569,7 @@ priv fn words_of(reply: Reply) -> str {
 /// The record a socket may open, or what turns it away. What the browser wants to know is in the query,
 /// because it can set no headers on a WebSocket.
 priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -> Result<Key, Answer> {
-    let known = g.known_as(app)
+    let known = g.named_as(app, r.asked("token").is_some())
     if known.is_none() || !is_id(record) || !is_id(id) { return .Err(Answer.refuse(404, "there is no such record")) }
     if r.asked("token").is_none() { return .Err(Answer.refuse(401, "token required")) }
     .Ok(Key { app: known ?? app, record: record.clone(), id: id.clone() })
@@ -787,6 +796,7 @@ priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
     for h in 0..g.hubs.len() {
         if g.hubs[h].reading || now < g.hubs[h].read_ms { continue }
         g.hubs[h].reading = true
+        g.hubs[h].asked_ms = now
         let key = g.hubs[h].key.clone()
         let known: Option<u64> = if g.hubs[h].latest is .Some(s) { .Some(s.position) } else { .None }
         let is_held = known.is_some() && g.held < HELD_MAX

@@ -81,18 +81,30 @@ fn Gateway.known_as(g: Gateway, name: str) -> Option<str> {
     if g.live.status.automatons.any({ a => a.name == name }) { .Some(name.clone()) } else { .None }
 }
 
+/// `known_as`, for whoever may bring a token. A private automaton is there for its callers alone, and Temper tells this
+/// gateway of none. So with a token of their own they are passed on by the name they gave, and Temper says whether
+/// there is such an automaton for that caller.
+fn Gateway.named_as(g: Gateway, name: str, has_token: bool) -> Option<str> {
+    let known = g.known_as(name)
+    if known.is_some() || !g.config.dynamic || !is_id(name) || !has_token { return known }
+    .Some(name.clone())
+}
+
+/// `named_as`, for a request, whose token is in its `Authorization` header.
+fn Gateway.asked_as(g: Gateway, name: str, r: Request) -> Option<str> { g.named_as(name, r.header("Authorization").is_some()) }
+
 /// What Temper calls the automaton that browsers call `name`.
 fn Gateway.temper_name(g: Gateway, name: str) -> str { g.config.temper_name(name) ?? name.clone() }
 
 /// The directory of an automaton's UI. It is there to serve before the automaton is.
 fn Gateway.ui_dir(g: Gateway, name: str) -> Option<str> { named(g.config.uis, g.known_as(name) ?? name.clone()) }
 
-/// Whether a request has to wait for Temper to say what it runs: one for the list of automatons, and one that names an
-/// automaton nobody has heard of.
+/// Whether a request has to wait for Temper to say what it runs: one for the list of automatons that brings no token,
+/// and one that names an automaton nobody has heard of.
 fn Gateway.is_news(g: Gateway, parts: Vec<str>, r: Request) -> bool {
     if !g.config.dynamic { return false }
     let in_api = parts.len() >= 3 && parts[1] == "api" && parts[2] == "automatons"
-    if in_api && parts.len() == 3 { return r.method == "GET" }
+    if in_api && parts.len() == 3 { return r.method == "GET" && r.header("Authorization").is_none() }
     if !in_api && !(parts.len() >= 4 && is_automatons(parts[1])) { return false }
     if !in_api && parts[3] == "ui" && g.ui_dir(parts[2]).is_some() { return false }
     let name = if in_api { parts[3] } else { parts[2] }
@@ -155,12 +167,12 @@ priv fn Gateway.take_status(mut g: Gateway, status: Status) needs { std.sys.Cloc
 /// Start on a request for the page of an automaton that has no directory of its own, or for one of an automaton's
 /// named pages, which are at `/apps/<name>/pages/<page>`. False if this is no such request.
 fn Gateway.serve_surface(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { Loop } {
-    if r.method == "GET" && parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "pages" && is_id(parts[4]) && !parts[4].contains(".") && g.known_as(parts[2]) is .Some(name) {
+    if r.method == "GET" && parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "pages" && is_id(parts[4]) && !parts[4].contains(".") && g.asked_as(parts[2], r) is .Some(name) {
         g.pass(i, Request { query: "", ..r.clone() }, "/automatons/${g.temper_name(name)}/surfaces/${parts[4]}", false)
         return true
     }
     if r.method != "GET" || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "ui" || g.ui_dir(parts[2]).is_some() { return false }
-    let .Some(name) = g.known_as(parts[2]) else { return false }
+    let .Some(name) = g.asked_as(parts[2], r) else { return false }
     // It is one file, which draws whatever paths it has.
     if parts[parts.len() - 1].contains(".") { return false }
     // What the address has after a `?` is for the page's own code, and no business of Temper's.
@@ -187,10 +199,10 @@ fn Gateway.hand_back(mut g: Gateway, conn: u64, keep_alive: bool, reply: Reply) 
     g.reply_to(conn, answer, keep_alive)
 }
 
-/// The list of automatons: what Temper says of each, the number of its page, and where a browser finds that.
-priv fn Gateway.list_json(g: Gateway) -> str {
+/// The list of automatons in a status: what Temper says of each, the number of its page, and where a browser finds that.
+fn Gateway.list_json(g: Gateway, status: Status) -> str {
     let rows: Vec<str> = []
-    for a in g.live.status.automatons {
+    for a in status.automatons {
         let known = g.known_as(a.name) ?? a.name
         let ui: str = if g.ui_dir(known).is_some() || a.surface > 0 { std.json.encode("/apps/$known/ui/") } else { "null" }
         let members = a.said.clone()
@@ -198,7 +210,7 @@ priv fn Gateway.list_json(g: Gateway) -> str {
         members.push(("ui", ui))
         rows.push(object(members))
     }
-    let members = g.live.status.said.clone()
+    let members = status.said.clone()
     members.push(("constructor", "${g.config.may_construct}"))
     members.push(("automatons", "[${std.text.join(rows, ",")}]"))
     object(members)
@@ -254,10 +266,16 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     let kept = is_kept(under)
     if !writes && r.method != "GET" && !(kept && r.method == "DELETE") { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
     if parts.len() == 3 {
-        if !writes { return .Some(Answer.json(200, g.list_json())) }
+        if !writes && r.header("Authorization").is_none() { return .Some(Answer.json(200, g.list_json(g.live.status))) }
+        if !writes {
+            // Temper lists a caller the private automatons that are there for them, so it is asked as that caller.
+            g.conns[i].waiting = true
+            g.ask(.Pass { method: "GET", path: "/status", headers: passed_on(r), body: [], is_held: false }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive })
+            return .None
+        }
         return g.construct(i, r)
     }
-    let .Some(known) = g.known_as(parts[3]) else { return .Some(Answer.refuse(404, "there is no automaton `${parts[3]}`")) }
+    let .Some(known) = g.asked_as(parts[3], r) else { return .Some(Answer.refuse(404, "there is no automaton `${parts[3]}`")) }
     let app = g.temper_name(known)
     let what: str = if parts.len() > 4 { parts[4].clone() } else { "" }
     // Something on the way to Temper may read these as steps up, out of this automaton.

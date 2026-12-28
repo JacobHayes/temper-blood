@@ -27,15 +27,31 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     }
     let named = named_in(r.path)
     let app: str = named.app.clone() ?? ""
-    if named.app.is_some() && e.out_of_reach(who, named, app) is .Some(answer) { fail NoEntry { answer } }
-    let call = match route_as(r, query, who.caller, who.reach) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } }
+    let row: Option<temper_sqldb.Automaton> = .None
+    if named.app.is_some() { row = match e.out_of_reach(who, named, app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } } }
+    // A private automaton is not there for a caller it has no permit for. They get the answer that is given where there
+    // is none of the name, at the place where that would be found out, and no answer names its bundle. One whose token
+    // reaches a tenant's automatons alone was told so above. A hook's sender is known by its signature alone.
+    let is_asked = who.reach.is_none() && !named.is_hook
+    let hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
+    let call = match route_as(r, query, who.caller, who.reach) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app: if hidden { "" } else { app } } }
     if call is .Authorize { asked, .. } {
         // This path names no automaton. The body does.
         app = asked.app.clone()
-        if e.out_of_reach(who, Named {}, app) is .Some(answer) { fail NoEntry { answer } }
+        row = match e.out_of_reach(who, Named {}, app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+        hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
     }
+    // A socket that brings no token is turned away before anyone looks for its automaton.
+    let is_turned_away = call is .Socket { has_token, .. } && !has_token && gate.takes_tokens()
+    if hidden && !is_turned_away { fail NoEntry { answer: no_automaton(app) } }
+    // Nor does an answer to a private automaton's hook, whose sender may be anyone. Retired, it has no hooks to say so of.
+    if named.is_hook && row is .Some(its) && its.is_private {
+        if its.deleted { fail NoEntry { answer: no_automaton(app) } }
+        app = ""
+    }
+    if hidden { app = "" }
     // They tell of every tenant's automatons.
-    if gate.platform.is_some() && !who.caller.is_platform && call is .Health | .Status { fail NoEntry { answer: only_platform() } }
+    if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
     Entry { call, app, until_ms: who.until_ms }
 }

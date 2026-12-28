@@ -223,9 +223,16 @@ fn Engine.answer_for(mut e: Engine, name: str, why: temper_sqldb.StoreError) -> 
     Answer.retry("the database gave no clear answer, and the request may have taken effect")
 }
 
-pub fn Engine.health(mut e: Engine) -> Health needs { Outside } {
+/// The automatons that run and are there for this caller.
+priv fn Engine.shown_to(mut e: Engine, all: Vec<temper_sqldb.Automaton>, caller: Caller) -> Vec<temper_sqldb.Automaton> needs { Outside } {
+    let shown: Vec<temper_sqldb.Automaton> = []
+    for a in all { if !a.deleted && a.version > 0 && !e.is_hidden(a, caller) { shown.push(a.clone()) } }
+    shown
+}
+
+pub fn Engine.health(mut e: Engine, caller: Caller = Caller {}) -> Health needs { Outside } {
     // A database that can't be asked is no reason to call the node unwell.
-    let names = [a.name.clone() for a in (try e.stores.all()).ok() ?? [] if !a.deleted && a.version > 0]
+    let names = [a.name.clone() for a in e.shown_to((try e.stores.all()).ok() ?? [], caller)]
     Health { node: e.name.clone(), automatons: names.clone(), apps: names }
 }
 
@@ -235,9 +242,9 @@ pub fn Engine.ready(mut e: Engine) -> Answer needs { Outside } {
     Answer { status: 200, body: "{\"ok\":true}" }
 }
 
-pub fn Engine.status(mut e: Engine) -> Answer needs { Outside } {
+pub fn Engine.status(mut e: Engine, caller: Caller = Caller {}) -> Answer needs { Outside } {
     let all = e.stores.all() catch { why => return e.answer_for("the registry", why) }
-    let automatons = [Deployment { name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in all if !a.deleted && a.version > 0]
+    let automatons = [Deployment { name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in e.shown_to(all, caller)]
     Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), automatons }) }
 }
 
@@ -515,7 +522,7 @@ pub fn Engine.hear(mut e: Engine, k: Knock) -> Result<Check, Answer> needs { Out
     let keys = e.keys_of(its) catch { why => return .Err(e.answer_for(k.app, why)) }
     match hear_knock(its.app, keys, k) {
         .Ok(check) => .Ok(check),
-        .Err(refused) => .Err(e.turn_away(refused)),
+        .Err(refused) => .Err(e.unheard(k.app, refused)),
     }
 }
 
@@ -526,8 +533,16 @@ pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.
             let answer = e.ask(place, command)
             for_unikon(answer, e.bundle_of(place.app))
         },
-        .Err(refused) => e.turn_away(refused),
+        // One that was believed is told what is wrong with it.
+        .Err(refused) => if verdict is .Ok(said) && said.ok { e.turn_away(refused) } else { e.unheard(check.app, refused) },
     }
+}
+
+/// Turn away a request that was not believed. A private automaton tells it no more than if it were not there, unless
+/// its route could not be asked.
+priv fn Engine.unheard(mut e: Engine, app: str, refused: Unheard) -> Answer {
+    let answer = e.turn_away(refused)
+    if answer.status >= 400 && answer.status < 500 && e.place_of(app) is .Some(i) && e.loaded[i].admitted.app.is_private { no_automaton(app) } else { answer }
 }
 
 priv fn Engine.turn_away(mut e: Engine, refused: Unheard) -> Answer {

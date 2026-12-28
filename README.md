@@ -188,6 +188,8 @@ impl Counter {
 
 `order.blood` also has a predicate, a timer, indexed fields and moves for the owner of a record alone. `caller.blood` has the secrets, egresses, an ingress and the modules.
 
+`@temper.automaton("counter", visibility: "private")` makes the automaton private: it is there only for those its policy has a permit for, as [Private automatons](#private-automatons) says. `"public"` is what an automaton is that says nothing, and its bundle hash is the same.
+
 ## Policies that look back
 
 A statement may also ask what was done before, in the way Dogwood adds the past to Cedar. A statement without such a clause means what it always did, and its automaton keeps its bundle hash.
@@ -251,7 +253,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 
 | Request | Answer |
 | --- | --- |
-| `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]` |
+| `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]`. A private automaton is there for its own callers alone, here and in `/health` |
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
 | `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
@@ -264,7 +266,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /automatons/<name>/surface` | That page, with its version in `X-Temper-Surface-Version`. 404 if there is none |
 | `POST /automatons/<name>/surfaces/<page>?title=<text>&kind=<page or widget>` | One more page of the automaton, under a name of up to 32 small letters, digits, `-` and `_`, in place of the one of that name. `kind` says whether it is opened by itself or put in a frame, and is `page` if left out. 200 with `{"ok","automaton","page","version"}`, 400 for a name, a `title` (128 bytes) or a `kind` that can't be one, 409 `too_many_pages` past 16 of them, or 403 as for `/surface` |
 | `GET /automatons/<name>/surfaces/<page>` | That page, as for `/surface`. 404 `no_such_page` if there is none. The gateway has it at `/apps/<name>/pages/<page>`, beside the automaton's own at `/apps/<name>/ui/` |
-| `GET /automatons/<name>/surfaces` | `{"ok","automaton","surface_version","pages":[{"name","title","kind","content_type","version","updated_at"}]}`, by name, for anyone |
+| `GET /automatons/<name>/surfaces` | `{"ok","automaton","surface_version","pages":[{"name","title","kind","content_type","version","updated_at"}]}`, by name, for anyone the automaton is there for |
 | `DELETE /automatons/<name>/surfaces/<page>` | Take the page away. 200, 403 as for `/surface`, or 404 |
 | `GET /automatons/<name>/policies/temporal` | The rules put on the running automaton, each with who asked for it and what it means in words. 403 unless the caller may change them |
 | `POST /automatons/<name>/policies/temporal` | `{"statement","id"}`, where `id` may be left out. 200 with the rule, 400 for one that is not such a rule, or 403 |
@@ -360,6 +362,18 @@ With `--platform-issuer <file>` a node is run for tenants. The file has four lin
 A person is known to an automaton by the SHA-256 of their issuer and their `sub`, which is `caller` in the answer to `/api/authorize` and what `User` fields hold. A token's roles count for nothing on such a node: roles come from grants. With `client_id` the caller is that agent, acting for `sub`, and its `agent_kind` counts if the binding lists it. A token for another tenant's automaton is a 403 `names_another_tenant`, and one that is bound to one automaton is `bound_to_another_app` at any other.
 
 **Bundles.** A bundle is the source alone, or several files, each as `<length in bytes> <path>`, a line break, the text and a line break. `.blood` files that are not the source are modules, and files that nothing here reads are `skipped` in the answer. Every version after the first has a file `parent` with the hash of the one that is served. The hash is the SHA-256 of 21 and of the bundle's length, each as 8 bytes with the highest first, and then of the whole bundle. `x-temper-claimed-bundle` is what the sender thinks it is, and another one is a 422 `claimed_hash_differs`. The automaton's maker sends the first version, and from then on its policy says who may propose and deploy. A bundle that is not admitted is a 422 `refused_by_admission` with `why`, and the version before it stays. `?check_only=true` says what would come of it and deploys nothing.
+
+### Private automatons
+
+An automaton whose source says `visibility: "private"` is there only for its own callers. A caller is one of them if some `permit` of its policy counts for them: one for a role or a group that they hold, by their token or by a grant that counts now, or one for what they are, a `person` or an `agent`. What the permit is for and what else it asks does not matter, and neither does a `forbid`. An agent's cap counts as it does everywhere. Whoever runs a node for tenants is always one of them, and so is whoever made the automaton there. A policy that permits `anonymous` or every `person` something has made the automaton theirs too.
+
+To anyone else it is not there. Every path under `/automatons/<name>` and `/api/authorize` answer what they answer for a name that no automaton has, with the same status, body and headers: the pages and the surface, the sheet, `openapi.json`, the versions, the stream, the socket and the records. That holds under a tenant's path too, and a token for another tenant or for another automaton gets that 404 in place of its 403. `/health` and `/status` leave the automaton out. A request to one of its hooks that is not believed is the same 404.
+
+- The policy and the grants are asked with each request. A grant counts from the next one on. A new version may make an automaton private, or public again, and that holds from the next request on at every node.
+- A socket stays open through a new version for a caller who may still read something, who is then one of its callers, and is closed with 1008 for one who may not, as after any new policy.
+- An automaton that is not private costs no more than before. For a private one a request reads its caller's grants once more, and `/health` and `/status` read them for each private automaton there is.
+- A page of a private automaton needs a caller. A browser that is sent to its address brings no token and gets the 404, so a client has to fetch the page with the caller's token and show it itself. The gateway asks Temper as nobody what it runs, and hears of no private automaton. It passes a request for a page (`/apps/<name>/pages/<page>` or `/apps/<name>/ui/`) or under `/api/automatons/<name>` that names one it has not heard of on to Temper only if the request has an `Authorization` header, and Temper answers that caller. `GET /api/automatons` with that header is answered with what Temper's `/status` lists for that caller, private automatons too, and without it with what the gateway heard.
+- The gateway opens a socket on a record of an automaton it has not heard of for whoever brings a token, and reads the record and the document that says what its fields are with that token. A caller that Temper has no such record for is sent a snapshot of none, as for a record that is missing, and nothing after it until a read of their own finds one. Where the gateway's reader, `--reader-subject`, is none of the automaton's callers, each socket watches the record with its own token. No socket is sent `EVOLVED` for a private automaton. Guests are signed in at an automaton that is not private, and a UI in a directory is for one too.
 
 ### Grants
 
@@ -493,7 +507,7 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 ## Limits
 
 - **Without `TEMPER_JWT_SECRET` or `TEMPER_JWT_ES256_PUBLIC_KEY` nobody is authenticated.** The caller headers are believed, so the node needs something in front that sets them. Nodes listen on 127.0.0.1 unless `--bind` says otherwise.
-- `GET /health`, the sheet and `openapi.json` ask for no caller. They show the types, the policy and the names of keys, and no record. The page at `/` names its caller in headers, so where tokens are asked for it shows no record either.
+- `GET /health`, the sheet and `openapi.json` ask for no caller, unless the automaton is private. They show the types, the policy and the names of keys, and no record. The page at `/` names its caller in headers, so where tokens are asked for it shows no record either.
 - Any valid token can deploy a new automaton. Whoever can check an HS256 token can make one, which is not so for ES256. A token can't be taken back before its `exp`.
 - `X-Event-Id` is not signed. Someone who holds a signed request can send it again under another event id, so a hook's move should be one that does no harm twice, or take its `id` from the body.
 - Tenants share the names of automatons and the keys of the node. Unless a node is run for tenants, a token does not say whose tenant its caller is, and the policy of each automaton has to.
@@ -528,5 +542,8 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - What a module gives is checked when it runs. One that is written for the envelope is not checked against its contract when it is deployed. Tests in a module's source are not run.
 - `--module-runner-url` does not build modules: its runner has a directory of its own.
 - The gateway sends everyone who follows a record what its reader may read of it. Where some callers may read more of a record than others, the reader should be one that Temper refuses it, so that each socket is sent its own caller's part.
-- Anyone may `GET` a surface and a named page, and the list of them. A page that is not for everyone should not hold what is private, and read it from the records instead.
+- Anyone may `GET` a surface and a named page, and the list of them, unless the automaton is private. A page that is not for everyone should not hold what is private, and read it from the records instead. Privacy is the whole automaton's: it has no page for everyone, and an automaton for everyone has no page for some.
+- **A private automaton's name can still be found out.** Deploying an automaton or a copy under a name that is taken is a 409, whoever has the name. A hook whose module fails or is too slow says so to anyone, with a 502 or 503. An answer about a private automaton takes a read of the grants longer than one about none. An automaton that was made for a tenant and has no version yet is not private yet.
+- A private automaton that is retired is a 404 and no 410 to everyone but whoever runs the node and whoever made it, because it has no policy left to ask. A stream that was open stays open until its token ends, also for a caller whom a new version lets read nothing, and tells them nothing.
+- If a private automaton's source or grants can't be read, its callers get the 404 too, and no 503.
 - A page is at most 8 MiB, or 1 MiB through the gateway, and an automaton has 16 named pages at most. A named page's version goes up each time it is put there, but not by one: the automaton's named pages count together, so that no page has one number twice, also not one that was taken away and came back.

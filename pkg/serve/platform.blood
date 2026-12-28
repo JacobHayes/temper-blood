@@ -123,20 +123,36 @@ priv fn named_in(path: str) -> Named {
 }
 
 /// The answer to a request about `app` from someone whose token does not reach it, or whose path says that it is a
-/// tenant's that it isn't. The second is the same as if it were not here at all.
-fn Engine.out_of_reach(mut e: Engine, who: Admitted, named: Named, app: str) -> Option<Answer> needs { Outside } {
+/// tenant's that it isn't. The second is the same as if it were not here at all, and so is the first if the automaton is
+/// private. Else what the registry has of the automaton, if it has it.
+fn Engine.out_of_reach(mut e: Engine, who: Admitted, named: Named, app: str) -> Result<Option<temper_sqldb.Automaton>, Answer> needs { Outside } {
     // What can't be the name of anything is nowhere, and does not get to the database.
-    if !is_name(app) || named.tenant is .Some(tenant) && !is_id(tenant) { return .Some(no_automaton(app)) }
-    let row = e.stores.standing(app) catch { why => return .Some(e.answer_for(app, why)) }
+    if !is_name(app) || named.tenant is .Some(tenant) && !is_id(tenant) { return .Err(no_automaton(app)) }
+    let row = e.stores.standing(app) catch { why => return .Err(e.answer_for(app, why)) }
     if named.tenant is .Some(tenant) {
-        if named.is_hook && !(e.stores.has_tenant(tenant) catch { why => return .Some(e.answer_for(app, why)) }) && !belongs(row, tenant) { return .Some(coded(404, "no_such_tenant", "there is no tenant `$tenant`", tenant)) }
-        if !belongs(row, tenant) { return .Some(no_automaton(app)) }
+        if named.is_hook && !(e.stores.has_tenant(tenant) catch { why => return .Err(e.answer_for(app, why)) }) && !belongs(row, tenant) { return .Err(coded(404, "no_such_tenant", "there is no tenant `$tenant`", tenant)) }
+        if !belongs(row, tenant) { return .Err(no_automaton(app)) }
     }
-    let .Some(reach) = who.reach else { return .None }
-    let .Some(its) = row else { return .Some(no_automaton(app)) }
-    if its.tenant != reach.tenant { return .Some(coded(403, "names_another_tenant", "this token is for another tenant's automatons")) }
-    if !reach.app.is_empty() && reach.app != app { return .Some(coded(403, "bound_to_another_app", "this token is for another automaton")) }
-    .None
+    let .Some(reach) = who.reach else { return .Ok(row) }
+    let .Some(its) = row else { return .Err(no_automaton(app)) }
+    if its.tenant != reach.tenant { return .Err(if its.is_private { no_automaton(app) } else { coded(403, "names_another_tenant", "this token is for another tenant's automatons") }) }
+    if !reach.app.is_empty() && reach.app != app { return .Err(if its.is_private { no_automaton(app) } else { coded(403, "bound_to_another_app", "this token is for another automaton") }) }
+    // A token that reaches nothing is told so before its request is read, and so is one that this one is not there for.
+    if e.is_hidden(its, who.caller) { return .Err(no_automaton(app)) }
+    .Ok(row)
+}
+
+/// Whether a private automaton is not there for this caller: one that none of its permits counts for, with the roles
+/// and groups that they hold in it now. Whoever runs the node and whoever made it are never such a caller. One that is
+/// retired has no policy to ask, and is there for those two alone.
+fn Engine.is_hidden(mut e: Engine, row: temper_sqldb.Automaton, caller: Caller) -> bool needs { Outside } {
+    if !row.is_private || caller.is_platform || !row.maker.is_empty() && caller.principal().acting_for() == .Some(row.maker.clone()) { return false }
+    if row.deleted { return true }
+    // What can't be asked now is not shown.
+    let i = e.load(row.name) catch { Turned { .. } => return true }
+    let now = e.now()
+    let who = e.stores.granted(e.loaded[i].admitted, caller, now) catch { why => { let _ = e.answer_for(row.name, why); return true } }
+    !temper_policy.has_permit_for(e.loaded[i].admitted.app, who.ctx(now, ""))
 }
 
 /// What the pairs that a request's tokens name are bound to.

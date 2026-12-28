@@ -28,6 +28,8 @@ pub fn bundle_hash(app: AppIr) -> str {
     put_set(mut c, boundary)
     put_set(mut c, [statement_digest(s) for s in app.statements])
     put_named(mut c, [Named { name: r.name.clone(), digest: rule_digest(r, exprs) } for r in app.rules])
+    // One that never said who it is for is for everyone, and keeps the digest it had.
+    if app.is_private { put_str(mut c, "private") }
     finish(c)
 }
 

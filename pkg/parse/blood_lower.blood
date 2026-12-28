@@ -299,6 +299,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
     // Automaton-level attributes: @temper.automaton, @temper.secret, @temper.egress, @temper.ingress, @temper.module
     let app_name = ""
     let app_summary = ""
+    let app_private = false
     let global_policies: Vec<BNamedPolicy> = []
     let cedar_attrs: Vec<BAttr> = []
     let policy_stmt_attrs: Vec<BAttr> = []
@@ -309,6 +310,10 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             if battr_first_pos(a) is .Some(v) && bval_as_name(v) is .Some(n) { app_name = n }
             if battr_named(a, "name") is .Some(v) && bval_as_name(v) is .Some(n) { app_name = n }
             if battr_named(a, "summary") is .Some(v) && bval_as_str(v) is .Some(s) { app_summary = s }
+            if battr_named(a, "visibility") is .Some(v) {
+                let .Some(word) = bval_as_str(v).filter({ w => w is "public" | "private" }) else { fail wrong(a.pos, "`visibility` must be \"public\" or \"private\"") }
+                app_private = word == "private"
+            }
             if battr_named(a, "roles") is .Some(v) {
                 let .Some(rs) = bval_as_str_list(v) else { fail wrong(a.pos, "`roles` must be a list of strings") }
                 l.explicit_roles = true
@@ -535,6 +540,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
         statements: l.statements,
         rules: [],
         exprs: l.pool,
+        is_private: app_private,
     }
 }
 

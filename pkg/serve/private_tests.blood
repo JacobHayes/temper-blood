@@ -1,0 +1,238 @@
+/// A private automaton: for a caller its policy has no permit for it is not there, whatever they ask, and for everyone
+/// else it is what it was. It runs on two nodes over SQLite, and over Postgres if `TEMPER_PG_URL` names one.
+namespace temper_serve
+
+/// The private automaton of these tests, a name that no automaton has, and one that is for everyone. The first two are
+/// as long as each other, so that an answer about one is as long as the same answer about the other.
+priv const VEILED: str = "veiled"
+priv const ABSENT: str = "absent"
+priv const UNVEILED: str = "unveiled"
+
+/// `notes` under another name, private or not.
+priv fn veiled_source(name: str, is_private: bool) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    edited(fixture("notes")?, "name: \"notes\"", "name: \"$name\"${if is_private { ", visibility: \"private\"" } else { "" }}")
+}
+
+/// Callers that no permit of `notes` counts for: nobody, a person, one with a role and a group it does not know, an agent.
+priv const VEILED_FROM: [str; 4] = ["", "X-Caller-Person: mallory", "X-Caller-Person: mallory\r\nX-Caller-Role: admin\r\nX-Caller-Group: staff", "X-Caller-Agent: bot\r\nX-Caller-Agent-Kind: helper"]
+
+priv const VEILED_SCRIBE: str = "X-Caller-Person: sam\r\nX-Caller-Role: scribe"
+priv const VEILED_READER: str = "X-Caller-Person: lee\r\nX-Caller-Group: lefts"
+
+/// Requests about the automaton `@`, each with a body: what its paths take, and what they don't.
+priv fn veiled_asks() -> Vec<(str, str)> {
+    let evolve = std.json.encode(EvolveBody { base_version: 1, source: "x" })
+    [
+        ("GET /automatons/@/sheet", ""), ("GET /apps/@/$$sheet", ""), ("GET /automatons/@/openapi.json", ""), ("GET /automatons/@/$$metadata", ""),
+        ("GET /automatons/@/surface", ""), ("POST /automatons/@/surface", "<p>"), ("GET /automatons/@/surfaces", ""),
+        ("GET /automatons/@/surfaces/about", ""), ("POST /automatons/@/surfaces/about", "<p>"), ("DELETE /automatons/@/surfaces/about", ""),
+        ("GET /automatons/@/versions", ""), ("POST /automatons/@/rewind", "{\"target_version\":1}"), ("POST /automatons/@/replicate", "{\"new_name\":\"copied\"}"),
+        ("POST /automatons/@/evolve", evolve), ("GET /automatons/@/grants", ""), ("POST /automatons/@/grants", "{\"subject\":\"mallory\",\"role\":\"owner\"}"),
+        ("GET /automatons/@/vault", ""), ("GET /automatons/@/webhooks", ""), ("GET /automatons/@/policies/temporal", ""),
+        ("GET /automatons/@/Note/n", ""), ("GET /automatons/@/Note/n/events", ""), ("POST /automatons/@/Note/n/write", "{\"title\":\"t\",\"mark\":1}"),
+        ("GET /automatons/@/Note", ""), ("GET /automatons/@/Note('n')", ""), ("POST /automatons/@/tdata/Note('n')/App.seal", "{}"),
+        ("GET /automatons/@/tdata/$$events?set=Note&timeout_ms=0", ""), ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}"), ("POST /hooks/@/any", "{}"),
+        ("GET /tenants/t1/automatons/@/sheet", ""), ("DELETE /automatons/@", ""),
+        // What a path does not take is said before anyone looks for its automaton.
+        ("POST /automatons/@/sheet", ""), ("GET /automatons/@/evolve", ""), ("GET /automatons/@/nothing/at/all/here", ""),
+    ]
+}
+
+/// Whether `name` is to this caller what a name is that no automaton has: the same answer to everything.
+priv fn is_veiled(mut e: Engine, gate: Gate, name: str, headers: str) -> bool needs { Outside, std.test.Asserts } {
+    for (line, body) in veiled_asks() {
+        let got = web(mut e, gate, sent(line.replace("@", name), headers, body.replace("@", name)))
+        let none = web(mut e, gate, sent(line.replace("@", ABSENT), headers, body.replace("@", ABSENT)))
+        got.body = got.body.replace(name, ABSENT)
+        if got != none { std.test.fail_msg("$line as `$headers`: $got, and for no automaton $none"); return false }
+    }
+    true
+}
+
+/// Whether `/health` and `/status` name the automaton to this caller.
+priv fn is_listed(mut e: Engine, name: str, headers: str) -> bool needs { Outside, std.test.Asserts } {
+    let health = web(mut e, Gate {}, sent("GET /health", headers, "")).body.contains("\"$name\"")
+    let status = web(mut e, Gate {}, sent("GET /status", headers, "")).body.contains("\"name\":\"$name\"")
+    std.test.assert_eq("`$headers` in /health and in /status", health, status)
+    health
+}
+
+test "a private automaton is not there for a caller its policy has no permit for" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-private")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, [VEILED, UNVEILED])?
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let b = node("b", at, dir.join("sql")?)?
+            defer Engine.close(move b)
+            veiled_holds(mut a, mut b)?
+            forget(at, [VEILED, UNVEILED])?
+        }
+    }
+}
+
+priv fn veiled_holds(mut a: Engine, mut b: Engine) needs { Outside, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let hidden = veiled_source(VEILED, true)?
+    assert web(mut a, Gate {}, sent("POST /automatons", "", hidden)).status == 200
+    assert web(mut a, Gate {}, sent("POST /automatons", "", veiled_source(UNVEILED, false)?)).status == 200
+    for (line, body) in [("POST /automatons/$VEILED/surface", "<p>all</p>"), ("POST /automatons/$VEILED/surfaces/about", "<p>about</p>"), ("POST /automatons/$VEILED/Note/n/write", "{\"title\":\"t\",\"mark\":1}")] {
+        let done = web(mut a, Gate {}, sent(line, if line.ends_with("write") { VEILED_SCRIBE } else { OWNER }, body))
+        std.test.assert_eq("$line: ${done.body}", done.status, 200)
+    }
+
+    // Whoever its policy has no permit for can't tell it from nothing, on either node, and is not told of it.
+    for headers in VEILED_FROM {
+        assert is_veiled(mut a, Gate {}, VEILED, headers) && is_veiled(mut b, Gate {}, VEILED, headers)
+        assert !is_listed(mut b, VEILED, headers) && is_listed(mut b, UNVEILED, headers)
+    }
+    // One for everyone is what it was to them.
+    for line in ["GET /automatons/$UNVEILED/sheet", "GET /automatons/$UNVEILED/openapi.json", "GET /automatons/$UNVEILED/surfaces"] {
+        assert web(mut b, Gate {}, sent(line, "", "")).status == 200
+    }
+    assert web(mut b, Gate {}, sent("GET /automatons/$UNVEILED/Note/n", "X-Caller-Person: mallory", "")).status is 403 | 404
+
+    // A permit for a role or a group of theirs is enough, whatever it is for: they see what anyone saw before.
+    for headers in [OWNER, VEILED_SCRIBE, VEILED_READER] {
+        for line in ["GET /automatons/$VEILED/sheet", "GET /automatons/$VEILED/openapi.json", "GET /automatons/$VEILED/surface", "GET /automatons/$VEILED/surfaces", "GET /automatons/$VEILED/surfaces/about"] {
+            let shown = web(mut b, Gate {}, sent(line, headers, ""))
+            std.test.assert_eq("$line as `$headers`: ${shown.body}", shown.status, 200)
+        }
+        assert is_listed(mut b, VEILED, headers)
+    }
+    assert has(web(mut b, Gate {}, sent("GET /automatons/$VEILED/Note", VEILED_READER, "")).body, ["\"id\":\"n\""])
+    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/versions", VEILED_READER, "")).status == 403
+
+    // So is a grant, from the next request on and until it is taken back.
+    let grant = "{\"subject\":\"mallory\",\"role\":\"judge\"}"
+    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/grants", OWNER, grant)).status == 200
+    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", VEILED_FROM[1], "")).status == 200 && is_listed(mut b, VEILED, VEILED_FROM[1])
+    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/grants/take", OWNER, grant)).status == 200
+    assert is_veiled(mut b, Gate {}, VEILED, VEILED_FROM[1])
+
+    // Its name is taken, and whoever asks for it is told so.
+    assert web(mut b, Gate {}, sent("POST /automatons", VEILED_FROM[1], veiled_source(VEILED, false)?)).status == 409
+
+    // A version that says nothing of it is for everyone, and the one after that for its own callers again.
+    let open = std.json.encode(EvolveBody { base_version: 1, source: veiled_source(VEILED, false)? })
+    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/evolve", OWNER, open)).status == 200
+    for headers in VEILED_FROM {
+        assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", headers, "")).status == 200 && is_listed(mut b, VEILED, headers)
+        assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/surfaces/about", headers, "")).status == 200
+    }
+    let closed = std.json.encode(EvolveBody { base_version: 2, source: hidden })
+    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/evolve", OWNER, closed)).status == 200
+    for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, VEILED, headers) && !is_listed(mut b, VEILED, headers) }
+    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", VEILED_SCRIBE, "")).status == 200
+
+    // Retired, it is still nothing to them, while one for everyone is gone.
+    assert web(mut a, Gate {}, sent("DELETE /automatons/$VEILED", OWNER, "")).status == 200
+    assert web(mut a, Gate {}, sent("DELETE /automatons/$UNVEILED", OWNER, "")).status == 200
+    for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, VEILED, headers) }
+    assert web(mut b, Gate {}, sent("GET /automatons/$UNVEILED/sheet", "", "")).status == 410
+}
+
+/// What a real connection is told, head and body, with `name` written as the name that no automaton has.
+priv fn veiled_swap(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, line: str, headers: str, name: str) -> str needs { Outside } fails { std.sys.IoError } {
+    let (head, body) = swap(mut s, jobs, done, client, sending(line.replace("@", name), headers, []))?
+    "$head${std.text.from_utf8_lossy(body.view_of())}".replace(name, ABSENT)
+}
+
+/// The header of a token with these claims, for a node whose tokens are signed with `k`.
+priv fn veiled_bearer(claims: str) -> str { "Authorization: Bearer ${token(HS256, "{\"exp\":4000000000,$claims}", "k")}" }
+
+test "a private automaton's pages, stream and socket are for its callers, and a new version says who those are" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-private-ws")?
+        defer std.r#test.TempDir.close(move dir)?
+        let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
+        let server = Server.open_bound(move engine, std.sys.Ipv4Addr.LOCALHOST, 0, Gate { jwt_secret: .Some("k") })?
+        defer Server.close(move server)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let hidden = veiled_source(VEILED, true)?
+        let rita = Caller { person: .Some("rita"), roles: ["owner"] }
+        assert server.engine.admit(hidden).status == 200
+        assert server.engine.put_page(VEILED, temper_sqldb.PageNote { name: "about" }, bytes("<p>about</p>"), .None, rita).status == 200
+        let mallory = veiled_bearer("\"sub\":\"mallory\",\"roles\":[\"admin\"]")
+        let lee = veiled_bearer("\"sub\":\"lee\",\"groups\":[\"lefts\"]")
+
+        // Head and body are those of a name that no automaton has: a page, the stream, a socket with a token and
+        // without, a file, a hook, and a method that the path does not take. None names a bundle.
+        let client = client_of(server)?
+        defer std.sys.Net.close_quiet(move client)
+        let asks: Vec<(str, str)> = [("GET /automatons/@/surfaces/about", "X-A: b"), ("GET /automatons/@/ws", "$UPGRADE\r\n$mallory"), ("GET /automatons/@/ws", UPGRADE), ("GET /automatons/@/ws?token=x", UPGRADE), ("POST /hooks/@/any", "X-A: b")]
+        for line in ["GET /automatons/@/surfaces/about", "GET /automatons/@/surface", "GET /automatons/@/surfaces", "GET /automatons/@/stream", "GET /automatons/@/Note('n')/$$value", "POST /automatons/@/sheet", "GET /automatons/@/sheet"] {
+            asks.push((line.clone(), mallory.clone()))
+        }
+        for (line, headers) in asks {
+            let got = veiled_swap(mut server, jobs, done, client, line, headers, VEILED)?
+            std.test.assert_eq("$line", got, veiled_swap(mut server, jobs, done, client, line, headers, ABSENT)?)
+            assert !got.contains("x-temper-bundle")
+        }
+
+        // Its own callers get the page, and a socket.
+        let page = swap(mut server, jobs, done, client, sending("GET /automatons/$VEILED/surfaces/about", lee, []))?
+        assert has(page.0, ["HTTP/1.1 200 ", "x-temper-bundle: "]) && page.1 == bytes("<p>about</p>")
+        let reader = client_of(server)?
+        defer std.sys.Net.close_quiet(move reader)
+        send_text(reader, sent("GET /automatons/$VEILED/ws", "$UPGRADE\r\n$lee", ""))?
+        assert has(hear_text(mut server, jobs, done, reader, "\"HELLO\"")?, ["HTTP/1.1 101 ", "\"app\":\"$VEILED\",\"version\":1,"])
+
+        // A version for everyone shows the page to anyone, and the socket stays. The next one is private and has no
+        // permit for lee's group: the page is gone for them, and so is the socket, as when a policy lets them read no more.
+        assert server.engine.evolve(VEILED, 1, veiled_source(VEILED, false)?, rita).status == 200
+        assert has(hear_text(mut server, jobs, done, reader, "\"EVOLVED\"")?, ["\"version\":2,"])
+        assert has(swap(mut server, jobs, done, client, sending("GET /automatons/$VEILED/surfaces/about", "X-A: b", []))?.0, ["HTTP/1.1 200 "])
+        let narrow = hidden.replace("@temper.statement(\"permit group(lefts) on Note read [title, mark, left]\")\n", "")
+        assert narrow != hidden && server.engine.evolve(VEILED, 2, narrow, rita).status == 200
+        assert has(hear_text(mut server, jobs, done, reader, "Not allowed any more")?, ["Not allowed any more"])
+        for headers in [lee.clone(), mallory.clone(), "X-A: b"] {
+            let got = veiled_swap(mut server, jobs, done, client, "GET /automatons/@/surfaces/about", headers, VEILED)?
+            std.test.assert_eq("as `$headers`", got, veiled_swap(mut server, jobs, done, client, "GET /automatons/@/surfaces/about", headers, ABSENT)?)
+        }
+    }
+}
+
+test "a private automaton of a tenant is not there for another tenant's token, nor for one of its own that it has no permit for" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-private-tenants")?
+        defer std.r#test.TempDir.close(move dir)?
+        let source = edited(fixture("album")?, "@temper.automaton(", "@temper.automaton(visibility: \"private\", ")
+        for at in stores_there()? {
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let run = std.enc.hex_str(std.sys.Random.bytes(4) ?? [0, 0, 0, 0])
+            let (ours, theirs) = ("mine$run", "yours$run")
+            let us = member(ask_run(mut a, 200, "", "POST /tenants", runners_word(), "{}").body, "tenant")
+            let them = member(ask_run(mut a, 200, "", "POST /tenants", runners_word(), "{}").body, "tenant")
+            let _ = ask_run(mut a, 200, "", "POST /tenants/$us/issuers", runners_word(), bind_body(ours, ",\"manages_apps\":true"))
+            let _ = ask_run(mut a, 200, "", "POST /tenants/$them/issuers", runners_word(), bind_body(theirs))
+            let ada = tenants_word(ours, "ada")
+            let app = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "make"), "{\"readable_name\":\"Album\"}").body, "app")
+            let _ = ask_run(mut a, 200, "", "POST /apps/$app/bundles", with_key(ada, "v1"), source)
+
+            // Whoever made it and whoever runs the node are never kept from it.
+            let _ = ask_run(mut a, 200, "", "GET /apps/$app/openapi.json", ada)
+            assert has(ask_run(mut a, 200, "", "GET /status", runners_word()).body, ["\"name\":\"$app\""])
+            // Another tenant's token, and one of this tenant's that holds nothing in it, are told what they are told of
+            // a name that no automaton has.
+            for word in [tenants_word(theirs, "eve"), tenants_word(ours, "bob")] {
+                for (line, body) in [("GET /apps/@/openapi.json", ""), ("GET /apps/@/surfaces", ""), ("POST /apps/@/sheet", ""), ("GET /tenants/$us/apps/@/tdata/Memo('m')", ""), ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}")] {
+                    let got = web(mut a, run_gate(), sent(line.replace("@", app), word, body.replace("@", app)))
+                    let none = web(mut a, run_gate(), sent(line.replace("@", "a${app[1..app.len()]}x"), word, body.replace("@", "a${app[1..app.len()]}x")))
+                    std.test.assert_eq("$line: ${got.body}", (got.status, member(got.body, "code")), (none.status, member(none.body, "code")))
+                    assert got.status == 404
+                }
+            }
+            // A grant in it is a permit's worth.
+            let grant = "{\"subject\":\"bob\",\"group\":\"staff\",\"issuer\":\"https://$ours.example\"}"
+            let _ = ask_run(mut a, 200, "", "POST /apps/$app/grants", runners_word(), grant)
+            let _ = ask_run(mut a, 200, "", "GET /apps/$app/openapi.json", tenants_word(ours, "bob"))
+            forget(at, [app])?
+        }
+    }
+}

@@ -409,3 +409,18 @@ impl Note {
     assert row.get("body") == Option.Some(temper_ir.Value.VStr(""))
     assert row.get("edits") == Option.Some(temper_ir.Value.VInt(0))
 }
+
+/// `notes.blood`, with this said of whom it is for.
+priv fn notes_for(src: str, said: str) -> str { src.replace("name: \"notes\"", "name: \"notes\", visibility: $said") }
+
+test "an automaton is for everyone unless it says that it is private, and only then is it another bundle" {
+    provide { std.sys.Host } {
+        let src = std.sys.Fs.read_text("fixtures/notes.blood")?
+        let .Ok(plain) = parse_spec(src, 1) else { std.test.fail_msg("notes.blood is not read"); return }
+        let .Ok(open) = parse_spec(notes_for(src, "\"public\""), 1) else { std.test.fail_msg("`public` is not read"); return }
+        let .Ok(closed) = parse_spec(notes_for(src, "\"private\""), 1) else { std.test.fail_msg("`private` is not read"); return }
+        assert !plain.is_private && !open.is_private && closed.is_private
+        assert temper_ir.bundle_hash(open) == temper_ir.bundle_hash(plain) && temper_ir.bundle_hash(closed) != temper_ir.bundle_hash(plain)
+        assert parse_spec(notes_for(src, "\"secret\""), 1).is_err() && parse_spec(notes_for(src, "true"), 1).is_err()
+    }
+}

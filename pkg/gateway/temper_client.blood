@@ -66,11 +66,14 @@ priv const SHAPE_MS: u64 = 10_000
 
 pub fn Shapes.new() -> Shapes { Shapes { known: [] } }
 
-/// The `components.schemas` of an automaton's OpenAPI document. One read before `after_ms` does not do.
-priv fn schemas_of(shapes: std.sync.Mutex<Shapes>, base: str, app: str, after_ms: u64) -> Option<str> needs { Abroad } {
+/// The `components.schemas` of an automaton's OpenAPI document. One read before `after_ms` does not do. `token` is
+/// that of the caller whose record the document is to explain, because a private automaton has one for its own callers
+/// alone. It says what the fields are and not what is in them, so one caller's read does for the next.
+priv fn schemas_of(shapes: std.sync.Mutex<Shapes>, base: str, app: str, after_ms: u64, token: Option<str>) -> Option<str> needs { Abroad } {
     let found: Option<Shape> = shapes.with { s => s.known.find { one => one.app == app } }
     if found is .Some(one) && one.read_ms >= after_ms { return .Some(one.schemas.clone()) }
-    let answer = ask("GET", "$base/apps/$app/openapi.json", [], [], READ_MS) catch { Unanswered { .. } => return .None }
+    let headers: Vec<(str, str)> = if token is .Some(theirs) { [("Authorization", "Bearer $theirs")] } else { [] }
+    let answer = ask("GET", "$base/apps/$app/openapi.json", headers, [], READ_MS) catch { Unanswered { .. } => return .None }
     if answer.status != 200 { return .None }
     let doc = std.json.Doc.parse_bytes(answer.body) catch { std.json.Bad { .. } => return .None }
     let schemas = doc.root().get("components")?.get("schemas")?.encode()
@@ -84,13 +87,13 @@ priv fn schemas_of(shapes: std.sync.Mutex<Shapes>, base: str, app: str, after_ms
 
 /// Read an automaton's document before anyone needs it. The automaton may not be there yet, and then the first read of
 /// one of its records asks again.
-pub fn learn_shape(shapes: std.sync.Mutex<Shapes>, base: str, app: str) -> bool needs { Abroad } { schemas_of(shapes, base, app, 0).is_some() }
+pub fn learn_shape(shapes: std.sync.Mutex<Shapes>, base: str, app: str) -> bool needs { Abroad } { schemas_of(shapes, base, app, 0, .None).is_some() }
 
 /// Read again the document of each automaton that has another version than when it was read.
 priv fn refresh_shapes(shapes: std.sync.Mutex<Shapes>, base: str, status: Status) needs { Abroad } {
     for a in status.automatons {
         let is_old = shapes.with { s => s.known.any { one => one.app == a.name && one.bundle != a.bundle_hash } }
-        if !is_old || schemas_of(shapes, base, a.name, elapsed_ms()).is_none() { continue }
+        if !is_old || schemas_of(shapes, base, a.name, elapsed_ms(), .None).is_none() { continue }
         shapes.with { s => { for one in mut s.known { if one.app == a.name { one.bundle = a.bundle_hash.clone() } } } }
     }
 }
@@ -123,7 +126,7 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
             let ms = if beyond.is_some() { patience_ms } else { READ_MS }
             let answer = ask("GET", url_of(base, key), headers, [], ms) catch { Unanswered { why } => return .Lost { why } }
             match answer.status {
-                200 => seen(shapes, base, key, answer.body),
+                200 => seen(shapes, base, key, answer.body, token),
                 404 => .Seen { snapshot: Snapshot { position: 0, body: "null" } },
                 status => .Refused { status, body: refusal(answer.body) },
             }
@@ -131,7 +134,7 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
         .Move { key, token, name, input, once } => {
             let headers: Vec<(str, str)> = [("Authorization", "Bearer $token"), ("Content-Type", "application/json"), ("Idempotency-Key", once.clone())]
             let answer = ask("POST", "${url_of(base, key)}/App.$name", headers, std.bytes.of_str(input), MOVE_MS) catch { Unanswered { why } => return .Lost { why } }
-            if answer.status >= 200 && answer.status < 300 { seen(shapes, base, key, answer.body) } else { .Refused { status: answer.status, body: refusal(answer.body) } }
+            if answer.status >= 200 && answer.status < 300 { seen(shapes, base, key, answer.body, token) } else { .Refused { status: answer.status, body: refusal(answer.body) } }
         },
         .Look => {
             let answer = ask("GET", "$base/status", [], [], READ_MS) catch { Unanswered { why } => return .Lost { why } }
@@ -150,13 +153,13 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
 /// Every part of a key is checked by `is_id` before it gets here, so none can end the quotes.
 priv fn url_of(base: str, key: Key) -> str { "$base/apps/${key.app}/tdata/${key.record}('${key.id}')" }
 
-/// The record in an answer, as the browsers read it.
-priv fn seen(shapes: std.sync.Mutex<Shapes>, base: str, key: Key, body: Vec<u8>) -> Reply needs { Abroad } {
+/// The record in an answer to a call with this token, as the browsers read it.
+priv fn seen(shapes: std.sync.Mutex<Shapes>, base: str, key: Key, body: Vec<u8>, token: str) -> Reply needs { Abroad } {
     let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return .Lost { why: "Temper's answer is not JSON" } }
     if !doc.root().is_object() { return .Lost { why: "Temper's answer is not a JSON object" } }
-    let schemas = schemas_of(shapes, base, key.app, 0) ?? ""
+    let schemas = schemas_of(shapes, base, key.app, 0, .Some(token.clone())) ?? ""
     if !knows_fields(schemas, key.record, doc.root()) {
-        schemas = schemas_of(shapes, base, key.app, std.u64.saturating_sub(elapsed_ms(), SHAPE_MS)) ?? ""
+        schemas = schemas_of(shapes, base, key.app, std.u64.saturating_sub(elapsed_ms(), SHAPE_MS), .Some(token.clone())) ?? ""
         // Fields sent as they came would be read as no fields at all, so say what is missing instead.
         if schemas.is_empty() { return .Lost { why: "Temper does not say what the fields of ${key.app} are" } }
     }
