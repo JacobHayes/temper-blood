@@ -1,0 +1,58 @@
+/// A `fail` that is under more than one `if`: it refuses the move when all of them hold.
+namespace temper_serve
+
+priv const GATES: str = "@temper.automaton(name: \"gates\", roles: [\"owner\"])
+@temper.statement(\"permit role(owner) on automaton propose\")
+@temper.statement(\"permit role(owner) on automaton deploy\")
+@temper.statement(\"permit role(owner) on Gate moves [open, pass]\")
+@temper.statement(\"permit role(owner) on Gate read *\")
+
+pub enum GateState {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Gate {
+    pub state: GateState,
+    pub count: i64,
+}
+
+@derive(temper.Transitions)
+impl Gate {
+    @temper.action
+    pub fn open() -> Gate {
+        Gate { state: GateState.Open, count: 0 }
+    }
+
+    @temper.action
+    pub fn pass(mut self, kind: String, n: i64) {
+        if kind == \"a\" {
+            if n > 3 {
+                fail \"Too many of a.\"
+            }
+        } else if kind == \"b\" {
+            fail \"No b passes.\"
+        }
+        self.count = self.count + n
+    }
+}
+"
+
+priv fn gate_passes(mut e: Engine, kind: str, n: i64) -> u64 needs { Outside } {
+    make(mut e, Place { app: "gates", record: "Gate", id: "g" }, "pass", "", "{\"kind\":\"$kind\",\"n\":$n}").status
+}
+
+test "a fail under several ifs refuses the move when all of them hold, and no other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        assert e.admit(GATES).status == 200
+        assert make(mut e, Place { app: "gates", record: "Gate", id: "g" }, "open", "", "{}").status == 200
+        std.test.assert_eq("a within its bound", gate_passes(mut e, "a", 2), 200)
+        assert gate_passes(mut e, "a", 5) >= 400 && gate_passes(mut e, "b", 1) >= 400
+        std.test.assert_eq("another kind, over a's bound", gate_passes(mut e, "c", 9), 200)
+        let shown = e.ask(Place { app: "gates", record: "Gate", id: "g" }, .Read { caller: owner() }).body
+        assert has(shown, ["\"count\":11"])
+    }
+}

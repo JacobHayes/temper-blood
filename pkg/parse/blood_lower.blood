@@ -1708,9 +1708,11 @@ priv fn bl_lower_first_move(
             },
             .If { cond, then_block, else_branch, pos } => {
                 if else_branch.is_none() && bl_block_fail_msg(then_block) is .Some(msg) {
+                    bl_check_fail_block(then_block, env, pos)?
                     let g = bl_lower_negated_guard(mut l, cond, env, pos)?
                     guards.push(temper_ir.GuardCheck { expr: g, message: msg })
                 } else {
+                    bl_hoist_fails(mut l, cond, then_block, else_branch, .None, env, pos, mut guards, false)?
                     deferred_stmts.push(stmt.clone())
                 }
             },
@@ -2077,6 +2079,7 @@ priv fn bl_lower_action_stmts(
             },
             .If { cond, then_block, else_branch, pos } => {
                 if else_branch.is_none() && bl_block_fail_msg(then_block) is .Some(msg) {
+                    bl_check_fail_block(then_block, env, pos)?
                     let branches = bl_split_or(cond)
                     for br in branches {
                         if bl_extract_status_neq(br, env) is .Some(allowed) {
@@ -2087,6 +2090,7 @@ priv fn bl_lower_action_stmts(
                         }
                     }
                 } else {
+                    bl_hoist_fails(mut l, cond, then_block, else_branch, .None, env, pos, mut guards, true)?
                     let cond_id = bl_lower_expr(mut l, cond, env, pos)?
                     let then_st: Option<temper_ir.ExprId> = .None
                     let then_fields = Map.new<str, temper_ir.ExprId>()
@@ -2198,11 +2202,68 @@ priv fn bl_lower_action_stmts(
                     }
                 }
             },
-            .Return { .. } => {},
+            // One that ends the body changes nothing. One before that would leave out what follows it, and it does not.
+            .Return { pos, .. } => if !(stmts[stmts.len() - 1] is .Return { pos: last, .. } && last.line == pos.line && last.col == pos.col) { fail wrong(pos, NO_EARLY_RETURN) },
             .Fail { pos, .. } => fail wrong(pos, "unconditional `fail` in action body"),
         }
     }
 }
+
+/// Refuse a `fail` whose text is a value of the move. What a refusal says is fixed when the automaton is admitted, so a
+/// variable there would be told to the caller by its name and not by what it holds.
+priv fn bl_check_fail_text(expr: BExpr, env: BExprEnv, pos: Pos) fails { ParseError } {
+    let named: Option<str> = match expr {
+        .Ident(name) => if env.inputs.contains(name) || env.locals.contains(name) || env.has_field(name) { .Some(name.clone()) } else { .None },
+        .FieldAccess { base: .Ident("self"), field } => .Some("self.$field"),
+        _ => .None,
+    }
+    if named is .Some(name) {
+        fail wrong(pos, "`fail $name` would refuse with the word `$name`, not with what it holds: the text of a `fail` is fixed when the automaton is admitted. Write each one out, `if <case> { fail \"...\" }`")
+    }
+}
+
+/// `bl_check_fail_text` for a block that is one `fail`.
+priv fn bl_check_fail_block(blk: BBlock, env: BExprEnv, pos: Pos) fails { ParseError } {
+    if blk.stmts.len() == 1 && blk.stmts[0] is .Fail { expr, pos: at } { bl_check_fail_text(expr, env, at)? }
+    if blk.stmts.is_empty() && blk.tail_expr is .Some(.Fail(expr)) { bl_check_fail_text(expr, env, pos)? }
+}
+
+priv fn bl_both(under: Option<BExpr>, cond: BExpr) -> BExpr {
+    match under { .Some(outer) => .Binary { op: .And, left: outer.clone(), right: cond.clone() }, .None => cond.clone() }
+}
+
+/// Make a guard of every `fail` under an `if`, however deep: the move is refused when all the conditions that lead to it
+/// hold, as they are before the move changes anything. `no_return` refuses a `return` on the way, which an action can't do.
+priv fn bl_hoist_fails(
+    mut l: BLower, cond: BExpr, then_block: BBlock, else_branch: Option<BElseBranch>, under: Option<BExpr>, env: BExprEnv, pos: Pos,
+    mut guards: Vec<temper_ir.GuardCheck>, no_return: bool,
+) fails { ParseError } {
+    bl_hoist_block_fails(mut l, then_block, bl_both(under, cond), env, pos, mut guards, no_return)?
+    let otherwise = bl_both(under, .Unary { op: .Not, expr: cond.clone() })
+    match else_branch {
+        .None => {},
+        .Some(.Block(blk)) => bl_hoist_block_fails(mut l, blk, otherwise, env, pos, mut guards, no_return)?,
+        .Some(.If { cond: next, then_block: then_next, else_branch: else_next }) => bl_hoist_fails(mut l, next, then_next, else_next, .Some(otherwise), env, pos, mut guards, no_return)?,
+    }
+}
+
+priv fn bl_hoist_block_fails(mut l: BLower, blk: BBlock, path: BExpr, env: BExprEnv, pos: Pos, mut guards: Vec<temper_ir.GuardCheck>, no_return: bool) fails { ParseError } {
+    let stmts = blk.stmts.clone()
+    if blk.tail_expr is .Some(te) { stmts.push(if te is .Fail(expr) { .Fail { expr: expr.clone(), pos } } else { bl_tail_expr_to_stmt(te, pos) }) }
+    for stmt in stmts {
+        match stmt {
+            .Fail { expr, pos: at } => {
+                bl_check_fail_text(expr, env, at)?
+                guards.push(temper_ir.GuardCheck { expr: bl_lower_negated_guard(mut l, path, env, at)?, message: bl_fail_expr_msg(expr) })
+            },
+            .If { cond, then_block, else_branch, pos: at } => bl_hoist_fails(mut l, cond, then_block, else_branch, .Some(path.clone()), env, at, mut guards, no_return)?,
+            .Return { pos: at, .. } => if no_return { fail wrong(at, NO_EARLY_RETURN) },
+            _ => {},
+        }
+    }
+}
+
+priv const NO_EARLY_RETURN: str = "an action can't `return` early: everything in its body is one change, so what should not happen in this case goes in an `else`"
 
 priv fn bl_collect_branch_assigns(
     mut l: BLower,

@@ -48,3 +48,12 @@ test "a policy term that can't be read is repeated with the names that could sta
     let told = told_of(TOLD_NOTES.replace("@temper.permit(\"person\")", "@temper.permit(\"self.text == owner_of(1)\")"))
     assert told.message.contains("self.text == owner_of(1)") && told.message.contains("is_sealed")
 }
+
+test "a fail that would say a variable's name, and a return that would be passed over, are not admitted" {
+    let sealing = "pub fn seal(mut self) { self.state = NoteState.Sealed }"
+    assert parse_spec(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { if why != \"\" { fail \"Not now.\" }\n self.state = NoteState.Sealed }"), 1) is .Ok(_)
+    let told = told_of(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { if why != \"\" { fail why }\n self.state = NoteState.Sealed }"))
+    assert told.line > 1 && told.message.contains("why")
+    let early = told_of(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { if why != \"\" { self.text = why\n return }\n self.state = NoteState.Sealed }"))
+    assert early.line > 1
+}
