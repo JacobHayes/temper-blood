@@ -1,0 +1,24 @@
+/// What an automaton is told when another one would not take its message.
+namespace temper_serve
+
+/// `crier`, whose move for a message that was not taken keeps why.
+priv fn told_why_crier() -> str {
+    CRIER.replace("pub untold: i64,", "pub untold: i64,\n    pub why: String,\n    pub code: String,")
+        .replace("told: 0, untold: 0 }", "told: 0, untold: 0, why: \"\", code: \"\" }")
+        .replace("pub fn not_told(mut self) {", "pub fn not_told(mut self, why: String, code: String) {\n        self.why = why\n        self.code = code")
+}
+
+test "the move that hears a message was not taken is told why, as a caller would have been" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        assert e.admit(IMPORTED_TALLY).status == 200 && e.admit(told_why_crier()).status == 200
+        assert make(mut e, crier("c"), "open", "", "{}").status == 200
+        // There is no such tally to hear it.
+        assert make(mut e, crier("c"), "cry", "", "{\"to\":\"nobody\",\"what\":\"hello\"}").status == 200
+        pass(mut e, 2_000)
+        let kept = look(mut e, crier("c"))
+        assert has(kept, ["\"untold\":1"]) && !kept.contains("\"why\":\"\"") && !kept.contains("\"code\":\"\"")
+    }
+}

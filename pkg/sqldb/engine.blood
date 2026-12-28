@@ -154,7 +154,19 @@ priv fn allow(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<t
     if is_on_its_account(ctx) {
         decided = decided.or(decide_as(app, live, past, record, move_name, row, app_ctx(app, ctx.now_ms, ctx.cause, ctx.own_id))?)
     }
-    if decided is .Deny { reason } { fail refusal(.PolicyDenied, reason, move_name) }
+    if decided is .Deny { reason } { fail refusal(.PolicyDenied, if reason == temper_policy.NO_PERMIT { not_for(record, move_name, ctx) } else { reason.clone() }, move_name) }
+}
+
+/// What a caller is told whom no permit lets make a move: the move, and the roles they hold, which are theirs to know.
+priv fn not_for(record: str, move_name: str, ctx: temper_ir.Ctx) -> str {
+    let held = if ctx.roles.is_empty() { "They hold no role in this automaton." } else { "The roles they hold (${std.text.join(ctx.roles, ", ")}) do not let them make it." }
+    "NoMatchingPermit: `$record.$move_name` is not for this caller. $held"
+}
+
+/// A refusal's reason as a plain sentence, without the word that says which kind it is.
+pub fn plain_why(reason: str) -> str {
+    for kind in ["NoMatchingPermit: ", "ExplicitForbid: "] { if reason.starts_with(kind) { return reason[kind.len()..reason.len()].clone() } }
+    reason.clone()
 }
 
 /// Whether the automaton makes the move by itself, though in someone's name.
@@ -624,6 +636,17 @@ priv fn run_move<E>(here: Here, call: Call, ask: |SqlQuery| -> Vec<Vec<SqlParam>
     done
 }
 
+/// Forget the files of a record that its field names no more: the one it had before another was put there, and its
+/// last one once a move has left the field empty. So a record keeps the bytes of one file at most.
+fn Here.keep_one_file(here: Here, record: str, id: str, named: Option<view temper_ir.Value>) -> SqlQuery {
+    let w = here.about("DELETE FROM ${here.table("__blobs")}", record, id)
+    if named is .Some(.VStr(digest)) | .Some(.VSome(.VStr(digest))) {
+        w.push(" AND \"digest\" <> ")
+        w.bind(.Text(digest.clone()))
+    }
+    w.done()
+}
+
 /// The move that puts a file on a record: the one move of its type that takes one. `beside` is what else it takes.
 fn Here.upload_call(here: Here, record: str, id: str, body: Vec<u8>, ctx: temper_ir.Ctx, key: Option<str>, beside: Vec<temper_ir.FieldVal>) -> Call fails { StoreError } {
     let rec = here.record(record)?
@@ -717,6 +740,7 @@ priv fn run_all<E>(
         let mail: Vec<Letter> = []
         if made is .Some(m) {
             for q in here.write(rec, work, m, stored.is_none(), mut mail) { let _ = ask(q)? }
+            if rec.file_field() is .Some(field) { let _ = ask(here.keep_one_file(rec.name, work.id, m.outcome.next_row.get(field)))? }
             for q in here.tell(subscribers, rec, m, work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
             moved.push((rec.name.clone(), work.id.clone()))
             if hooks.is_none() { hooks = .Some(read_hooks(ask(here.hooks())?)?) }

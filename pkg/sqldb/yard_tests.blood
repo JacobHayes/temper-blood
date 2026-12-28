@@ -57,14 +57,14 @@ test "a schedule goes on until it is cancelled, whatever becomes of its moves" {
     }
 }
 
-test "a file is kept with the move that takes it, and only under its own record" {
+test "a file is kept with the move that takes it, only under its own record, and until another takes its place" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
         let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/album.blood")?))?
         defer s.close()
         assert std.text.join(files_story(mut s)?, "\n") == FILES_TOLD
-        assert look(mut s, "SELECT record_id, length(body) FROM __blobs ORDER BY rowid")? == ["p|300000", "p|0"]
+        assert look(mut s, "SELECT record_id, length(body) FROM __blobs ORDER BY rowid")? == ["p|0"]
         // Bytes that something else put in their place are nobody's file.
         let _ = s.db.exec("DELETE FROM __blobs")?
         assert outcome(try s.read_file("Photo", "p", staff(9_000))) == "NoFile picture"
@@ -96,7 +96,7 @@ priv fn files_story(mut s: SqliteAppStore) -> Vec<str> needs { std.sys.Fs } fail
     said
 }
 
-priv const FILES_TOLD: str = "NotFound show\nNoFile picture\nInputRefused picture\nPolicyDenied show\nNoFilePath Memo\n2 false 2 true\nConflict k\ntrue\nPolicyDenied picture\nPolicyDenied picture\n0\np true 300000, p false 0"
+priv const FILES_TOLD: str = "NotFound show\nNoFile picture\nInputRefused picture\nPolicyDenied show\nNoFilePath Memo\n2 false 2 true\nConflict k\ntrue\nPolicyDenied picture\nPolicyDenied picture\n0\np false 0"
 
 priv fn hook(id: str, records: Vec<str>) -> Webhook { Webhook { id: id.clone(), url: "https://$id.test/", secret_key: "k", records: records.clone(), asked_by: "{\"who\":\"$id\"}" } }
 

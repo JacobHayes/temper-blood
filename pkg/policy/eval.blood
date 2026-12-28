@@ -13,7 +13,10 @@ pub fn Decision.or(a: Decision, b: Decision) -> Decision {
     if a.is_allowed() { a.clone() } else { b.clone() }
 }
 
-priv fn no_permit() -> Decision { .Deny { reason: "NoMatchingPermit: nothing lets this caller do this." } }
+priv fn no_permit() -> Decision { .Deny { reason: NO_PERMIT } }
+
+/// What a caller whom no permit lets is told, where nothing more can be said of what they asked.
+pub const NO_PERMIT: str = "NoMatchingPermit: nothing lets this caller do this."
 
 /// What a capped agent is told of a change, so that nobody looks for the permit that is missing: there is one, and it
 /// does not count.

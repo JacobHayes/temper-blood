@@ -116,11 +116,11 @@ pub struct Answer {
     pub headers: Vec<(str, str)> = [],
 }
 
-/// Why something is not done. `reason` and `why` are the same sentence, and `names` is the move, field or rule it is
+/// Why something is not done. `why` is `reason` as a plain sentence, without the word that says which kind of refusal it is, and `names` is the move, field or rule it is
 /// about. `more` is what this kind of refusal says besides.
 priv fn problem(retryable: bool, code: str, reason: str, names: str, more: Vec<(str, str)> = []) -> str {
     let members: Vec<(str, str)> = [
-        ("ok", "false"), ("retryable", "$retryable"), ("reason", std.json.encode(reason)), ("code", std.json.encode(code)), ("names", std.json.encode(names)), ("why", std.json.encode(reason)),
+        ("ok", "false"), ("retryable", "$retryable"), ("reason", std.json.encode(reason)), ("code", std.json.encode(code)), ("names", std.json.encode(names)), ("why", std.json.encode(temper_sqldb.plain_why(reason))),
     ]
     members.append_cloned(more)
     object(members)

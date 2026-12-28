@@ -799,7 +799,7 @@ priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Eff
     let name = effect_name(app, x)
     let told = x.kind is .TellApp
     // Its automaton listens no more, and what `app` holds of it is put right.
-    if told && !e.listens(app, tenant, x) { e.settle(app, x, .Refused, "{}"); return }
+    if told && !e.listens(app, tenant, x) { e.settle(app, x, .Refused, why_json("it listens no more", "refused")); return }
     let answer = if e.not_of(tenant, x.target) is .Some(apart) { apart } else {
         e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 } })
     }
@@ -809,8 +809,17 @@ priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Eff
         return
     }
     if answer.status != 200 { e.troubles.push("$name: its message to ${place.name()} was refused: ${answer.body}") }
-    e.settle(app, x, if answer.status == 200 { .Applied } else { .Refused }, "{}")
+    if answer.status == 200 { e.settle(app, x, .Applied, "{}"); return }
+    // The move that hears of it is told why, in whichever of the inputs `why` and `code` it takes.
+    let (why, code): (str, str) = match (try std.json.Doc.parse(answer.body)) {
+        .Ok(doc) => (doc.root().get("why").and_then({ move n => n.as_str() }).unwrap_or(""), doc.root().get("code").and_then({ move n => n.as_str() }).unwrap_or("refused")),
+        .Err(_) => ("", "refused"),
+    }
+    e.settle(app, x, .Refused, why_json(why, code))
 }
+
+/// What a move is told of something that was refused: `why` in words, and the `code` a caller would have been answered.
+priv fn why_json(why: str, code: str) -> str { "{\"why\":${std.json.encode(why)},\"code\":${std.json.encode(code)}}" }
 
 priv fn Engine.call_out(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
     // Whoever had it before may have made the call, and this egress is not to be called twice.

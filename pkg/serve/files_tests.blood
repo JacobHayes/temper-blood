@@ -124,7 +124,7 @@ test "only a file's own path takes a file, and openapi.json says where that is" 
         assert turned_back("PUT ${picture_of("p")} HTTP/1.1\r\nContent-Length: ${FILE_MAX + 1}\r\n\r\n") == 413
         assert turned_back("POST /apps/album/Photo('p')/App.show HTTP/1.1\r\nContent-Length: $FILE_MAX\r\n\r\n") == 413
         assert a.admit(source).status == 200
-        assert web(mut a, Gate {}, sent("POST /apps/album/Photo('p')/App.open", STAFF, "{\"title\":\"sea\"}")).status == 200
+        assert web(mut a, Gate {}, sent("POST /apps/album/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
         // Naming a file that another record has would show it to whoever may read this one.
         let named = web(mut a, Gate {}, sent("POST /apps/album/Photo('p')/App.show", STAFF, "{\"picture\":\"${hex_sha256([1])}\"}"))
         assert named.status == 400 && has(named.body, ["Send its bytes with PUT"])
@@ -135,5 +135,36 @@ test "only a file's own path takes a file, and openapi.json says where that is" 
         let of_file = paths.split("Photo('{id}')/$$value").len() - 1
         assert of_file == 2 && !paths.contains("Memo('{id}')/$$value") && !paths.contains("App.show") && paths.contains("App.shut")
         assert has(paths, ["album.Photo.file", "album.Photo.put_file", "Repr-Digest", "\"format\":\"binary\""])
+    }
+}
+
+/// How many files the store has for the photo `p`.
+priv fn files_kept(mut e: Engine) -> u64 needs { Outside } {
+    let .Some(i) = e.place_of("album") else { return 99 }
+    let .Some(rec) = e.loaded[i].admitted.app.find_record("Photo") else { return 99 }
+    match (try e.sizes_of(i, rec.clone(), ["p"])) { .Ok(sizes) => sizes.len(), .Err(_) => 99 }
+}
+
+test "a record keeps the bytes of the file it names, and of no other" {
+    // A photo whose picture can be taken down again.
+    let album = provide { std.sys.Host } { fixture("album")? }
+    let source = album.replace("moves [open, show, shut]", "moves [open, show, shut, bare]")
+        .replace("    @temper.action\n    pub fn shut(mut self) {", "    @temper.action\n    pub fn bare(mut self) {\n        self.picture = None\n    }\n\n    @temper.action\n    pub fn shut(mut self) {")
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        let admitted = e.admit(source)
+        std.test.assert_eq(admitted.body, admitted.status, 200)
+        assert web(mut e, Gate {}, sent("POST /apps/album/tdata/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
+        for (key, picture) in [("k1", "sunset"), ("k2", "dawn")] {
+            assert web(mut e, Gate {}, sent("PUT ${picture_of("p")}", "$STAFF\r\nIdempotency-Key: $key", picture)).status == 200
+            // The one before it is gone with the field's name for it.
+            std.test.assert_eq("after $picture", files_kept(mut e), 1)
+        }
+        assert has(web(mut e, Gate {}, sent("GET /apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"size\":4"])
+        assert web(mut e, Gate {}, sent("POST /apps/album/tdata/Photo('p')/App.bare", "$STAFF\r\nIdempotency-Key: o2", "{}")).status == 200
+        std.test.assert_eq("once the field is empty", files_kept(mut e), 0)
+        assert has(web(mut e, Gate {}, sent("GET /apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"picture\":null"])
     }
 }
