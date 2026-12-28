@@ -6,6 +6,7 @@ priv const BELLS: str = "@temper.automaton(name: \"bells\", roles: [\"owner\", \
 @temper.statement(\"permit role(owner) on automaton propose\")
 @temper.statement(\"permit role(owner) on automaton deploy\")
 @temper.statement(\"permit role(ringer) on Bell moves [hang, ring]\")
+@temper.statement(\"permit automaton on Bell moves [missed]\")
 @temper.statement(\"permit person on Bell read *\")
 
 pub enum BellState {
@@ -13,10 +14,13 @@ pub enum BellState {
 }
 
 @derive(temper.Entity)
-@temper.timer(name: \"soon\", action: \"ring\")
+@temper.timer(name: \"soon\", action: \"ring\", refused: \"missed\")
 pub struct Bell {
     pub state: BellState,
     pub rings: i64,
+    pub misses: i64,
+    pub why: String,
+    pub code: String,
 }
 
 @derive(temper.Transitions)
@@ -24,12 +28,19 @@ impl Bell {
     @temper.action
     pub fn hang() -> Bell {
         temper.arm_timer(\"soon\", seconds(2))
-        Bell { state: BellState.Hung, rings: 0 }
+        Bell { state: BellState.Hung, rings: 0, misses: 0, why: \"\", code: \"\" }
     }
 
     @temper.action
     pub fn ring(mut self) {
         self.rings = self.rings + 1
+    }
+
+    @temper.action
+    pub fn missed(mut self, why: String, code: String) {
+        self.misses = self.misses + 1
+        self.why = why
+        self.code = code
     }
 }
 "
@@ -64,6 +75,11 @@ test "a timer fires with what whoever armed it holds then, and says so if that i
         // The role is taken back between the move that armed it and the time it is due.
         std.test.assert_eq("once they lost it", going_on_rings(mut e, gate, "b2", leave_token(""), "/automatons/bells/grants/take"), "0")
         assert !e.take_troubles().is_empty()
+        // The record itself says that it did not ring, by the move its timer names for that, and only then.
+        for (id, misses) in [("b1", "0"), ("b2", "1")] { assert has(web(mut e, gate, sent("GET /automatons/bells/Bell/$id", leave_token(""), "")).body, ["\"misses\":$misses"]) }
+        // The record that was told of it holds why, as the node's troubles do.
+        let told = web(mut e, gate, sent("GET /automatons/bells/Bell/b2", leave_token(""), "")).body
+        assert has(told, ["\"code\":\"not_allowed\""]) && !told.contains("\"why\":\"\"")
         assert web(mut e, gate, sent("POST /automatons/bells/grants", owner, ringer)).status == 200
 
         // An agent's timer goes on while the record behind its token names its person, and held to what the token says.

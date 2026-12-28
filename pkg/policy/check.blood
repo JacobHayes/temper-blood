@@ -273,7 +273,10 @@ priv fn check_modules(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr) {
 // ---- Moves, their follow-ons and timers
 
 priv fn check_wiring(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, r: temper_ir.RecordIr) {
-    for t in r.timers { check_move(mut out, r, t.fires, "Timer `${t.name}`") }
+    for t in r.timers {
+        check_move(mut out, r, t.fires, "Timer `${t.name}`")
+        if t.refused is .Some(told) { check_move(mut out, r, told, "Timer `${t.name}`") }
+    }
     for t in r.status_timers {
         check_move(mut out, r, t.fires, "Timer `${t.name}`")
         if !r.statuses.contains(t.while_in) {

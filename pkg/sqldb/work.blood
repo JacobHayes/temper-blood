@@ -246,7 +246,24 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
         ctx: here.going_on(rows[0][2], now_ms, .ByTimer, t.id, t.stands)?, timer_taken: true,
     }
     let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, work, move stored, { q => ask(q)? })?
-    .Some(work.worked(ran))
+    let done = work.worked(ran)
+    // A timer that names a move for this has it made by the automaton itself, so the record says what did not happen.
+    if ran.refused is .Some(why) && rec.timers.find({ d => t.key == "timer/${d.name}" }) is .Some(d) && d.refused is .Some(told) {
+        let again = read_first(rec, ask(here.load(rec, t.id, true))?)?
+        // The move is told why, in whichever of the inputs `why` and `code` it takes.
+        let heard_why = "{\"why\":${std.json.encode(why.reason)},\"code\":${std.json.encode(told_code(why.code))}}"
+        let telling = Work { record: t.record.clone(), id: t.id.clone(), moves: [(told.clone(), stored_inputs(rec, told, heard_why))], ctx: app_ctx(here.app, now_ms, .ByTimer, t.id), timer_taken: true }
+        let heard = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, telling, move again, { q => ask(q)? })?
+        let said = telling.worked(heard)
+        done.made = said.made
+        done.notes.append_cloned(said.notes)
+    }
+    .Some(done)
+}
+
+/// The code a caller would have been answered with, for the move that hears of a refusal.
+priv fn told_code(code: RefusalCode) -> str {
+    match code { .PolicyDenied => "not_allowed", .GuardRefused => "guard", .RuleRefused => "rule", .NotFound | .PlaceRefused => "wrong_status", _ => "refused" }
 }
 
 fn Work.worked(w: Work, ran: Ran) -> Worked {

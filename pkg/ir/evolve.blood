@@ -517,6 +517,7 @@ priv fn timer_digest(t: TimerDecl, exprs: Vec<str>) -> str {
         .WaitFromRecord(wait) => put_expr(mut c, wait, exprs),
         .CronAt { schedule, zone } => { put_str(mut c, "cron"); put_str(mut c, schedule); put_str(mut c, zone) },
     }
+    if t.refused is .Some(told) { put_str(mut c, "refused"); put_str(mut c, told) }
     finish(c)
 }
 

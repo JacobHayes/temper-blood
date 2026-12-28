@@ -1235,7 +1235,9 @@ priv fn bl_lower_entity(
                 if z != "UTC" { fail wrong(a.pos, "`@temper.cron` only supports `UTC` zone, not `$z`") }
             }
             if temper_ir.cron_trouble(sched) is .Some(why) { fail wrong(a.pos, why) }
-            timers.push(temper_ir.TimerDecl { name: tname, fires: fires.clone(), when: .CronAt { schedule: sched, zone: "UTC" } })
+            let refused: Option<str> = match battr_named(a, "refused") { .Some(v) => bval_as_name(v), .None => .None }
+            if refused is .Some(told) { callback_moves.insert(told.clone()) }
+            timers.push(temper_ir.TimerDecl { name: tname, fires: fires.clone(), when: .CronAt { schedule: sched, zone: "UTC" }, refused })
             callback_moves.insert(fires)
         } else if battr_is2(a, "temper", "status_timer") {
             let tname = match battr_named(a, "name") { .Some(v) => bval_as_name(v) ?? "", .None => "" }
@@ -1264,7 +1266,9 @@ priv fn bl_lower_entity(
                 },
                 .None => .WaitFor,
             }
-            timers.push(temper_ir.TimerDecl { name: tname, fires: fires.clone(), when })
+            let refused: Option<str> = match battr_named(a, "refused") { .Some(v) => bval_as_name(v), .None => .None }
+            if refused is .Some(told) { callback_moves.insert(told.clone()) }
+            timers.push(temper_ir.TimerDecl { name: tname, fires: fires.clone(), when, refused })
             callback_moves.insert(fires)
         }
     }

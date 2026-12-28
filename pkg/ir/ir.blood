@@ -210,7 +210,12 @@ pub enum MarkIr {
 
 /// A timer a move arms by name with `ArmTimer`.
 @derive(Eq, Hash, Show)
-pub struct TimerDecl { pub name: str, pub fires: str, pub when: TimerWhen = .WaitFor }
+pub struct TimerDecl {
+    pub name: str, pub fires: str, pub when: TimerWhen = .WaitFor,
+    /// The move the automaton makes itself when the timer's own move is refused, as when whoever armed it may make it
+    /// no more.
+    pub refused: Option<str> = .None,
+}
 
 @derive(Eq, Hash, Show)
 pub enum TimerWhen {
