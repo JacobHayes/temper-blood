@@ -122,7 +122,7 @@ priv fn run_make<E>(dialect: Dialect, a: Automaton, key: str, ask: |SqlQuery| ->
     let by_name = made_query(dialect, a, "readable_name", a.readable_name)
     by_name.push(" AND NOT \"deleted\"")
     if !ask(by_name.done())?.is_empty() { return .NameTaken }
-    if !run_put<E>(dialect, a, .None, .None, { q => ask(q)? })? { return .NameTaken }
+    if !run_put<E>(dialect, a, .None, .None, [], { q => ask(q)? })? { return .NameTaken }
     let w = Writer { dialect }
     w.push("UPDATE ${registry_table(dialect)} SET \"made_key\" = ")
     w.bind(.Text(key.clone()))

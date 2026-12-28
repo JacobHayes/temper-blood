@@ -251,7 +251,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 
 | Request | Answer |
 | --- | --- |
-| `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version` and `surface_version` |
+| `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]` |
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
 | `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name |
@@ -262,12 +262,16 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /automatons/<name>/ws` | The same moves over a WebSocket, with what the caller may read of each record, and each new version and page |
 | `POST /automatons/<name>/surface` | The automaton's page, as it is. 200 with its `surface_version`, or 403 unless the caller may deploy the automaton |
 | `GET /automatons/<name>/surface` | That page, with its version in `X-Temper-Surface-Version`. 404 if there is none |
+| `POST /automatons/<name>/surfaces/<page>?title=<text>&kind=<page or widget>` | One more page of the automaton, under a name of up to 32 small letters, digits, `-` and `_`, in place of the one of that name. `kind` says whether it is opened by itself or put in a frame, and is `page` if left out. 200 with `{"ok","automaton","page","version"}`, 400 for a name, a `title` (128 bytes) or a `kind` that can't be one, 409 `too_many_pages` past 16 of them, or 403 as for `/surface` |
+| `GET /automatons/<name>/surfaces/<page>` | That page, as for `/surface`. 404 `no_such_page` if there is none. The gateway has it at `/apps/<name>/pages/<page>`, beside the automaton's own at `/apps/<name>/ui/` |
+| `GET /automatons/<name>/surfaces` | `{"ok","automaton","surface_version","pages":[{"name","title","kind","content_type","version","updated_at"}]}`, by name, for anyone |
+| `DELETE /automatons/<name>/surfaces/<page>` | Take the page away. 200, 403 as for `/surface`, or 404 |
 | `GET /automatons/<name>/policies/temporal` | The rules put on the running automaton, each with who asked for it and what it means in words. 403 unless the caller may change them |
 | `POST /automatons/<name>/policies/temporal` | `{"statement","id"}`, where `id` may be left out. 200 with the rule, 400 for one that is not such a rule, or 403 |
 | `DELETE /automatons/<name>/policies/temporal/<id>` | Take the rule off. 200, 403 or 404 |
-| `GET /automatons/<name>/versions` | `{"ok","automaton","current_version","versions":[{"version","bundle_hash","admitted_at","surface_version","source"}]}`, first to last. 403 unless the caller may deploy the automaton |
-| `POST /automatons/<name>/rewind` | `{"target_version"}`. Deploy that version's source again, as the version after the last. As for `/evolve`, and 404 if there was no such version |
-| `POST /automatons/<name>/replicate` | `{"new_name"}`. Deploy the same source and page as version 1 of another automaton. 200 with the proofs, 400 for a name that can't be one, 409 for one that is taken, or 403 unless the caller may deploy the automaton |
+| `GET /automatons/<name>/versions` | `{"ok","automaton","current_version","versions":[{"version","bundle_hash","admitted_at","surface_version","pages","source"}]}`, first to last. `surface_version` and `pages` are what it had when it came. 403 unless the caller may deploy the automaton |
+| `POST /automatons/<name>/rewind` | `{"target_version"}`. Deploy that version's source again, as the version after the last. The pages stay as they are. As for `/evolve`, and 404 if there was no such version |
+| `POST /automatons/<name>/replicate` | `{"new_name"}`. Deploy the same source and pages as version 1 of another automaton. 200 with the proofs, 400 for a name that can't be one, 409 for one that is taken, or 403 unless the caller may deploy the automaton |
 | `GET /automatons/<name>/grants` | `{"ok","grants":[{"id","subject","issuer","kind","value","expiry_ms","granted_by","created_at"}]}`, of those that count now |
 | `POST /automatons/<name>/grants` and `/grants/take` | `{"subject","role","expiry","issuer"}`. Give someone a role or take it back. 200 with its `position`, 400, 403, 422, or 404 for one that is not held |
 | `GET /automatons/<name>/vault` | `{"ok","keys":[{"handle","version","updated_at"}]}`, and never what a key is |
@@ -406,9 +410,9 @@ A browser opens `ws://<node>/automatons/<name>/ws?token=<jwt>`, because a script
 
 Each message is one JSON object, by its `type`:
 
-- `HELLO` comes first, with `app`, `version`, `bundle_hash` and `surface_version` as they are then.
+- `HELLO` comes first, with `app`, `version`, `bundle_hash`, `surface_version` and `pages`, the named pages as `[{"name","version"}]`, as they are then.
 - `RECORD` is a move: `app`, `record`, `id`, `move`, `status`, `seq`, `at` in milliseconds, and `fields` as the move left them, only those the caller may read.
-- `EVOLVED` has what `HELLO` has, when the automaton has another version or another page. The socket stays open. A caller whom the new version lets read nothing gets a close instead.
+- `EVOLVED` has what `HELLO` has, when the automaton has another version or another page, or a named page is put there or taken away. A named page whose version is not what it was has changed, and one that is not in `pages` is gone. The socket stays open. A caller whom the new version lets read nothing gets a close instead.
 - `PONG` answers `{"type":"PING"}`, and `ERROR` answers anything else. Moves are made with a POST.
 
 A socket is pinged every 15 seconds and is cut off once it has said nothing for 45. A message may have 16 KiB. The close code is 1008 when the token has ended or the caller may not read any more, 4410 when the automaton is retired, and 1013 when the client should come again. As with the stream, what was missed while nobody was connected is not said.
@@ -524,4 +528,5 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - What a module gives is checked when it runs. One that is written for the envelope is not checked against its contract when it is deployed. Tests in a module's source are not run.
 - `--module-runner-url` does not build modules: its runner has a directory of its own.
 - The gateway sends everyone who follows a record what its reader may read of it. Where some callers may read more of a record than others, the reader should be one that Temper refuses it, so that each socket is sent its own caller's part.
-- Anyone may `GET` a surface. A page that is not for everyone should not hold what is private, and read it from the records instead.
+- Anyone may `GET` a surface and a named page, and the list of them. A page that is not for everyone should not hold what is private, and read it from the records instead.
+- A page is at most 8 MiB, or 1 MiB through the gateway, and an automaton has 16 named pages at most. A named page's version goes up each time it is put there, but not by one: the automaton's named pages count together, so that no page has one number twice, also not one that was taken away and came back.

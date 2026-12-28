@@ -221,6 +221,71 @@ test "a database and a registry of the version before get what they lack when th
     }
 }
 
+/// The registry's tables as they were before automatons had named pages, with `album` and the page it shows.
+priv fn registry_before_pages(dir: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let old = bsqlite.Database.open_rw("$dir/_registry.db")?
+    defer old.close()
+    let _ = old.exec(create_registry(.Sqlite))?
+    for (name, kind) in later_columns(.Sqlite) { if !(name is "pages" | "pages_version") { let _ = old.exec("ALTER TABLE __temper_automatons ADD COLUMN \"$name\" $kind")? } }
+    let _ = old.exec("CREATE TABLE \"__versions\" (\"name\" TEXT NOT NULL, \"version\" BIGINT NOT NULL, \"bundle_hash\" TEXT NOT NULL, \"source\" TEXT NOT NULL, \"modules\" TEXT NOT NULL, \"admitted_at\" BIGINT NOT NULL, \"surface_version\" BIGINT NOT NULL, PRIMARY KEY (\"name\", \"version\"))")?
+    let _ = old.exec("INSERT INTO __temper_automatons (\"name\", \"version\", \"bundle_hash\", \"spec_source\", \"admitted_at\", \"deleted\", \"surface\", \"surface_type\", \"surface_version\", \"surface_at\") VALUES ('album', 2, 'c', 's2', 6, 0, '<p>old', 'text/html', 3, 9)")?
+    let _ = old.exec("INSERT INTO \"__versions\" VALUES ('album', 1, 'b', 's1', '{}', 5, 0)")?
+    let _ = old.exec("INSERT INTO \"__versions\" VALUES ('album', 2, 'c', 's2', '{}', 6, 3)")?
+}
+
+test "a registry from before named pages opens with the page and the versions it had, and takes named pages" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        registry_before_pages(dir.path())?
+        // Opened twice, as by a node that starts again.
+        for _ in 0..2 {
+            let r = SqliteRegistry.open(dir.path())?
+            defer r.close()
+            assert r.find("album")? == .Some(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "s2", admitted_at: 6, surface_version: 3 })
+            assert r.surface("album")? == .Some(Surface { body: "<p>old", content_type: "text/html", version: 3, updated_at: 9 })
+            assert [(v.version, v.surface_version, v.pages.len()) for v in r.versions("album")?] == [(1, 0, 0), (2, 3, 0)]
+            assert r.pages("album")?.is_empty() && r.page("album", "clock")?.is_none()
+        }
+        let r = SqliteRegistry.open(dir.path())?
+        defer r.close()
+        assert pages_story(mut r)? == PAGES_STORY
+    }
+}
+
+priv const PAGES_STORY: str = "1 2 3 | clock:3 settings:2 | clock widget Clock text/css b{} 3 30 | 3 3 | v3 clock:3 settings:2 | gone again | settings:2 | clock:5 | full | copy clock:1 settings:2 <p>s | none none none"
+
+priv fn put_at(put: PagePut) -> u64 { if put is .At { version } { version } else { 0 } }
+
+priv fn at_words(pages: Vec<PageAt>) -> str { std.text.join(["${p.name}:${p.version}" for p in pages], " ") }
+
+/// Named pages are put on `album`, which has a page already, and one is put again and taken away. They stay through a
+/// new version, a new automaton may bring some, and they go with the automaton.
+priv fn pages_story(mut r: SqliteRegistry) -> str needs { std.sys.Fs } fails { StoreError } {
+    let clock = PageNote { name: "clock", title: "Clock", kind: .Widget }
+    let said: Vec<str> = ["${put_at(r.put_page("album", clock, "<p>1", "text/html", 20)?)} ${put_at(r.put_page("album", PageNote { name: "settings" }, "<p>s", "text/html", 21)?)} ${put_at(r.put_page("album", clock, "b{}", "text/css", 30)?)}"]
+    said.push(at_words(r.find("album")?.map({ move a => a.pages.clone() }) ?? []))
+    if r.page("album", "clock")? is .Some(it) { said.push("${it.note.name} ${it.note.kind.word()} ${it.note.title} ${it.surface.content_type} ${it.surface.body} ${it.surface.version} ${it.surface.updated_at}") }
+    // The page that the automaton shows is as it was, and the list has no bodies.
+    said.push("${r.surface("album")?.map({ move it => it.version }) ?? 0} ${r.find("album")?.map({ move a => a.surface_version }) ?? 0}")
+    assert r.pages("album")? == [PageListed { note: clock.clone(), content_type: "text/css", version: 3, updated_at: 30 }, PageListed { note: PageNote { name: "settings" }, content_type: "text/html", version: 2, updated_at: 21 }]
+    let _ = r.put(Automaton { name: "album", version: 3, bundle_hash: "d", spec_source: "s3", admitted_at: 7 }, .Some(2))?
+    said.push("v3 ${at_words(r.versions("album", .Some(3))?[0].pages)}")
+    // One that is taken away is gone, and comes back with a number it never had.
+    said.push("${if r.drop_page("album", "clock")? { "gone" } else { "there" }} ${if r.drop_page("album", "clock")? || r.drop_page("nobody", "clock")? { "twice" } else { "again" }}")
+    said.push(at_words(r.standing("album")?.map({ move a => a.pages.clone() }) ?? []))
+    said.push("clock:${put_at(r.put_page("album", clock, "<p>2", "text/html", 40)?)}")
+    for i in 0..PAGES_MAX { let _ = r.put_page("album", PageNote { name: "p$i" }, "x", "text/html", 41)? }
+    said.push(if r.pages("album")?.len() == PAGES_MAX && r.put_page("album", PageNote { name: "more" }, "x", "text/html", 42)? == .TooMany && r.put_page("album", clock, "<p>3", "text/html", 43)? is .At { .. } { "full" } else { "not full" })
+    for i in 0..PAGES_MAX { let _ = r.drop_page("album", "p$i")? }
+    // A new automaton may come with pages, and one that is not there takes none.
+    let _ = r.put(Automaton { name: "copy", version: 1, bundle_hash: "d", spec_source: "s3", admitted_at: 50 }, .None, .None, r.whole_pages("album")?)?
+    said.push("copy ${at_words(r.find("copy")?.map({ move a => a.pages.clone() }) ?? [])} ${r.page("copy", "settings")?.map({ move it => it.surface.body.clone() }) ?? ""}")
+    let _ = r.put(Automaton { name: "album", version: 3, bundle_hash: "d", spec_source: "", admitted_at: 8, deleted: true }, .Some(3))?
+    said.push("${if r.pages("album")?.is_empty() && r.page("album", "settings")?.is_none() { "none" } else { "some" }} ${if r.find("album")?.map({ move a => a.pages.is_empty() }) ?? false { "none" } else { "some" }} ${if r.put_page("album", clock, "x", "text/html", 60)? == .NoAutomaton && r.put_page("nobody", clock, "x", "text/html", 60)? == .NoAutomaton { "none" } else { "some" }}")
+    std.text.join(said, " | ")
+}
+
 /// A surface is put on `album` twice, stays through a new version, and goes with the automaton.
 priv fn surface_story(mut r: SqliteRegistry) -> str needs { std.sys.Fs } fails { StoreError } {
     let said: Vec<str> = [if r.surface("album")?.is_none() { "none" } else { "one" }]
@@ -285,6 +350,28 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
             assert r.surface("album")? == .Some(Surface { body: "<p>2", content_type: "text/html", version: 2, updated_at: 21 })
             assert !r.put(Automaton { name: "album", version: 2, bundle_hash: "b", spec_source: "s", admitted_at: 5, tenant: "f00d" }, .Some(1))?
             assert r.find("album")? == .Some(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "s", admitted_at: 5, tenant: "arni", surface_version: 2 })
+        }
+        {
+            let conn = pg.connect(config)?
+            let r = PgRegistry.open(move conn)?
+            defer r.close()
+            for name in ["album", "copy"] { for table in [registry_table(.Postgres), versions_table(.Postgres), pages_table(.Postgres)] { let _ = ask_server(mut r.conn, bare("DELETE FROM $table WHERE \"name\" = '$name'"))? } }
+            assert r.put(Automaton { name: "album", version: 1, bundle_hash: "b", spec_source: "s", admitted_at: 5 }, .None)?
+            let clock = PageNote { name: "clock", title: "Clöck", kind: .Widget }
+            assert r.put_page("album", clock, "<p>1", "text/html", 20)? == .At { version: 1 } && r.put_page("album", PageNote { name: "settings" }, "<p>s", "text/html", 21)? == .At { version: 2 }
+            assert r.put_page("album", clock, "<p>é", "text/css", 30)? == .At { version: 3 } && r.put_page("nobody", clock, "x", "text/html", 30)? == .NoAutomaton
+            assert r.page("album", "clock")? == .Some(Page { note: clock.clone(), surface: Surface { body: "<p>é", content_type: "text/css", version: 3, updated_at: 30 } }) && r.surface("album")?.is_none()
+            assert r.pages("album")? == [PageListed { note: clock.clone(), content_type: "text/css", version: 3, updated_at: 30 }, PageListed { note: PageNote { name: "settings" }, content_type: "text/html", version: 2, updated_at: 21 }]
+            assert r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "s", admitted_at: 6 }, .Some(1))?
+            assert at_words(r.versions("album", .Some(1))?[0].pages) == "" && at_words(r.versions("album", .Some(2))?[0].pages) == "clock:3 settings:2"
+            assert r.put(Automaton { name: "copy", version: 1, bundle_hash: "c", spec_source: "s", admitted_at: 50 }, .None, .None, r.whole_pages("album")?)?
+            assert at_words(r.find("copy")?.map({ move a => a.pages.clone() }) ?? []) == "clock:1 settings:2" && r.page("copy", "clock")?.map({ move it => it.surface.body.clone() }) == .Some("<p>é")
+            assert r.drop_page("album", "clock")? && !r.drop_page("album", "clock")? && r.put_page("album", clock, "<p>2", "text/html", 40)? == .At { version: 5 }
+            for i in 0..PAGES_MAX - 2 { let _ = r.put_page("album", PageNote { name: "p$i" }, "x", "text/html", 41)? }
+            assert r.put_page("album", PageNote { name: "more" }, "x", "text/html", 42)? == .TooMany && r.pages("album")?.len() == PAGES_MAX
+            assert r.put(Automaton { name: "album", version: 2, bundle_hash: "c", spec_source: "", admitted_at: 8, deleted: true }, .Some(2))?
+            assert r.pages("album")?.is_empty() && r.find("album")?.map({ move a => a.pages.is_empty() }) == .Some(true) && r.pages("copy")?.len() == 2
+            for name in ["album", "copy"] { for table in [registry_table(.Postgres), versions_table(.Postgres), pages_table(.Postgres)] { let _ = ask_server(mut r.conn, bare("DELETE FROM $table WHERE \"name\" = '$name'"))? } }
         }
         for name in ["yard", "album", "notes"] { clear(config, name)? }
     }

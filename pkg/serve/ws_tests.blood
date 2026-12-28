@@ -144,6 +144,17 @@ test "a socket is for those who may read, hears of moves and versions, and is le
         let part = hear_text(mut server, jobs, done, other, "}}")?
         assert has(part, ["\"fields\":{\"place\":\"Waiting\",\"label\":\"tea\",\"weight\":1}"]) && !part.contains("secret")
 
+        // A named page that is put there or taken away is told with the versions of them all, and the automaton's is the same.
+        let rita = Caller { person: .Some("rita"), roles: ["owner"] }
+        assert has(opened, ["\"surface_version\":0,\"pages\":[]}"])
+        assert server.engine.put_page("inbox", temper_sqldb.PageNote { name: "clock", kind: .Widget }, bytes("<p>"), .None, rita).status == 200
+        assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["{\"type\":\"EVOLVED\",\"app\":\"inbox\",\"version\":1,", "\"surface_version\":0,\"pages\":[{\"name\":\"clock\",\"version\":1}]}"])
+        assert server.engine.put_page("inbox", temper_sqldb.PageNote { name: "about" }, bytes("<p>"), .None, rita).status == 200
+        assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["\"pages\":[{\"name\":\"about\",\"version\":2},{\"name\":\"clock\",\"version\":1}]}"])
+        assert server.engine.drop_page("inbox", "clock", rita).status == 200
+        assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["\"pages\":[{\"name\":\"about\",\"version\":2}]}"])
+        let _ = hear_text(mut server, jobs, done, other, "\"version\":2}]}")?
+
         // A version that lets only staff read parcels: they hear of it, and lee's socket is closed.
         let v2 = edited(INBOX, "permit person on Parcel read", "permit role(owner) on Parcel read")
         assert server.engine.evolve("inbox", 1, v2, Caller { person: .Some("rita"), roles: ["owner"] }).status == 200

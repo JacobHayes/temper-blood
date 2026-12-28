@@ -154,5 +154,6 @@ pub fn evolved_text(a: Automaton) -> str {
         ("version", "${a.version}"),
         ("bundle_hash", std.json.encode(a.bundle_hash)),
         ("surface_version", "${a.surface}"),
+        ("pages", a.pages.clone()),
     ])
 }

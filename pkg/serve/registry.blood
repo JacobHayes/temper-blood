@@ -248,9 +248,10 @@ pub struct Proposal {
     priv by: Caller = Caller {},
     priv dialect: temper_sqldb.Dialect,
     priv now_ms: i64,
-    /// Whether it is a copy of another automaton, and that one's page. A copy never stands for one that is there already.
+    /// Whether it is a copy of another automaton, and that one's pages. A copy never stands for one that is there already.
     priv is_copy: bool = false,
     priv surface: Option<temper_sqldb.Surface> = .None,
+    priv pages: Vec<temper_sqldb.Page> = [],
     priv came: Came = .AsSource,
 }
 
@@ -265,6 +266,7 @@ pub struct Candidate {
     priv by: Caller,
     priv is_copy: bool,
     priv surface: Option<temper_sqldb.Surface>,
+    priv pages: Vec<temper_sqldb.Page>,
     priv came: Came,
     /// What a solver found, or `.None` if nobody has asked one.
     priv proofs: Option<Vec<temper_admit.SmtRecordProof>> = .None,
@@ -334,7 +336,7 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     }
     // One that was made for somebody is in the registry before its first version.
     let was: Option<u64> = if p.old is .Some(old) { .Some(old.version) } else if p.came is .AsBundle { .. } { .Some(0) } else { .None }
-    .Ok(Candidate { was, came: p.came.clone(), by: p.by.clone(), is_copy: p.is_copy, surface: p.surface.clone(), admitted, admit_ms, row })
+    .Ok(Candidate { was, came: p.came.clone(), by: p.by.clone(), is_copy: p.is_copy, surface: p.surface.clone(), pages: p.pages.clone(), admitted, admit_ms, row })
 }
 
 /// Deploy a version that was judged, or say why not.
@@ -378,7 +380,7 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
     }
     // Some disks take `Desk.db` and `desk.db` for one file, and a database may move to one.
     for a in e.stores.all()? { if a.name != name && std.text.eq_ignore_ascii_case(a.name, name) { return Answer.refuse(409, "the automaton ${a.name} is here already, and its name differs from $name only in its capitals") } }
-    if e.stores.put(c.row, .None, c.surface)? {
+    if e.stores.put(c.row, .None, c.surface, c.pages)? {
         e.keep(admitted, c.row)
         return deployed(admitted, c.admit_ms, proofs)
     }
@@ -415,24 +417,93 @@ pub fn Engine.put_surface(mut e: Engine, name: str, body: Vec<u8>, content_type:
     try {
         let i = e.load(name)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
-        let page = std.Vec.to_str(body) catch { std.Malformed { .. } => return Answer.refuse(400, "the surface is not UTF-8") }
-        // Postgres has no text with a zero byte.
-        if page.is_empty() || body.contains(0) { return Answer.refuse(400, "the surface is empty or has a zero byte") }
-        let kind = content_type ?? PAGE_TYPE
-        // Whoever asks for the page gets this among the headers.
-        if !fits_header(kind) { return bad_option("Content-Type", "`Content-Type` has a character that can't go in a header") }
+        let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
         let .Some(version) = e.stores.put_surface(name, page, kind, e.now().to_i64())? else { return no_automaton(name) }
         Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: name.clone(), surface_version: version }) }
     } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
 }
 
-/// The page the automaton shows. Anyone may ask for it, as for its sheet.
-pub fn Engine.surface(mut e: Engine, name: str) -> Result<temper_sqldb.Surface, Answer> needs { Outside } {
+/// The text of a page and what kind of file it is, as whoever puts it there sent them.
+priv fn page_in(body: Vec<u8>, content_type: Option<str>) -> Result<(str, str), Answer> {
+    let page = std.Vec.to_str(body) catch { std.Malformed { .. } => return .Err(Answer.refuse(400, "the surface is not UTF-8")) }
+    // Postgres has no text with a zero byte.
+    if page.is_empty() || body.contains(0) { return .Err(Answer.refuse(400, "the surface is empty or has a zero byte")) }
+    let kind = content_type ?? PAGE_TYPE
+    // Whoever asks for the page gets this among the headers.
+    if !fits_header(kind) { return .Err(bad_option("Content-Type", "`Content-Type` has a character that can't go in a header")) }
+    .Ok((page, kind.clone()))
+}
+
+/// The page the automaton shows, or its page of this name. Anyone may ask for it, as for its sheet.
+pub fn Engine.surface(mut e: Engine, name: str, page: Option<str> = .None) -> Result<temper_sqldb.Surface, Answer> needs { Outside } {
     try {
         let _ = e.load(name)?
-        let .Some(page) = e.stores.surface(name)? else { return .Err(Answer.refuse(404, "the automaton $name shows no surface yet")) }
-        .Ok(page)
+        if page is .Some(its) {
+            let .Some(found) = e.stores.page(name, its)? else { return .Err(no_page(name, its)) }
+            return .Ok(found.surface.clone())
+        }
+        let .Some(found) = e.stores.surface(name)? else { return .Err(Answer.refuse(404, "the automaton $name shows no surface yet")) }
+        .Ok(found)
     } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(name, why)) }
+}
+
+// ---- Named pages
+
+/// What a named page is called: a few small letters, digits, `-` and `_`, so that it goes in a path as it is.
+pub const PAGE_NAME_MAX: u64 = 32
+pub const PAGE_TITLE_MAX: u64 = 128
+
+pub fn is_page_name(text: str) -> bool {
+    !text.is_empty() && text.len() <= PAGE_NAME_MAX && std.bytes.of_str(text).all { b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' }
+}
+
+@derive(std.Json)
+priv struct PageNow { ok: bool = true, automaton: str, page: str, version: u64 }
+
+@derive(std.Json)
+priv struct PageGone { ok: bool = true, automaton: str, page: str }
+
+@derive(std.Json)
+priv struct ShownPage { name: str, title: str, kind: str, content_type: str, version: u64, updated_at: i64 }
+
+@derive(std.Json)
+priv struct PagesNow { ok: bool = true, automaton: str, surface_version: u64, pages: Vec<ShownPage> }
+
+priv fn no_page(name: str, page: str) -> Answer { coded(404, "no_such_page", "the automaton $name has no page `$page`") }
+
+/// Put a named page beside the one the automaton shows, or in place of its page of that name. As for `put_surface`,
+/// and an automaton has `PAGES_MAX` of them at most.
+pub fn Engine.put_page(mut e: Engine, name: str, note: temper_sqldb.PageNote, body: Vec<u8>, content_type: Option<str>, caller: Caller) -> Answer needs { Outside } {
+    try {
+        let i = e.load(name)?
+        if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
+        let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
+        match e.stores.put_page(name, note, page, kind, e.now().to_i64())? {
+            .At { version } => Answer { status: 200, body: std.json.encode(PageNow { automaton: name.clone(), page: note.name.clone(), version }) },
+            .NoAutomaton => no_automaton(name),
+            .TooMany => Refusal { status: 409, code: "too_many_pages", reason: "an automaton has ${temper_sqldb.PAGES_MAX} named pages at most", more: [("limit", "${temper_sqldb.PAGES_MAX}")] }.answer(),
+        }
+    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+}
+
+/// Take a named page away, for a caller who may deploy the automaton.
+pub fn Engine.drop_page(mut e: Engine, name: str, page: str, caller: Caller) -> Answer needs { Outside } {
+    try {
+        let i = e.load(name)?
+        if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
+        if !e.stores.drop_page(name, page)? { return no_page(name, page) }
+        Answer { status: 200, body: std.json.encode(PageGone { automaton: name.clone(), page: page.clone() }) }
+    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+}
+
+/// Which pages the automaton has. Anyone may ask, as for the pages themselves.
+pub fn Engine.pages(mut e: Engine, name: str) -> Answer needs { Outside } {
+    try {
+        let _ = e.load(name)?
+        let .Some(row) = e.stores.standing(name)? else { return no_automaton(name) }
+        let pages = [ShownPage { name: p.note.name.clone(), title: p.note.title.clone(), kind: p.note.kind.word(), content_type: p.content_type.clone(), version: p.version, updated_at: p.updated_at } for p in e.stores.pages(name)?]
+        Answer { status: 200, body: std.json.encode(PagesNow { automaton: name.clone(), surface_version: row.surface_version, pages }) }
+    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
 }
 
 // ---- Retiring

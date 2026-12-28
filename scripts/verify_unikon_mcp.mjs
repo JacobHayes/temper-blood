@@ -508,6 +508,21 @@ try {
     assert.equal((await does("find_app", { ask: "the shop" })).apps[0].interface, one.interface);
     await refuses("bad_input", "set_app_interface", { app: "shop", files: { "app.tsx": "export {}" } });
   });
+  await check("set_app_interface puts named pages beside the app's own, and inspect_app lists them", async () => {
+    const own = await does("inspect_app", { app: "shop", part: "surface" });
+    assert.deepEqual(own.pages, []);
+    const clock = await does("set_app_interface", { app: "shop", page: "clock", title: "Wall clöck & more", kind: "widget", files: { "index.html": "<b>tick</b>" } });
+    assert.equal(clock.page, "clock");
+    const settings = await does("set_app_interface", { app: "shop", page: "settings", files: { "index.html": "<b>set</b>" } });
+    assert.ok(settings.interface > clock.interface);
+    const now = await does("inspect_app", { app: "shop", part: "surface" });
+    assert.deepEqual(now.pages.map((p) => [p.name, p.title, p.kind, p.version]), [["clock", "Wall clöck & more", "widget", clock.interface], ["settings", "", "page", settings.interface]]);
+    assert.equal(now.page, own.page);
+    assert.equal(now.interface, own.interface);
+    assert.equal(await (await fetch(`${NODE}/automatons/shop/surfaces/clock`)).text(), "<b>tick</b>");
+    await refuses("bad_input", "set_app_interface", { app: "shop", title: "No page", files: { "index.html": "<p>" } });
+    await refuses("bad_input", "set_app_interface", { app: "shop", page: "clock", kind: "dialog", files: { "index.html": "<p>" } });
+  });
 
 
   // ---- The guides say what works: every app in them is made as it is written, and used

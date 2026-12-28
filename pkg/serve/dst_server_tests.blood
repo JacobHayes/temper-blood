@@ -185,6 +185,7 @@ priv fn key_columns(table: str) -> Vec<str> {
     if table.ends_with("__notices") { return ["hook", "record", "record_id", "seq"] }
     if table.ends_with("__temper_automatons") || table == "sim_schemas" { return ["name"] }
     if table.ends_with("__versions") { return ["name", "version"] }
+    if table.ends_with("__surfaces") { return ["name", "page"] }
     if table.ends_with("__sets") { return ["record"] }
     if table.ends_with("__changes") { return ["record", "record_id"] }
     if table.ends_with("__vault") { return ["handle"] }

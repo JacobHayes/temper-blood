@@ -8,7 +8,7 @@ namespace temper_sqldb
 /// `<automaton>:<record>:<id>:<seq>`, for each record that a transaction moved.
 priv const MOVED: str = "temper_events"
 
-/// `<automaton>:<version>:<surface version>`, for each automaton that was deployed, changed, retired or given a page.
+/// `<automaton>:<version>:<surface version>`, for each automaton that was deployed, changed, retired or given a page, or had a named page put there or taken away.
 priv const EVOLVED: str = "temper_evolved"
 
 /// Tell the listeners of `channel`, if the transaction commits. An id has at most 1,024 bytes and Postgres takes 8,000.

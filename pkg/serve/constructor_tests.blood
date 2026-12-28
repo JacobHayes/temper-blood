@@ -101,6 +101,92 @@ test "an automaton shows the last page its owner put there" {
     }
 }
 
+/// The head and the body of what a server answers to one request.
+priv fn asked(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, line: str, headers: str, body: Vec<u8>) -> (str, Vec<u8>) needs { Outside } fails { std.sys.IoError } {
+    swap(mut s, jobs, done, client, sending(line, headers, body))?
+}
+
+priv fn page_said(got: (str, Vec<u8>)) -> str { std.text.from_utf8_lossy(got.1).trim() }
+
+test "an automaton shows several pages, each under a name, beside the one it shows" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-pages")?
+        defer std.r#test.TempDir.close(move dir)?
+        let engine = Engine.open("a", .Files { dir: dir.path() }, Edges.none())?
+        let server = Server.open(move engine, 0)?
+        defer Server.close(move server)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.set_nonblocking(client, true)?
+        assert server.engine.admit(fixture("album")?, [], "t1").status == 200
+        let at: str = "/automatons/album/surfaces"
+
+        // There is none yet, and only who may deploy the automaton puts one there, as for the page it shows.
+        assert page_said(asked(mut server, jobs, done, client, "GET $at", "Host: h", [])?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":0,\"pages\":[]}"
+        assert has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["HTTP/1.1 404 "])
+        for (line, headers, body, status) in [
+            ("POST $at/clock", STAFF, bytes("<p>"), 403u64), ("DELETE $at/clock", STAFF, [], 403), ("POST $at/clock", OWNER, [], 400), ("POST $at/clock", OWNER, [60, 0], 400),
+            ("POST $at/Clock", OWNER, bytes("<p>"), 400), ("POST $at/a.b", OWNER, bytes("<p>"), 400), ("GET $at/a%2Fb", OWNER, [], 400), ("POST $at/${std.text.repeat("a", PAGE_NAME_MAX + 1)}", OWNER, bytes("<p>"), 400),
+            ("POST $at/clock?kind=dialog", OWNER, bytes("<p>"), 400), ("POST $at/clock?title=${std.text.repeat("t", PAGE_TITLE_MAX + 1)}", OWNER, bytes("<p>"), 400), ("POST $at/clock?title=a%0Ab", OWNER, bytes("<p>"), 400),
+            ("POST $at", OWNER, bytes("<p>"), 405), ("PUT $at/clock", OWNER, bytes("<p>"), 405), ("DELETE $at/clock", OWNER, [], 404),
+        ] {
+            let got = asked(mut server, jobs, done, client, line, headers, body)?
+            if !has(got.0, ["HTTP/1.1 $status "]) { std.test.fail_msg("$line: ${got.0}") }
+        }
+        assert has(page_said(asked(mut server, jobs, done, client, "GET $at", OWNER, [])?), ["\"pages\":[]"])
+
+        // Each has its own version, and says what a client needs to show it. A page may be as long as the one it shows.
+        let long: Vec<u8> = []
+        for _ in 0..BODY_MAX + 10 { long.push('x') }
+        assert page_said(asked(mut server, jobs, done, client, "POST $at/clock?kind=widget&title=Wall%20cl%C3%B6ck", OWNER, bytes("<b>1</b>"))?) == "{\"ok\":true,\"automaton\":\"album\",\"page\":\"clock\",\"version\":1}"
+        assert has(page_said(asked(mut server, jobs, done, client, "POST $at/settings", "$OWNER\r\nContent-Type: text/javascript", long)?), ["\"page\":\"settings\",\"version\":2"])
+        assert has(page_said(asked(mut server, jobs, done, client, "POST /tenants/t1/apps/album/surfaces/clock?kind=widget&title=Clock", OWNER, bytes("<b>2</b>"))?), ["\"page\":\"clock\",\"version\":3"])
+        for path in ["$at/clock", "/apps/album/surfaces/clock", "/tenants/t1/apps/album/surfaces/clock"] {
+            let (shown, page) = asked(mut server, jobs, done, client, "GET $path", "Host: h", [])?
+            assert has(shown, ["HTTP/1.1 200 OK\r\n", "\r\nContent-Type: text/html; charset=utf-8\r\n", "\r\nX-Temper-Surface-Version: 3\r\n"]) && page == bytes("<b>2</b>")
+        }
+        // To another tenant they are not there.
+        for line in ["GET /tenants/f00d/apps/album/surfaces/clock", "GET /tenants/f00d/apps/album/surfaces", "POST /tenants/f00d/apps/album/surfaces/clock", "DELETE /tenants/f00d/apps/album/surfaces/clock"] {
+            assert has(asked(mut server, jobs, done, client, line, OWNER, bytes("<p>"))?.0, ["HTTP/1.1 404 "])
+        }
+        let (shown, page) = asked(mut server, jobs, done, client, "GET $at/settings", "Host: h", [])?
+        assert has(shown, ["\r\nContent-Type: text/javascript\r\n", "\r\nX-Temper-Surface-Version: 2\r\n"]) && page == long
+        let list = page_said(asked(mut server, jobs, done, client, "GET $at", "Host: h", [])?)
+        assert has(list, ["\"surface_version\":0", "{\"name\":\"clock\",\"title\":\"Clock\",\"kind\":\"widget\",\"content_type\":\"text/html; charset=utf-8\",\"version\":3,", "{\"name\":\"settings\",\"title\":\"\",\"kind\":\"page\",\"content_type\":\"text/javascript\",\"version\":2,"]) && !list.contains("xxxx")
+        assert has(server.engine.status().body, ["\"surface_version\":0,\"pages\":[{\"name\":\"clock\",\"version\":3},{\"name\":\"settings\",\"version\":2}]"])
+
+        // The page the automaton shows is another, and neither changes the other.
+        assert has(asked(mut server, jobs, done, client, "GET /automatons/album/surface", OWNER, [])?.0, ["HTTP/1.1 404 "])
+        assert page_said(asked(mut server, jobs, done, client, "POST /automatons/album/surface", OWNER, bytes("<h1>"))?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":1}"
+        assert has(asked(mut server, jobs, done, client, "GET /automatons/album/surface", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 1\r\n"]) && has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 3\r\n"])
+        assert has(server.engine.status().body, ["\"surface_version\":1,\"pages\":[{\"name\":\"clock\",\"version\":3},"])
+
+        // One that is taken away is gone, and one that comes back has a number it never had.
+        assert page_said(asked(mut server, jobs, done, client, "DELETE $at/clock", OWNER, [])?) == "{\"ok\":true,\"automaton\":\"album\",\"page\":\"clock\"}"
+        assert has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["HTTP/1.1 404 "]) && has(asked(mut server, jobs, done, client, "DELETE $at/clock", OWNER, [])?.0, ["HTTP/1.1 404 "])
+        assert has(server.engine.status().body, ["\"pages\":[{\"name\":\"settings\",\"version\":2}]"])
+        assert has(page_said(asked(mut server, jobs, done, client, "POST $at/clock", OWNER, bytes("<b>3</b>"))?), ["\"page\":\"clock\",\"version\":5"])
+        assert has(page_said(asked(mut server, jobs, done, client, "GET $at", OWNER, [])?), ["{\"name\":\"clock\",\"title\":\"\",\"kind\":\"page\","])
+
+        // An automaton has so many and no more, and one that is there can still be put again.
+        for i in 2..temper_sqldb.PAGES_MAX { assert has(asked(mut server, jobs, done, client, "POST $at/p$i", OWNER, bytes("x"))?.0, ["HTTP/1.1 200 "]) }
+        let full = asked(mut server, jobs, done, client, "POST $at/more", OWNER, bytes("x"))?
+        assert has(full.0, ["HTTP/1.1 409 "]) && has(page_said(full), ["\"code\":\"too_many_pages\""])
+        assert has(asked(mut server, jobs, done, client, "POST $at/clock", OWNER, bytes("<b>4</b>"))?.0, ["HTTP/1.1 200 "]) && has(asked(mut server, jobs, done, client, "GET $at/more", OWNER, [])?.0, ["HTTP/1.1 404 "])
+
+        // A new version of the automaton keeps its pages, and one that is retired has none.
+        assert server.engine.evolve("album", 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
+        assert has(server.engine.status().body, ["\"version\":2", "{\"name\":\"settings\",\"version\":2}"]) && has(asked(mut server, jobs, done, client, "GET $at/settings", OWNER, [])?.0, ["HTTP/1.1 200 "])
+        assert server.engine.retire("album", owner()).status == 200
+        assert has(asked(mut server, jobs, done, client, "GET $at/settings", OWNER, [])?.0, ["HTTP/1.1 410 "]) && has(asked(mut server, jobs, done, client, "GET $at", OWNER, [])?.0, ["HTTP/1.1 410 "])
+        assert server.engine.stores.pages("album")?.is_empty()
+    }
+}
+
 test "a node that proves first refuses a rule that any values at all break" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let prover = temper_admit.Prover { solver: find_program(["cvc5"]) ?? "no solver on the PATH", checker: find_program(["carcara"]), scratch: std.sys.temp_dir() }

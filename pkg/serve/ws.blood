@@ -83,7 +83,7 @@ priv fn accept_key(key: str) -> str { std.enc.base64_str(std.crypto.sha1(std.byt
 
 /// What a socket was last told of its automaton.
 @derive(Eq, Show)
-priv struct Standing { version: u64, bundle_hash: str, surface_version: u64 }
+priv struct Standing { version: u64, bundle_hash: str, surface_version: u64, pages: Vec<temper_sqldb.PageAt> }
 
 /// What makes a watcher a socket.
 priv struct Socket {
@@ -132,7 +132,7 @@ priv fn Engine.stands(mut e: Engine, app: str) -> Result<Standing, Answer> needs
     let row = e.stores.standing(app) catch { why => return .Err(e.answer_for(app, why)) }
     let .Some(a) = row else { return .Err(no_automaton(app)) }
     if a.deleted { return .Err(Answer.refuse(410, "the automaton `$app` is retired")) }
-    .Ok(Standing { version: a.version, bundle_hash: a.bundle_hash.clone(), surface_version: a.surface_version })
+    .Ok(Standing { version: a.version, bundle_hash: a.bundle_hash.clone(), surface_version: a.surface_version, pages: a.pages.clone() })
 }
 
 priv fn standing_text(kind: str, app: str, at: Standing) -> str {
@@ -142,6 +142,7 @@ priv fn standing_text(kind: str, app: str, at: Standing) -> str {
         ("version", "${at.version}"),
         ("bundle_hash", std.json.encode(at.bundle_hash)),
         ("surface_version", "${at.surface_version}"),
+        ("pages", std.json.encode(at.pages)),
     ])
 }
 

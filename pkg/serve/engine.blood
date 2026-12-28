@@ -86,7 +86,7 @@ pub struct Health { ok: bool = true, node: str, automatons: Vec<str>, apps: Vec<
 pub struct Status { ok: bool = true, node: str, backend: str, automatons: Vec<Deployment> }
 
 @derive(Eq, Show, std.Json)
-pub struct Deployment { name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64 }
+pub struct Deployment { name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt> }
 
 /// Run a node called `name` over the databases of `backend`.
 pub fn Engine.open(name: str, move backend: Backend, move edges: Edges) -> Engine needs { Outside } fails { temper_sqldb.StoreError } {
@@ -237,7 +237,7 @@ pub fn Engine.ready(mut e: Engine) -> Answer needs { Outside } {
 
 pub fn Engine.status(mut e: Engine) -> Answer needs { Outside } {
     let all = e.stores.all() catch { why => return e.answer_for("the registry", why) }
-    let automatons = [Deployment { name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version } for a in all if !a.deleted && a.version > 0]
+    let automatons = [Deployment { name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in all if !a.deleted && a.version > 0]
     Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), automatons }) }
 }
 

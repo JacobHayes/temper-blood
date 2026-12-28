@@ -43,7 +43,7 @@ pub fn run_tool(t: Temper, links: Links, ask: Ask) -> str needs { Reach, std.tas
         "use_app" => { takes(args, ["app", "thing", "move", "id", "input", "many", "why"])?; use_app(t, ask, args)? },
         "construct_app" => { takes(args, ["temper", "why"])?; construct_app(t, links, ask.token, args)? },
         "evolve_app" => { takes(args, ["app", "base", "temper", "restore", "why"])?; evolve_app(t, links, ask.token, args)? },
-        "set_app_interface" => { takes(args, ["app", "files", "why"])?; set_app_interface(t, links, ask.token, args)? },
+        "set_app_interface" => { takes(args, ["app", "files", "page", "title", "kind", "why"])?; set_app_interface(t, links, ask.token, args)? },
         "construction_manual" => { takes(args, ["topic"])?; construction_manual(t, ask.token, args)? },
         "app_history" => { takes(args, ["app", "record", "thing", "versions", "limit", "cursor"])?; app_history(t, ask.token, args)? },
         "replicate_app" => { takes(args, ["from", "name", "why"])?; replicate_app(t, links, ask.token, args)? },
@@ -273,7 +273,8 @@ priv fn inspect_part(t: Temper, token: str, app: str, part: str) -> str needs { 
         },
         "surface" => {
             let page = t.ask(Call { path: "/automatons/$app/surface", token: token.clone() })?
-            object([("interface", if is_name(page.surface_version) { page.surface_version } else { "null" }), ("page", quoted(page.body)), ("next", quoted("Send a changed page whole with set_app_interface."))])
+            let named = doc_of(t.ask(Call { path: "/automatons/$app/surfaces", token: token.clone() })?.body)?
+            object([("interface", if is_name(page.surface_version) { page.surface_version } else { "null" }), ("page", quoted(page.body)), ("pages", member_of(named.root(), "pages")), ("next", quoted("Send a changed page whole with set_app_interface. pages are the named ones beside it."))])
         },
         "activity" => object([("activity", array(changes_in(t, token, shape_of(t, token, app)?)?)), ("next", quoted("Read a record with its thing and id."))]),
         _ => fail bad_input("There is no part $part here.", "The parts are sheet, temper, surface and activity."),
@@ -653,7 +654,15 @@ priv fn set_app_interface(t: Temper, links: Links, token: str, args: std.json.Do
     let .Some(file) = each.next(files) else { fail bad_input("This call sends no files.", how) }
     let page = file.value.as_str() ?? ""
     if !file.key_str().ends_with(".html") || page.is_empty() { fail bad_input("${file.key_str()} is not a built page.", how) }
-    let reply = t.ask(Call { method: "POST", path: "/automatons/$app/surface", token: token.clone(), headers: [("Content-Type", "text/html; charset=utf-8")], body: page, ms: CHANGE_MS })?
+    let headers: Vec<(str, str)> = [("Content-Type", "text/html; charset=utf-8")]
+    if said(args, "page")? is .Some(name) {
+        // Temper says what a page can be called and what kind it can be.
+        let path: str = "/automatons/$app/surfaces/${escaped(name)}?title=${escaped(said(args, "title")? ?? "")}&kind=${escaped(said(args, "kind")? ?? "page")}"
+        let doc = doc_of(t.ask(Call { method: "POST", path, token: token.clone(), headers, body: page, ms: CHANGE_MS })?.body)?
+        return object([("app", quoted(app)), ("page", quoted(name)), ("interface", member_of(doc.root(), "version")), ("next", quoted("The named page is in use beside the app's own. inspect_app part surface lists them."))])
+    }
+    if said(args, "title")?.is_some() || said(args, "kind")?.is_some() { fail bad_input("`title` and `kind` are about a named page.", "Send page: its name, or leave them out.") }
+    let reply = t.ask(Call { method: "POST", path: "/automatons/$app/surface", token: token.clone(), headers, body: page, ms: CHANGE_MS })?
     let doc = doc_of(reply.body)?
     let members: Vec<(str, str)> = [("app", quoted(app)), ("interface", member_of(doc.root(), "surface_version"))]
     if links.app_at(app) is .Some(url) { members.push(("url", quoted(url))) }

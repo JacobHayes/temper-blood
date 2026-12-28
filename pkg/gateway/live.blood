@@ -9,9 +9,9 @@ namespace temper_gateway
 priv const LOOK_MS: u64 = 1_500
 
 /// An automaton, as Temper's `/status` gives it. `surface` is the number of the page that Temper keeps for it, and 0 is
-/// no page.
+/// no page. `pages` is what Temper says of its named pages, as JSON.
 @derive(Eq, Show)
-pub struct Automaton { pub name: str, pub version: u64, pub bundle_hash: str, pub surface: u64, pub said: Vec<(str, str)> }
+pub struct Automaton { pub name: str, pub version: u64, pub bundle_hash: str, pub surface: u64, pub pages: str, pub said: Vec<(str, str)> }
 
 /// What Temper runs. `said` is what else the answer has, each member as JSON.
 @derive(Eq, Show)
@@ -55,6 +55,8 @@ pub fn Status.read(body: Vec<u8>) -> Option<Status> {
             version: count_in(one, "version") ?? 0,
             bundle_hash: text_in(one, "bundle_hash") ?? "",
             surface: count_in(one, "surface_version") ?? 0,
+            // A Temper from before named pages says nothing of them.
+            pages: if one.get("pages") is .Some(named) && named.is_array() { named.encode() } else { "[]" },
             said: members_of(one).filter { m => m.0 != "surface_version" },
         })
     }
@@ -64,7 +66,7 @@ pub fn Status.read(body: Vec<u8>) -> Option<Status> {
 /// Those that `old` has too, but not as they are now.
 pub fn Status.changed(now: Status, old: Status) -> Vec<Automaton> {
     now.automatons.filter { a => old.automatons.any { was =>
-        was.name == a.name && (was.version != a.version || was.bundle_hash != a.bundle_hash || was.surface != a.surface)
+        was.name == a.name && (was.version != a.version || was.bundle_hash != a.bundle_hash || was.surface != a.surface || was.pages != a.pages)
     } }
 }
 
@@ -150,8 +152,13 @@ priv fn Gateway.take_status(mut g: Gateway, status: Status) needs { std.sys.Cloc
 
 // ---- Pages
 
-/// Start on a request for the page of an automaton that has no directory of its own. False if this is no such request.
+/// Start on a request for the page of an automaton that has no directory of its own, or for one of an automaton's
+/// named pages, which are at `/apps/<name>/pages/<page>`. False if this is no such request.
 fn Gateway.serve_surface(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { Loop } {
+    if r.method == "GET" && parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "pages" && is_id(parts[4]) && !parts[4].contains(".") && g.known_as(parts[2]) is .Some(name) {
+        g.pass(i, Request { query: "", ..r.clone() }, "/automatons/${g.temper_name(name)}/surfaces/${parts[4]}", false)
+        return true
+    }
     if r.method != "GET" || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "ui" || g.ui_dir(parts[2]).is_some() { return false }
     let .Some(name) = g.known_as(parts[2]) else { return false }
     // It is one file, which draws whatever paths it has.
@@ -233,8 +240,8 @@ priv fn Gateway.for_temper(g: Gateway, body: Vec<u8>) -> Vec<u8> {
 /// which methods each of them takes.
 priv fn is_kept(rest: Vec<str>) -> bool {
     match rest.len() {
-        1 => rest[0] is "grants" | "vault" | "webhooks" | "versions" | "rewind" | "replicate",
-        2 => rest[0] is "vault" | "webhooks" || (rest[0] == "grants" && rest[1] == "take") || (rest[0] == "policies" && rest[1] == "temporal"),
+        1 => rest[0] is "grants" | "vault" | "webhooks" | "versions" | "rewind" | "replicate" | "surfaces",
+        2 => rest[0] is "vault" | "webhooks" | "surfaces" || (rest[0] == "grants" && rest[1] == "take") || (rest[0] == "policies" && rest[1] == "temporal"),
         3 => rest[0] == "policies" && rest[1] == "temporal",
         _ => false,
     }
@@ -260,7 +267,7 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
         return .None
     }
     if kept {
-        g.pass(i, r, "/automatons/$app/${std.text.join(under, "/")}", writes && what is "rewind" | "replicate")
+        g.pass(i, r, "/automatons/$app/${std.text.join(under, "/")}", (writes && what is "rewind" | "replicate") || (what == "surfaces" && r.method != "GET"))
         return .None
     }
     if parts.len() != 5 { return .Some(Answer.refuse(404, "no such path")) }

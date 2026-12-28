@@ -30,6 +30,11 @@ pub struct Automaton {
     pub maker: str = "",
     /// Whether it does no work by itself until it is served again. Requests go on as ever.
     pub held: bool = false,
+    /// Its named pages by name, each with its version. Only `put_page` and `drop_page` change them.
+    pub pages: Vec<PageAt> = [],
+    /// How often a named page was put there or taken away. A page's version is what this was then, so no page has
+    /// one number twice, even if it goes and comes back.
+    pub pages_version: u64 = 0,
 }
 
 /// Where an automaton's own log stands: how many changes of the automaton itself there were, from 0, and the hash of the
@@ -41,9 +46,41 @@ pub struct Standing { pub position: u64, pub chain_head: str }
 @derive(Eq, Show)
 pub struct Surface { pub body: str, pub content_type: str, pub version: u64, pub updated_at: i64 }
 
-/// A version of an automaton, as it was admitted. `surface_version` is the page it had when it came.
+/// The most named pages an automaton has.
+pub const PAGES_MAX: u64 = 16
+
+/// Whether a named page is one to open by itself, or one that another page puts in a frame.
+@derive(Copy, Eq, Show)
+pub enum PageKind { Page, Widget }
+
+pub fn PageKind.word(k: PageKind) -> str { match k { .Page => "page", .Widget => "widget" } }
+
+pub fn PageKind.read(word: str) -> Option<PageKind> { match word { "page" => .Some(.Page), "widget" => .Some(.Widget), _ => .None } }
+
+/// A named page of an automaton and its version.
+@derive(Eq, Show, std.Json)
+pub struct PageAt { pub name: str, pub version: u64 }
+
+/// What whoever puts a named page there says of it, for a client that shows it.
 @derive(Eq, Show)
-pub struct Version { pub version: u64, pub bundle_hash: str, pub source: str, pub modules: str, pub admitted_at: i64, pub surface_version: u64 }
+pub struct PageNote { pub name: str, pub title: str = "", pub kind: PageKind = .Page }
+
+/// A named page without its body.
+@derive(Eq, Show)
+pub struct PageListed { pub note: PageNote, pub content_type: str, pub version: u64, pub updated_at: i64 }
+
+/// A named page.
+@derive(Eq, Show)
+pub struct Page { pub note: PageNote, pub surface: Surface }
+
+/// What became of a named page that was to be put there.
+@derive(Copy, Eq, Show)
+pub enum PagePut { At { version: u64 }, NoAutomaton, TooMany }
+
+/// A version of an automaton, as it was admitted. `surface_version` is the page it had when it came, and `pages` are
+/// the named ones.
+@derive(Eq, Show)
+pub struct Version { pub version: u64, pub bundle_hash: str, pub source: str, pub modules: str, pub admitted_at: i64, pub surface_version: u64, pub pages: Vec<PageAt> = [] }
 
 pub linear struct SqliteRegistry { priv db: bsqlite.Database }
 
@@ -67,8 +104,8 @@ priv fn create_versions(dialect: Dialect) -> str {
 /// Copy the version that stands, of every automaton or of one, into the versions. One that is there stays as it is.
 priv fn keep_versions(dialect: Dialect, only: Option<str>) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("INSERT INTO ${versions_table(dialect)} (\"name\", \"version\", \"bundle_hash\", \"source\", \"modules\", \"admitted_at\", \"surface_version\")")
-    w.push(" SELECT \"name\", \"version\", \"bundle_hash\", \"spec_source\", \"modules\", \"admitted_at\", \"surface_version\" FROM ${registry_table(dialect)} WHERE NOT \"deleted\" AND \"version\" > 0")
+    w.push("INSERT INTO ${versions_table(dialect)} (\"name\", \"version\", \"bundle_hash\", \"source\", \"modules\", \"admitted_at\", \"surface_version\", \"pages\")")
+    w.push(" SELECT \"name\", \"version\", \"bundle_hash\", \"spec_source\", \"modules\", \"admitted_at\", \"surface_version\", \"pages\" FROM ${registry_table(dialect)} WHERE NOT \"deleted\" AND \"version\" > 0")
     if only is .Some(name) {
         w.push(" AND \"name\" = ")
         w.bind(.Text(name.clone()))
@@ -80,7 +117,7 @@ priv fn keep_versions(dialect: Dialect, only: Option<str>) -> SqlQuery {
 /// The versions of an automaton, first to last, or only one of them.
 priv fn versions_query(dialect: Dialect, name: str, only: Option<u64>) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("SELECT \"version\", \"bundle_hash\", \"source\", \"modules\", \"admitted_at\", \"surface_version\" FROM ${versions_table(dialect)} WHERE \"name\" = ")
+    w.push("SELECT \"version\", \"bundle_hash\", \"source\", \"modules\", \"admitted_at\", \"surface_version\", \"pages\" FROM ${versions_table(dialect)} WHERE \"name\" = ")
     w.bind(.Text(name.clone()))
     if only is .Some(version) {
         w.push(" AND \"version\" = ")
@@ -93,9 +130,23 @@ priv fn versions_query(dialect: Dialect, name: str, only: Option<u64>) -> SqlQue
 priv fn read_versions(rows: Vec<Vec<SqlParam>>) -> Vec<Version> fails { StoreError } {
     let out: Vec<Version> = []
     for c in rows {
-        out.push(Version { version: cell_int(c, 0)?.to_u64(), bundle_hash: cell_text(c, 1)?, source: cell_text(c, 2)?, modules: cell_text(c, 3)?, admitted_at: cell_int(c, 4)?, surface_version: cell_int(c, 5)?.to_u64() })
+        out.push(Version { version: cell_int(c, 0)?.to_u64(), bundle_hash: cell_text(c, 1)?, source: cell_text(c, 2)?, modules: cell_text(c, 3)?, admitted_at: cell_int(c, 4)?, surface_version: cell_int(c, 5)?.to_u64(), pages: pages_at(cell_text(c, 6)?)? })
     }
     out
+}
+
+/// The named pages a registry's `pages` holds.
+priv fn pages_at(text: str) -> Vec<PageAt> fails { StoreError } {
+    let all: Vec<PageAt> = std.json.decode(text) catch { std.json.Bad { .. } => fail .Corrupt { what: "the registry" } }
+    all
+}
+
+/// The named pages, each as it is. A page and its line in the registry's `pages` are written in one transaction.
+priv fn pages_table(dialect: Dialect) -> str { if dialect is .Sqlite { "\"__surfaces\"" } else { "\"public\".\"__surfaces\"" } }
+
+priv fn create_pages(dialect: Dialect) -> str {
+    let text = words(dialect, " NOT NULL")
+    "CREATE TABLE IF NOT EXISTS ${pages_table(dialect)} (\n  \"name\" $text,\n  \"page\" $text,\n  \"body\" $text,\n  \"content_type\" $text,\n  \"title\" $text,\n  \"kind\" $text,\n  \"version\" BIGINT NOT NULL,\n  \"updated_at\" BIGINT NOT NULL,\n  PRIMARY KEY (\"name\", \"page\")\n)"
 }
 
 /// The columns that came after the first registries were made, each with what an automaton has that never said.
@@ -115,26 +166,36 @@ priv fn later_columns(dialect: Dialect) -> Vec<(str, str)> {
         ("held", "${column_type(.TBool, dialect)} NOT NULL DEFAULT ${if dialect is .Sqlite { "0" } else { "false" }}"),
         ("position", "BIGINT NOT NULL DEFAULT 0"),
         ("chain_head", "${words(dialect, " NOT NULL DEFAULT ''")}"),
+        ("pages", "${words(dialect, " NOT NULL DEFAULT '[]'")}"),
+        ("pages_version", "BIGINT NOT NULL DEFAULT 0"),
     ]
+}
+
+/// Give a table that is there the columns it lacks. `name` is how SQLite knows `table`.
+priv fn run_columns<E>(dialect: Dialect, name: str, table: str, columns: Vec<(str, str)>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    let there: str = if dialect is .Sqlite { cell_text(ask(bare("SELECT \"sql\" FROM \"sqlite_master\" WHERE \"name\" = '$name'"))?[0], 0)? } else { "" }
+    for (column, kind) in columns {
+        // SQLite has no `IF NOT EXISTS` for a column.
+        if there.contains("\"$column\"") { continue }
+        let _ = ask(bare("ALTER TABLE $table ADD COLUMN ${if dialect is .Postgres { "IF NOT EXISTS " } else { "" }}\"$column\" $kind"))?
+    }
 }
 
 /// Make the registry's tables, or give the one that is there the columns it lacks.
 priv fn run_registry<E>(dialect: Dialect, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
     let _ = ask(bare(create_registry(dialect)))?
-    let there: str = if dialect is .Sqlite { cell_text(ask(bare("SELECT \"sql\" FROM \"sqlite_master\" WHERE \"name\" = '__temper_automatons'"))?[0], 0)? } else { "" }
-    for (name, kind) in later_columns(dialect) {
-        // SQLite has no `IF NOT EXISTS` for a column.
-        if there.contains("\"$name\"") { continue }
-        let _ = ask(bare("ALTER TABLE ${registry_table(dialect)} ADD COLUMN ${if dialect is .Postgres { "IF NOT EXISTS " } else { "" }}\"$name\" $kind"))?
-    }
+    run_columns<E>(dialect, "__temper_automatons", registry_table(dialect), later_columns(dialect), { q => ask(q)? })?
     let _ = ask(bare(create_versions(dialect)))?
+    // The versions of before named pages have none.
+    run_columns<E>(dialect, "__versions", versions_table(dialect), [("pages", "${words(dialect, " NOT NULL DEFAULT '[]'")}")], { q => ask(q)? })?
+    let _ = ask(bare(create_pages(dialect)))?
     for sql in create_platform(dialect) { let _ = ask(bare(sql))? }
     // A registry from before versions were kept has only the ones that stand.
     let _ = ask(keep_versions(dialect, .None))?
 }
 
 /// The columns of an automaton's life from its making on, which every query for one reads last.
-priv const LIFE_COLUMNS: str = "\"digest\", \"readable_name\", \"maker\", \"held\""
+priv const LIFE_COLUMNS: str = "\"digest\", \"readable_name\", \"maker\", \"held\", \"pages\", \"pages_version\""
 
 /// Every automaton, or the one of this name, without its source, by name.
 priv fn list_query(dialect: Dialect, only: Option<str>) -> SqlQuery {
@@ -170,6 +231,7 @@ priv fn read_automatons(rows: Vec<Vec<SqlParam>>) -> Vec<Automaton> fails { Stor
             name: cell_text(c, 0)?, version: cell_int(c, 1)?.to_u64(), bundle_hash: cell_text(c, 2)?, spec_source: cell_text(c, 3)?, admitted_at: cell_int(c, 4)?, deleted,
             tenant: cell_text(c, 6)?, modules: cell_text(c, 7)?, surface_version: cell_int(c, 8)?.to_u64(), admitted_json: cell_text(c, 9)?,
             digest: cell_text(c, 10)?, readable_name: cell_text(c, 11)?, maker: cell_text(c, 12)?, held,
+            pages: pages_at(cell_text(c, 14)?)?, pages_version: cell_int(c, 15)?.to_u64(),
         })
     }
     out
@@ -177,8 +239,9 @@ priv fn read_automatons(rows: Vec<Vec<SqlParam>>) -> Vec<Automaton> fails { Stor
 
 /// Store `a` in place of version `was`, or as a new automaton. False if something else stands there, which stays.
 /// The tenant, the maker and the readable name of one that is there stay too, and so does its surface until the
-/// automaton is deleted. With a `surface` it shows that one from now on.
-priv fn run_put<E>(dialect: Dialect, a: Automaton, was: Option<u64>, surface: Option<Surface>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> bool fails { StoreError, E } {
+/// automaton is deleted, and its named pages with it. With a `surface` it shows that one from now on, and a new one
+/// may bring named `pages`.
+priv fn run_put<E>(dialect: Dialect, a: Automaton, was: Option<u64>, surface: Option<Surface>, pages: Vec<Page>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> bool fails { StoreError, E } {
     let there = read_automatons(ask(find_query(a.name, dialect, true))?)?
     let free = if there.is_empty() { was.is_none() } else { !there[0].deleted && was == .Some(there[0].version) && there[0].tenant == a.tenant }
     if !free { return false }
@@ -199,9 +262,11 @@ priv fn run_put<E>(dialect: Dialect, a: Automaton, was: Option<u64>, surface: Op
     // Nobody can lock a name that isn't there yet. If two store it at once, the second fails here, is done over, and
     // finds the first one's.
     w.push(")")
-    if !there.is_empty() { w.push(" ON CONFLICT (\"name\") DO UPDATE SET \"version\" = excluded.\"version\", \"bundle_hash\" = excluded.\"bundle_hash\", \"spec_source\" = excluded.\"spec_source\", \"admitted_at\" = excluded.\"admitted_at\", \"deleted\" = excluded.\"deleted\", \"modules\" = excluded.\"modules\", \"admitted_json\" = excluded.\"admitted_json\", \"digest\" = excluded.\"digest\", \"held\" = excluded.\"held\", \"position\" = excluded.\"position\", \"chain_head\" = excluded.\"chain_head\"${if a.deleted { ", \"surface\" = NULL" } else { "" }}") }
+    if !there.is_empty() { w.push(" ON CONFLICT (\"name\") DO UPDATE SET \"version\" = excluded.\"version\", \"bundle_hash\" = excluded.\"bundle_hash\", \"spec_source\" = excluded.\"spec_source\", \"admitted_at\" = excluded.\"admitted_at\", \"deleted\" = excluded.\"deleted\", \"modules\" = excluded.\"modules\", \"admitted_json\" = excluded.\"admitted_json\", \"digest\" = excluded.\"digest\", \"held\" = excluded.\"held\", \"position\" = excluded.\"position\", \"chain_head\" = excluded.\"chain_head\"${if a.deleted { ", \"surface\" = NULL, \"pages\" = '[]'" } else { "" }}") }
     let _ = ask(w.done())?
+    if a.deleted { let _ = ask(pages_delete(dialect, a.name, .None))? }
     if surface is .Some(page) { let _ = run_put_surface<E>(dialect, a.name, page.body, page.content_type, a.admitted_at, { q => ask(q)? })? }
+    for page in pages { let _ = run_put_page<E>(dialect, a.name, page.note, page.surface.body, page.surface.content_type, a.admitted_at, { q => ask(q)? })? }
     let _ = ask(keep_versions(dialect, .Some(a.name.clone())))?
     if dialect is .Postgres { let _ = ask(announce(EVOLVED, "${a.name}:${a.version}:${if there.is_empty() { 0 } else { there[0].surface_version }}"))? }
     true
@@ -273,6 +338,92 @@ priv fn first_surface(rows: Vec<Vec<SqlParam>>) -> Option<Surface> fails { Store
     .Some(Surface { body: cell_text(c, 0)?, content_type: cell_text(c, 1)?, version: cell_int(c, 2)?.to_u64(), updated_at: cell_int(c, 3)? })
 }
 
+// ---- Named pages
+
+/// The named pages of an automaton, by name, or only one of them.
+priv fn pages_query(dialect: Dialect, name: str, only: Option<str>, with_body: bool) -> SqlQuery {
+    let w = Writer { dialect }
+    w.push("SELECT \"page\", \"title\", \"kind\", \"content_type\", \"version\", \"updated_at\", ${if with_body { "\"body\"" } else { "''" }} FROM ${pages_table(dialect)} WHERE \"name\" = ")
+    w.bind(.Text(name.clone()))
+    if only is .Some(page) {
+        w.push(" AND \"page\" = ")
+        w.bind(.Text(page.clone()))
+    }
+    w.push(" ORDER BY \"page\" ASC")
+    w.done()
+}
+
+priv fn read_pages(rows: Vec<Vec<SqlParam>>) -> Vec<Page> fails { StoreError } {
+    let out: Vec<Page> = []
+    for c in rows {
+        let .Some(kind) = PageKind.read(cell_text(c, 2)?) else { fail .Corrupt { what: "the kind of a page" } }
+        let note = PageNote { name: cell_text(c, 0)?, title: cell_text(c, 1)?, kind }
+        out.push(Page { note, surface: Surface { body: cell_text(c, 6)?, content_type: cell_text(c, 3)?, version: cell_int(c, 4)?.to_u64(), updated_at: cell_int(c, 5)? } })
+    }
+    out
+}
+
+priv fn listed(pages: Vec<Page>) -> Vec<PageListed> { [PageListed { note: p.note.clone(), content_type: p.surface.content_type.clone(), version: p.surface.version, updated_at: p.surface.updated_at } for p in pages] }
+
+priv fn first_page(pages: Vec<Page>) -> Option<Page> { if pages.is_empty() { .None } else { .Some(pages[0].clone()) } }
+
+/// Take away the named pages of an automaton, or one of them.
+priv fn pages_delete(dialect: Dialect, name: str, only: Option<str>) -> SqlQuery {
+    let w = Writer { dialect }
+    w.push("DELETE FROM ${pages_table(dialect)} WHERE \"name\" = ")
+    w.bind(.Text(name.clone()))
+    if only is .Some(page) {
+        w.push(" AND \"page\" = ")
+        w.bind(.Text(page.clone()))
+    }
+    w.done()
+}
+
+/// Write down which named pages the automaton has now, and that one more of them was put there or taken away.
+priv fn pages_now(dialect: Dialect, name: str, pages: Vec<PageAt>, count: u64) -> SqlQuery {
+    let w = Writer { dialect }
+    w.push("UPDATE ${registry_table(dialect)} SET \"pages\" = ")
+    w.bind(.Text(std.json.encode(pages)))
+    w.push(", \"pages_version\" = ")
+    w.bind(.Int(count.to_i64()))
+    w.push(" WHERE \"name\" = ")
+    w.bind(.Text(name.clone()))
+    w.done()
+}
+
+/// Put a named page in place of the one of that name, or beside the others if there are fewer than `PAGES_MAX`.
+priv fn run_put_page<E>(dialect: Dialect, name: str, note: PageNote, body: str, content_type: str, now_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> PagePut fails { StoreError, E } {
+    let there = read_automatons(ask(find_query(name, dialect, true))?)?
+    if there.is_empty() || there[0].deleted { return .NoAutomaton }
+    let next = there[0].pages_version + 1
+    let pages = there[0].pages.filter { p => p.name != note.name }
+    if pages.len() >= PAGES_MAX { return .TooMany }
+    pages.push(PageAt { name: note.name.clone(), version: next })
+    pages.sort_by({ a, b => a.name.cmp(b.name) })
+    let w = Writer { dialect }
+    w.push("INSERT INTO ${pages_table(dialect)} (\"name\", \"page\", \"body\", \"content_type\", \"title\", \"kind\", \"version\", \"updated_at\") VALUES (")
+    let values: Vec<SqlParam> = [.Text(name.clone()), .Text(note.name.clone()), .Text(body.clone()), .Text(content_type.clone()), .Text(note.title.clone()), .Text(note.kind.word()), .Int(next.to_i64()), .Int(now_ms)]
+    for i in 0..values.len() {
+        if i > 0 { w.push(", ") }
+        w.bind(values[i].clone())
+    }
+    w.push(") ON CONFLICT (\"name\", \"page\") DO UPDATE SET \"body\" = excluded.\"body\", \"content_type\" = excluded.\"content_type\", \"title\" = excluded.\"title\", \"kind\" = excluded.\"kind\", \"version\" = excluded.\"version\", \"updated_at\" = excluded.\"updated_at\"")
+    let _ = ask(w.done())?
+    let _ = ask(pages_now(dialect, name, pages, next))?
+    if dialect is .Postgres { let _ = ask(announce(EVOLVED, "$name:${there[0].version}:${there[0].surface_version}"))? }
+    .At { version: next }
+}
+
+/// Take a named page away. False if the automaton has none of that name.
+priv fn run_drop_page<E>(dialect: Dialect, name: str, page: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> bool fails { StoreError, E } {
+    let there = read_automatons(ask(find_query(name, dialect, true))?)?
+    if there.is_empty() || !there[0].pages.any({ p => p.name == page }) { return false }
+    let _ = ask(pages_delete(dialect, name, .Some(page.clone())))?
+    let _ = ask(pages_now(dialect, name, there[0].pages.filter { p => p.name != page }, there[0].pages_version + 1))?
+    if dialect is .Postgres { let _ = ask(announce(EVOLVED, "$name:${there[0].version}:${there[0].surface_version}"))? }
+    true
+}
+
 // ---- In a file
 
 pub fn SqliteRegistry.open(dir: str) -> SqliteRegistry needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { StoreError } {
@@ -295,8 +446,8 @@ pub fn SqliteRegistry.find(mut r: SqliteRegistry, name: str) -> Option<Automaton
 pub fn SqliteRegistry.standing(mut r: SqliteRegistry, name: str) -> Option<Automaton> needs { std.sys.Fs } fails { StoreError } { first_automaton(ask_file(mut r.db, list_query(.Sqlite, .Some(name.clone())))?)? }
 
 /// Store `a` in place of version `was`, or as a new automaton. False if something else stands there, which stays.
-pub fn SqliteRegistry.put(mut r: SqliteRegistry, a: Automaton, was: Option<u64>, surface: Option<Surface> = .None) -> bool needs { std.sys.Fs } fails { StoreError } {
-    file_run<bool>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_put<StoreError>(.Sqlite, a, was, surface, { q => ask_file(mut c, q)? }) })?
+pub fn SqliteRegistry.put(mut r: SqliteRegistry, a: Automaton, was: Option<u64>, surface: Option<Surface> = .None, pages: Vec<Page> = []) -> bool needs { std.sys.Fs } fails { StoreError } {
+    file_run<bool>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_put<StoreError>(.Sqlite, a, was, surface, pages, { q => ask_file(mut c, q)? }) })?
 }
 
 /// Put a surface in place of the automaton's, and give its version. `.None` if there is no such automaton.
@@ -308,6 +459,23 @@ pub fn SqliteRegistry.put_surface(mut r: SqliteRegistry, name: str, body: str, c
 pub fn SqliteRegistry.put_evidence(mut r: SqliteRegistry, name: str, bundle: str, admitted_json: str) needs { std.sys.Fs } fails { StoreError } { let _ = ask_file(mut r.db, evidence_query(.Sqlite, name, bundle, admitted_json))? }
 
 pub fn SqliteRegistry.surface(mut r: SqliteRegistry, name: str) -> Option<Surface> needs { std.sys.Fs } fails { StoreError } { first_surface(ask_file(mut r.db, surface_query(name, .Sqlite))?)? }
+
+/// Put a named page in place of the one of that name, or beside the others if there are fewer than `PAGES_MAX`.
+pub fn SqliteRegistry.put_page(mut r: SqliteRegistry, name: str, note: PageNote, body: str, content_type: str, now_ms: i64) -> PagePut needs { std.sys.Fs } fails { StoreError } {
+    file_run<PagePut>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_put_page<StoreError>(.Sqlite, name, note, body, content_type, now_ms, { q => ask_file(mut c, q)? }) })?
+}
+
+/// Take a named page away. False if the automaton has none of that name.
+pub fn SqliteRegistry.drop_page(mut r: SqliteRegistry, name: str, page: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    file_run<bool>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_drop_page<StoreError>(.Sqlite, name, page, { q => ask_file(mut c, q)? }) })?
+}
+
+pub fn SqliteRegistry.page(mut r: SqliteRegistry, name: str, page: str) -> Option<Page> needs { std.sys.Fs } fails { StoreError } { first_page(read_pages(ask_file(mut r.db, pages_query(.Sqlite, name, .Some(page.clone()), true))?)?) }
+
+/// The named pages of an automaton, by name: without their bodies, or each whole.
+pub fn SqliteRegistry.pages(mut r: SqliteRegistry, name: str) -> Vec<PageListed> needs { std.sys.Fs } fails { StoreError } { listed(read_pages(ask_file(mut r.db, pages_query(.Sqlite, name, .None, false))?)?) }
+
+pub fn SqliteRegistry.whole_pages(mut r: SqliteRegistry, name: str) -> Vec<Page> needs { std.sys.Fs } fails { StoreError } { read_pages(ask_file(mut r.db, pages_query(.Sqlite, name, .None, true))?)? }
 
 /// The versions of an automaton that were admitted, first to last, or only one of them.
 pub fn SqliteRegistry.versions(mut r: SqliteRegistry, name: str, only: Option<u64> = .None) -> Vec<Version> needs { std.sys.Fs } fails { StoreError } { read_versions(ask_file(mut r.db, versions_query(.Sqlite, name, only))?)? }
@@ -367,8 +535,8 @@ pub fn PgRegistry.find(mut r: PgRegistry, name: str) -> Option<Automaton> needs 
 pub fn PgRegistry.standing(mut r: PgRegistry, name: str) -> Option<Automaton> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { first_automaton(ask_server(mut r.conn, list_query(.Postgres, .Some(name.clone())))?)? }
 
 /// Store `a` in place of version `was`, or as a new automaton. False if something else stands there, which stays.
-pub fn PgRegistry.put(mut r: PgRegistry, a: Automaton, was: Option<u64>, surface: Option<Surface> = .None) -> bool needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
-    server_run<bool>(mut r.conn, "BEGIN", { mut c => try run_put<StoreError>(.Postgres, a, was, surface, { q => ask_server(mut c, q)? }) })?
+pub fn PgRegistry.put(mut r: PgRegistry, a: Automaton, was: Option<u64>, surface: Option<Surface> = .None, pages: Vec<Page> = []) -> bool needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    server_run<bool>(mut r.conn, "BEGIN", { mut c => try run_put<StoreError>(.Postgres, a, was, surface, pages, { q => ask_server(mut c, q)? }) })?
 }
 
 /// Put a surface in place of the automaton's, and give its version. `.None` if there is no such automaton.
@@ -380,6 +548,23 @@ pub fn PgRegistry.put_surface(mut r: PgRegistry, name: str, body: str, content_t
 pub fn PgRegistry.put_evidence(mut r: PgRegistry, name: str, bundle: str, admitted_json: str) needs { std.sys.Net, std.sys.Poll } fails { StoreError } { let _ = ask_server(mut r.conn, evidence_query(.Postgres, name, bundle, admitted_json))? }
 
 pub fn PgRegistry.surface(mut r: PgRegistry, name: str) -> Option<Surface> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { first_surface(ask_server(mut r.conn, surface_query(name, .Postgres))?)? }
+
+/// Put a named page in place of the one of that name, or beside the others if there are fewer than `PAGES_MAX`.
+pub fn PgRegistry.put_page(mut r: PgRegistry, name: str, note: PageNote, body: str, content_type: str, now_ms: i64) -> PagePut needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    server_run<PagePut>(mut r.conn, "BEGIN", { mut c => try run_put_page<StoreError>(.Postgres, name, note, body, content_type, now_ms, { q => ask_server(mut c, q)? }) })?
+}
+
+/// Take a named page away. False if the automaton has none of that name.
+pub fn PgRegistry.drop_page(mut r: PgRegistry, name: str, page: str) -> bool needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    server_run<bool>(mut r.conn, "BEGIN", { mut c => try run_drop_page<StoreError>(.Postgres, name, page, { q => ask_server(mut c, q)? }) })?
+}
+
+pub fn PgRegistry.page(mut r: PgRegistry, name: str, page: str) -> Option<Page> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { first_page(read_pages(ask_server(mut r.conn, pages_query(.Postgres, name, .Some(page.clone()), true))?)?) }
+
+/// The named pages of an automaton, by name: without their bodies, or each whole.
+pub fn PgRegistry.pages(mut r: PgRegistry, name: str) -> Vec<PageListed> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { listed(read_pages(ask_server(mut r.conn, pages_query(.Postgres, name, .None, false))?)?) }
+
+pub fn PgRegistry.whole_pages(mut r: PgRegistry, name: str) -> Vec<Page> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { read_pages(ask_server(mut r.conn, pages_query(.Postgres, name, .None, true))?)? }
 
 /// The versions of an automaton that were admitted, first to last, or only one of them.
 pub fn PgRegistry.versions(mut r: PgRegistry, name: str, only: Option<u64> = .None) -> Vec<Version> needs { std.sys.Net, std.sys.Poll } fails { StoreError } { read_versions(ask_server(mut r.conn, versions_query(.Postgres, name, only))?)? }

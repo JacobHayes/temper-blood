@@ -134,11 +134,11 @@ pub fn Stores.find(mut s: Stores, name: str) -> Option<temper_sqldb.Automaton> n
     if s.backend is .Files { .. } { s.book[0].find(name)? } else { s.line_book[0].find(name)? }
 }
 
-/// Store `a` in place of version `was`, or as a new automaton, which may bring its surface. False if something else
-/// stands there.
-pub fn Stores.put(mut s: Stores, a: temper_sqldb.Automaton, was: Option<u64>, surface: Option<temper_sqldb.Surface> = .None) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
+/// Store `a` in place of version `was`, or as a new automaton, which may bring its surface and its named pages. False
+/// if something else stands there.
+pub fn Stores.put(mut s: Stores, a: temper_sqldb.Automaton, was: Option<u64>, surface: Option<temper_sqldb.Surface> = .None, pages: Vec<temper_sqldb.Page> = []) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
     s.open_book()?
-    if s.backend is .Files { .. } { s.book[0].put(a, was, surface)? } else { s.line_book[0].put(a, was, surface)? }
+    if s.backend is .Files { .. } { s.book[0].put(a, was, surface, pages)? } else { s.line_book[0].put(a, was, surface, pages)? }
 }
 
 /// Write down what was proved of the version with this digest, if nobody has.
@@ -156,6 +156,35 @@ pub fn Stores.put_surface(mut s: Stores, name: str, body: str, content_type: str
 pub fn Stores.surface(mut s: Stores, name: str) -> Option<temper_sqldb.Surface> needs { Outside } fails { temper_sqldb.StoreError } {
     s.open_book()?
     if s.backend is .Files { .. } { s.book[0].surface(name)? } else { s.line_book[0].surface(name)? }
+}
+
+/// Put a named page in place of the automaton's page of that name, or beside its others if there is room.
+pub fn Stores.put_page(mut s: Stores, name: str, note: temper_sqldb.PageNote, body: str, content_type: str, now_ms: i64) -> temper_sqldb.PagePut needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { .. } { s.book[0].put_page(name, note, body, content_type, now_ms)? } else { s.line_book[0].put_page(name, note, body, content_type, now_ms)? }
+}
+
+/// Take a named page away. False if the automaton has none of that name.
+pub fn Stores.drop_page(mut s: Stores, name: str, page: str) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { .. } { s.book[0].drop_page(name, page)? } else { s.line_book[0].drop_page(name, page)? }
+}
+
+pub fn Stores.page(mut s: Stores, name: str, page: str) -> Option<temper_sqldb.Page> needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { .. } { s.book[0].page(name, page)? } else { s.line_book[0].page(name, page)? }
+}
+
+/// The automaton's named pages without their bodies, by name.
+pub fn Stores.pages(mut s: Stores, name: str) -> Vec<temper_sqldb.PageListed> needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { .. } { s.book[0].pages(name)? } else { s.line_book[0].pages(name)? }
+}
+
+/// The automaton's named pages, each whole.
+pub fn Stores.whole_pages(mut s: Stores, name: str) -> Vec<temper_sqldb.Page> needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { .. } { s.book[0].whole_pages(name)? } else { s.line_book[0].whole_pages(name)? }
 }
 
 /// The versions of an automaton that were admitted, first to last, or only one of them.

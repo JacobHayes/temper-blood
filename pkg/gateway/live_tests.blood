@@ -14,6 +14,8 @@ test "a status is read with the page of each automaton, and what else it says is
     assert s.automatons[0].name == "desk" && s.automatons[0].version == 1 && s.automatons[0].surface == 0
     assert s.automatons[0].said.contains(("admitted_at", "5"))
     assert s.automatons[1].surface == 2
+    // One that says nothing of named pages has none, as a Temper from before them says it.
+    assert s.automatons[1].pages == "[]" && status_in(TWO.replace("\"surface_version\":2", "\"pages\":[{\"name\":\"clock\",\"version\":4}]")).automatons[1].pages == r#"[{"name":"clock","version":4}]"#
 }
 
 test "what is no status is none, and a name that can't go in a path is left out" {
@@ -24,7 +26,7 @@ test "what is no status is none, and a name that can't go in a path is left out"
 test "an automaton has changed if its version, its bundle or its page has, and a new one has not" {
     let old = status_in(TWO)
     assert old.changed(old).is_empty()
-    for (was, now) in [("\"version\":1", "\"version\":2"), ("\"aa\"", "\"ab\""), ("\"bundle_hash\":\"aa\"", "\"bundle_hash\":\"aa\",\"surface_version\":1")] {
+    for (was, now) in [("\"version\":1", "\"version\":2"), ("\"aa\"", "\"ab\""), ("\"bundle_hash\":\"aa\"", "\"bundle_hash\":\"aa\",\"surface_version\":1"), ("\"bundle_hash\":\"aa\"", "\"bundle_hash\":\"aa\",\"pages\":[{\"name\":\"clock\",\"version\":1}]")] {
         let next = status_in(TWO.replace(was, now)).changed(old)
         assert next.len() == 1 && next[0].name == "desk"
     }
@@ -33,7 +35,9 @@ test "an automaton has changed if its version, its bundle or its page has, and a
 
 test "sockets are told the version and the page" {
     let a = status_in(TWO).automatons[1].clone()
-    assert evolved_text(a) == r#"{"type":"EVOLVED","automaton":"hall","version":3,"bundle_hash":"bb","surface_version":2}"#
+    assert evolved_text(a) == r#"{"type":"EVOLVED","automaton":"hall","version":3,"bundle_hash":"bb","surface_version":2,"pages":[]}"#
+    let named = status_in(TWO.replace("\"surface_version\":2", "\"surface_version\":2,\"pages\":[{\"name\":\"clock\",\"version\":4}]")).automatons[1].clone()
+    assert evolved_text(named).ends_with(r#""surface_version":2,"pages":[{"name":"clock","version":4}]}"#)
 }
 
 priv fn accepts(flags: str) -> bool {
@@ -55,8 +59,8 @@ test "the operator's token has to be asked for by a name that says what it is fo
 priv fn of_path(path: str) -> bool { is_kept(path.split("/")) }
 
 test "what an automaton is given while it runs goes on to Temper, and no path beside it does" {
-    for path in ["grants", "grants/take", "vault", "vault/shop_key", "webhooks", "webhooks/w1", "policies/temporal", "policies/temporal/r1", "versions", "rewind", "replicate"] { assert of_path(path) }
-    for path in ["", "evolve", "Grants", "grants/give", "grants/take/x", "vault/a/b", "policies", "policies/other", "policies/temporal/a/b", "versions/1", "webhooks/a/b"] { assert !of_path(path) }
+    for path in ["grants", "grants/take", "vault", "vault/shop_key", "webhooks", "webhooks/w1", "policies/temporal", "policies/temporal/r1", "versions", "rewind", "replicate", "surfaces", "surfaces/clock"] { assert of_path(path) }
+    for path in ["", "evolve", "Grants", "grants/give", "grants/take/x", "vault/a/b", "policies", "policies/other", "policies/temporal/a/b", "versions/1", "webhooks/a/b", "surfaces/a/b", "surface/clock"] { assert !of_path(path) }
 }
 
 test "a writer's version of a key goes on with the request, and headers that say who is calling do not" {

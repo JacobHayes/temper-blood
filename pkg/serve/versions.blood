@@ -7,7 +7,7 @@
 namespace temper_serve
 
 @derive(std.Json)
-priv struct ShownVersion { version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, source: str }
+priv struct ShownVersion { version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt>, source: str }
 
 @derive(std.Json)
 priv struct VersionsNow { ok: bool = true, automaton: str, current_version: u64, versions: Vec<ShownVersion> }
@@ -42,7 +42,7 @@ pub fn Engine.rewind(mut e: Engine, name: str, target: u64, caller: Caller) -> R
     .Err(Answer.retry("the automaton $name is being changed"))
 }
 
-/// Propose an automaton called `new_name` with this one's source, modules and page, if this caller may deploy this
+/// Propose an automaton called `new_name` with this one's source, modules and pages, if this caller may deploy this
 /// one. It gets none of its records, grants and keys.
 pub fn Engine.replicate(mut e: Engine, name: str, new_name: str, caller: Caller) -> Result<Proposal, Answer> needs { Outside } {
     for _ in 0..TURNS {
@@ -58,7 +58,7 @@ pub fn Engine.replicate(mut e: Engine, name: str, new_name: str, caller: Caller)
 priv fn Engine.versions_once(mut e: Engine, name: str, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(name)?
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
-    let versions = [ShownVersion { version: v.version, bundle_hash: v.bundle_hash.clone(), admitted_at: v.admitted_at, surface_version: v.surface_version, source: v.source.clone() } for v in e.stores.versions(name, .None)?]
+    let versions = [ShownVersion { version: v.version, bundle_hash: v.bundle_hash.clone(), admitted_at: v.admitted_at, surface_version: v.surface_version, pages: v.pages.clone(), source: v.source.clone() } for v in e.stores.versions(name, .None)?]
     Answer { status: 200, body: std.json.encode(VersionsNow { automaton: name.clone(), current_version: e.loaded[i].admitted.app.version, versions }) }
 }
 
@@ -81,7 +81,7 @@ priv fn Engine.replicate_once(mut e: Engine, name: str, new_name: str, caller: C
     if (try temper_sqldb.schema_ddl(app, e.stores.backend.dialect())) is .Err(_) { fail Turned { answer: bad } }
     // Asked again when it is deployed.
     if e.stores.standing(new_name)?.is_some() { fail Turned { answer: name_taken(new_name) } }
-    Proposal { surface: e.stores.surface(name)?, is_copy: true, ..e.propose(source, held_modules(row.modules), row.tenant) }
+    Proposal { surface: e.stores.surface(name)?, pages: e.stores.whole_pages(name)?, is_copy: true, ..e.propose(source, held_modules(row.modules), row.tenant) }
 }
 
 priv fn name_taken(name: str) -> Answer { Answer.refuse(409, "the name $name is taken") }

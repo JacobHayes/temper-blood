@@ -70,7 +70,7 @@ pub fn parse_request(sent: [u8], longest: Option<u64> = .None) -> Parsed {
     let size = length ?? 0
     let path = first[1].split("?")[0].clone()
     let plain = percent_decode(path) ?? ""
-    let is_file = first[0] == "PUT" && plain.ends_with("/$$value") || first[0] == "POST" && (plain.ends_with("/surface") || plain.ends_with("/bundles"))
+    let is_file = first[0] == "PUT" && plain.ends_with("/$$value") || first[0] == "POST" && (plain.ends_with("/surface") || plain.ends_with("/bundles") || is_page_path(plain))
     if is_socket_path(plain) { add_query_token(mut headers, first[1]) }
     let most = longest ?? if is_file { FILE_MAX } else { BODY_MAX }
     if size > most { return bad(413, "the body is longer than $most bytes") }
@@ -78,6 +78,12 @@ pub fn parse_request(sent: [u8], longest: Option<u64> = .None) -> Parsed {
     if sent.len() < used { return .Partial }
     let body: Vec<u8> = [b for b in sent[end + 4..used]]
     .Whole { request: Request { method: first[0].clone(), path, headers, body, keep_alive }, used }
+}
+
+/// Whether the path is of a named page of an automaton.
+priv fn is_page_path(plain: str) -> bool {
+    let parts = plain.split("/")
+    parts.len() >= 5 && parts[parts.len() - 2] == "surfaces"
 }
 
 /// What the first request in `sent` has after its path's `?`, as the client wrote it.

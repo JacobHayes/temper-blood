@@ -28,7 +28,7 @@ priv fn node(name: str, at: Option<pg.Config>, dir: str) -> Engine needs { Outsi
 priv fn forget(at: Option<pg.Config>, names: Vec<str>) needs { Outside } fails { pg.Error } {
     let .Some(config) = at else { return }
     // The first node makes the tables that every automaton is in.
-    for name in names { on_server(config, "DROP SCHEMA IF EXISTS \"app_$name\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$name'; DELETE FROM public.\"__versions\" WHERE name = '$name'")? }
+    for name in names { on_server(config, "DROP SCHEMA IF EXISTS \"app_$name\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$name'; DELETE FROM public.\"__versions\" WHERE name = '$name'; DELETE FROM public.\"__surfaces\" WHERE name = '$name'")? }
 }
 
 /// A token of `sub`'s for the gate `gate_of("k")`.
@@ -219,6 +219,16 @@ priv fn versions_hold(mut a: Engine, mut b: Engine, source: str) needs { Outside
     let next = edited(source, "self.place = NotePlace.Sealed", "self.place = NotePlace.Sealed\n        self.mark = 0")
     assert a.evolve(app, 1, next, owner()).status == 200
     let _ = ask_as(mut a, 200, "POST /apps/$app/surface", "$rita\r\nContent-Type: text/html", "<p>notes</p>")
+    // Named pages are every node's too, and only an owner's to put there and take away.
+    let _ = ask_as(mut a, 403, "POST /apps/$app/surfaces/clock", kim, "<b>")
+    assert has(ask_as(mut a, 200, "POST /apps/$app/surfaces/clock?kind=widget&title=Clock", rita, "<b>1</b>"), ["\"page\":\"clock\",\"version\":1"])
+    assert has(ask_as(mut b, 200, "POST /apps/$app/surfaces/gone", rita, "<i>"), ["\"version\":2"]) && has(ask_as(mut a, 200, "POST /apps/$app/surfaces/clock?kind=widget&title=Clock", rita, "<b>2</b>"), ["\"version\":3"])
+    let _ = ask_as(mut b, 403, "DELETE /apps/$app/surfaces/gone", kim)
+    let _ = ask_as(mut b, 200, "DELETE /apps/$app/surfaces/gone", rita)
+    let _ = ask_as(mut a, 404, "GET /apps/$app/surfaces/gone", kim)
+    assert ask_as(mut b, 200, "GET /apps/$app/surfaces/clock", kim) == "<b>2</b>"
+    let named = "\"pages\":[{\"name\":\"clock\",\"title\":\"Clock\",\"kind\":\"widget\","
+    assert has(ask_as(mut b, 200, "GET /apps/$app/surfaces", kim), ["\"surface_version\":1", named.clone(), "\"version\":3"])
 
     // The older one is the next one now, on every node, and what is between stays in the list.
     let _ = ask_as(mut b, 403, "POST /automatons/$app/rewind", kim, "{\"target_version\":1}")
@@ -227,6 +237,9 @@ priv fn versions_hold(mut a: Engine, mut b: Engine, source: str) needs { Outside
     assert has(ask_as(mut b, 200, "POST /automatons/$app/rewind", rita, "{\"target_version\":1}"), ["\"version\":3", "\"bundle_hash\":\"$hash\""])
     let all = ask_as(mut a, 200, "GET /apps/$app/versions", rita)
     assert has(all, ["\"ok\":true,\"automaton\":\"$app\",\"current_version\":3", "\"version\":1,\"bundle_hash\":\"$hash\"", "\"version\":2,", "\"version\":3,\"bundle_hash\":\"$hash\"", "self.mark = 0"])
+    // A version says which named pages there were when it came, and going back to one leaves them as they are.
+    assert has(all, ["\"version\":2,", "\"surface_version\":0,\"pages\":[],", "\"surface_version\":1,\"pages\":[{\"name\":\"clock\",\"version\":3}],"])
+    assert ask_as(mut a, 200, "GET /apps/$app/surfaces/clock", kim) == "<b>2</b>" && has(ask_as(mut a, 200, "GET /status", rita), ["\"pages\":[{\"name\":\"clock\",\"version\":3}]"])
     let _ = ask_as(mut a, 403, "GET /apps/$app/versions", kim)
     // Records and their logs go on.
     let scribe = bearer("ned", ",\"roles\":[\"scribe\"]")
@@ -242,6 +255,10 @@ priv fn versions_hold(mut a: Engine, mut b: Engine, source: str) needs { Outside
     for taken in [app.clone(), copy.clone()] { let _ = ask_as(mut b, 409, "POST /automatons/$app/replicate", rita, "{\"new_name\":\"$taken\"}") }
     let page = b.surface(copy)
     assert page is .Ok(s) && s.body == "<p>notes</p>"
+    assert has(ask_as(mut b, 200, "GET /apps/$copy/surfaces", kim), [named, "\"version\":1"]) && ask_as(mut b, 200, "GET /apps/$copy/surfaces/clock", kim) == "<b>2</b>"
+    // The copy's pages are its own.
+    let _ = ask_as(mut b, 200, "DELETE /apps/$copy/surfaces/clock", rita)
+    assert ask_as(mut a, 200, "GET /apps/$app/surfaces/clock", kim) == "<b>2</b>"
     let _ = ask_as(mut b, 404, "GET /apps/$copy/Note('v1')", scribe)
     let _ = ask_as(mut b, 403, "POST /apps/$copy/Note('c1')/App.write", kim, "{\"title\":\"c\",\"mark\":1}")
     let _ = ask_as(mut b, 200, "POST /apps/$copy/Note('c1')/App.write", scribe, "{\"title\":\"c\",\"mark\":1}")
