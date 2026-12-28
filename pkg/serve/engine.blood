@@ -28,8 +28,8 @@ priv const SEND_HOLD_MS: u64 = 5_000
 priv const OVERLAP_MS: u64 = 5_000
 
 /// An automaton at the version this node knows, and when to look for its work next. `digest` is that of the bundle it was
-/// deployed from, and one that is `held` does no work by itself.
-priv struct Loaded { admitted: temper_admit.AdmittedApp, digest: str, held: bool = false, look_ms: u64 = 0 }
+/// deployed from, `tenant` is whose it is for good, and one that is `held` does no work by itself.
+priv struct Loaded { admitted: temper_admit.AdmittedApp, digest: str, tenant: str, held: bool = false, look_ms: u64 = 0 }
 
 /// A version that can't be run, so that it isn't tried again and again.
 priv struct Broken { row: temper_sqldb.Automaton, why: str }
@@ -196,7 +196,7 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
         }
     }
     let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.spec_source, modules)) } else { row.digest.clone() }
-    let next = Loaded { admitted: admitted.clone(), digest, held: row.held }
+    let next = Loaded { admitted: admitted.clone(), digest, tenant: row.tenant.clone(), held: row.held }
     e.broken.retain { b => b.row.name != admitted.app.name }
     if e.place_of(admitted.app.name) is .Some(i) { e.loaded[i] = next; return i }
     e.loaded.push(next)
@@ -712,6 +712,7 @@ priv fn Engine.find_automatons(mut e: Engine, now: u64) needs { Outside } {
 /// Do the work of one automaton that is due.
 priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } fails { temper_sqldb.StoreError } {
     let its = e.loaded[i].admitted.clone()
+    let tenant: str = e.loaded[i].tenant.clone()
     let now = e.now()
     let agenda = e.stores.agenda(its, BATCH)?
     let next = now + ROUND_MS
@@ -726,7 +727,7 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
     if !sends.is_empty() {
         for x in e.stores.claim(its, sends, BATCH, now.to_i64(), SEND_HOLD_MS)? {
             did = true
-            if x.kind is .SendToApp { e.send_to(its.app.name, x); continue }
+            if x.kind is .SendToApp { e.send_to(its.app.name, tenant, x); continue }
             if e.stores.carry_out(its, x, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         }
     }
@@ -753,11 +754,14 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
     if did { e.has_moved(at) } else if e.loaded[at].look_ms > 0 { e.loaded[at].look_ms = next }
 }
 
-/// Take a message to another automaton, once however often it is sent.
-priv fn Engine.send_to(mut e: Engine, app: str, x: temper_sqldb.Effect) needs { Outside } {
+/// Take a message to another automaton, once however often it is sent. `tenant` is the sender's, and an automaton that
+/// is not that tenant's is not there for it, as under a tenant's path: nothing is asked of it.
+priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Effect) needs { Outside } {
     let place = Place { app: x.target.clone(), record: x.target_record.clone(), id: x.target_id.clone() }
     let name = effect_name(app, x)
-    let answer = e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone() })
+    let answer = if e.not_of(tenant, x.target) is .Some(apart) { apart } else {
+        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone() })
+    }
     // Nobody can say yet. The claim runs out, and then it is sent again.
     if answer.status == 503 { return }
     if answer.status != 200 { e.troubles.push("$name: its message to ${place.name()} was refused: ${answer.body}") }

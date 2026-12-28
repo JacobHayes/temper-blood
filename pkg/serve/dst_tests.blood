@@ -420,7 +420,7 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
         let app = m.below(2)
         let theirs = m.below(2) == 0
         m.nodes[n].busy = .Whose { theirs }
-        m.go(links, n, .Whose { tenant: if theirs { m.book.apps[1 - app].tenant.clone() } else { m.book.apps[app].tenant.clone() }, app: DESKS[app].clone() })
+        m.go(links, n, .Whose { tenant: if theirs { "tenant-b" } else { m.book.apps[app].tenant.clone() }, app: DESKS[app].clone() })
         return
     }
     m.go(links, n, .Tick)

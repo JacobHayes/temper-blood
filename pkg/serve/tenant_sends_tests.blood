@@ -1,0 +1,138 @@
+/// Messages between automatons, and the tenants they are of.
+namespace temper_serve
+
+/// An automaton whose cards write to those of another, and count what came of it.
+priv const CARDS: str = r#"
+@temper.automaton(name: "@NAME@", roles: ["owner"])
+@temper.import(alias: "other", automaton: "@OTHER@", moves: ["Card.hear"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Card moves [open, write]")
+@temper.statement("permit role(owner) on Card read *")
+@temper.statement("permit automaton on Card moves [hear, told_it, not_told]")
+
+pub enum CardPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Card {
+    pub phase: CardPhase,
+    pub heard: i64,
+    pub told: i64,
+    pub untold: i64,
+}
+
+@derive(temper.Transitions)
+impl Card {
+    @temper.action
+    pub fn open() -> Card {
+        Card { phase: CardPhase.Open, heard: 0, told: 0, untold: 0 }
+    }
+
+    @temper.action
+    pub fn write(mut self, to: temper.Id<Card>) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        temper.send_to_app("other", "Card", to, "hear", {}, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn hear(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_message() { fail "Another card says it." }
+        self.heard = self.heard + 1
+    }
+
+    @temper.action
+    pub fn told_it(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other card answers." }
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn not_told(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other card answers." }
+        self.untold = self.untold + 1
+    }
+}
+"#
+
+priv fn card_of(app: str) -> Place { Place { app: app.clone(), record: "Card", id: "c" } }
+
+/// Deploy the cards `name` for `tenant`, writing to those of `other`, with one card.
+priv fn deal_cards(mut e: Engine, name: str, tenant: str, other: str) needs { Outside, std.test.Asserts } {
+    std.test.assert_eq("$name is deployed", e.admit(CARDS.replace("@NAME@", name).replace("@OTHER@", other), [], tenant).status, 200)
+    std.test.assert_eq("$name has a card", make(mut e, card_of(name), "open", "", "{}").status, 200)
+}
+
+/// All that `caller` can learn of the card of `app`: the record and its log.
+priv fn card_seen(mut e: Engine, app: str) -> str needs { Outside } {
+    "${look(mut e, card_of(app))}\n${e.ask(card_of(app), .History { caller: owner(), top: 50 }).body}"
+}
+
+/// Let the card of `from` write to that of its other automaton, and wait until every effect would have been sent again.
+priv fn card_written(mut e: Engine, from: str) needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
+    std.test.assert_eq("$from writes", make(mut e, card_of(from), "write", "", "{\"to\":\"c\"}").status, 200)
+    pass(mut e, 6_000)
+}
+
+test "a message between automatons of one tenant, or of none, is delivered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        deal_cards(mut a, "near", "t1", "far")
+        deal_cards(mut a, "far", "t1", "near")
+        deal_cards(mut a, "loose", "", "free")
+        deal_cards(mut a, "free", "", "loose")
+        for pair in [("near", "far"), ("far", "near"), ("loose", "free"), ("free", "loose")] {
+            card_written(mut a, pair.0)
+            assert has(look(mut a, card_of(pair.0)), ["\"told\":1", "\"untold\":0", "\"pending_effects\":0"])
+            assert has(look(mut a, card_of(pair.1)), ["\"heard\":1"])
+        }
+        assert a.take_troubles().is_empty()
+    }
+}
+
+test "a message does not cross from one tenant to another, or between a tenant and none" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        // Each writes to the next, and none of them to one of its own tenant.
+        deal_cards(mut a, "ours", "t1", "theirs")
+        deal_cards(mut a, "theirs", "t2", "nobodys")
+        deal_cards(mut a, "nobodys", "", "ours")
+        for pair in [("ours", "theirs"), ("theirs", "nobodys"), ("nobodys", "ours")] {
+            let before = card_seen(mut a, pair.1)
+            card_written(mut a, pair.0)
+            // The sender hears that it failed, once, and the other has no move and no entry more.
+            assert has(look(mut a, card_of(pair.0)), ["\"told\":0", "\"untold\":1", "\"pending_effects\":0"])
+            std.test.assert_eq("${pair.1} after ${pair.0} wrote", card_seen(mut a, pair.1), before)
+        }
+    }
+}
+
+/// What the tenant t1 and whoever runs the node are told when `pen` of t1 writes to `desk`, which is deployed for
+/// `theirs` if that names a tenant, and not at all otherwise.
+priv fn pen_wrote(theirs: Option<str>) -> str needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } fails { temper_sqldb.StoreError } {
+    set_clock()
+    let a = engine("a")?
+    defer Engine.close(move a)
+    deal_cards(mut a, "pen", "t1", "desk")
+    if theirs is .Some(tenant) { deal_cards(mut a, "desk", tenant, "pen") }
+    card_written(mut a, "pen")
+    "${card_seen(mut a, "pen")}\n${std.text.join(a.take_troubles(), "\n")}"
+}
+
+test "to its sender an automaton of another tenant is one that is not there" {
+    // Each has a database and a clock of its own.
+    let missing: str = provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { pen_wrote(.None)? }
+    let theirs: str = provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { pen_wrote(.Some("t2"))? }
+    let nobodys: str = provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { pen_wrote(.Some(""))? }
+    assert has(missing, ["\"untold\":1"])
+    std.test.assert_eq("another tenant's", theirs, missing)
+    std.test.assert_eq("no tenant's", nobodys, missing)
+}

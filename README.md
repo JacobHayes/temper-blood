@@ -361,6 +361,8 @@ With `--platform-issuer <file>` a node is run for tenants. The file has four lin
 | `GET /status/<name>?after=<version>` | `{"version","app","tenant","readable_name","state","bundle","adopted_through","next_due_ms","nodes"}`. With the `version` of the last answer it is held until something else is there to say, for a minute at most. The platform only |
 | `POST /tenants/<tenant>/apps/<name>/hold` and `/serve` | Stop the automaton's timers and calls, and let them go on. Requests are answered meanwhile. The platform only |
 
+An automaton's messages reach the automatons of its own tenant, and those of an automaton of no tenant reach the others of none. To its sender any other automaton is one that is not there: the message goes to the sender's `refused` move, or to its `failed` one, and the other automaton makes no move and keeps nothing of it. That is so for a message that was waiting when the node was started, too.
+
 A person is known to an automaton by the SHA-256 of their issuer and their `sub`, which is `caller` in the answer to `/api/authorize` and what `User` fields hold. A token's roles count for nothing on such a node: roles come from grants. With `client_id` the caller is that agent, acting for `sub`, and its `agent_kind` counts if the binding lists it. A token for another tenant's automaton is a 403 `names_another_tenant`, and one that is bound to one automaton is `bound_to_another_app` at any other.
 
 With `--creators`, a tenant's caller makes an automaton only if the list names them and their issuer `manages_apps`, and that holds for `/replicate` too. Their tokens bring no roles, so `role(..)` names none of them. Whoever runs the node always may, whatever the list says, so `--creators platform` leaves it to them alone.
@@ -515,6 +517,7 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - Unless `--creators` says who may, any valid token can deploy a new automaton. Whoever can check an HS256 token can make one, which is not so for ES256. A token can't be taken back before its `exp`.
 - `X-Event-Id` is not signed. Someone who holds a signed request can send it again under another event id, so a hook's move should be one that does no harm twice, or take its `id` from the body.
 - Tenants share the names of automatons and the keys of the node. Unless a node is run for tenants, a token does not say whose tenant its caller is, and the policy of each automaton has to.
+- The node that takes a message to another automaton asks whose that one is. A node of a version that did not ask takes it to an automaton of any tenant, so tenants are apart only once every node of a database asks. The trouble that a node reports of a message that was refused names the other automaton, to whoever runs the node.
 - **A node does one thing at a time.** It talks to its database on the thread that serves requests, so a slow query holds up every request of that node. More nodes on one Postgres share the work.
 - A statement in Postgres is given up after `--pg-timeout-ms`, 5 seconds if it is not given, and the request is a 503. A server that has vanished without closing its connection is given up a second later. Until then that node answers nobody.
 - Postgres commits transactions that notify one after the other, so the moves of all automatons in one database queue for a moment at their commit.

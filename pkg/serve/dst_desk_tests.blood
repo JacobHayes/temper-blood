@@ -1,6 +1,6 @@
 /// What the simulation in `dst_tests.blood` runs, and what must hold of it.
 ///
-/// Two automatons of two tenants have the same records under the same ids and write to each other. Everything a move can
+/// Two automatons of one tenant have the same records under the same ids and write to each other. Everything a move can
 /// set off counts something in its record. `Book` reads each transaction that was kept, works out by itself what the
 /// next row has to be, and says what is wrong with the one it finds.
 namespace temper_serve

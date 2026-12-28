@@ -64,7 +64,7 @@ struct Book {
 }
 
 priv fn new_book() -> Book {
-    Book { jobs: Map.new(), apps: [SimApp { name: "desk_a", tenant: "tenant-a" }, SimApp { name: "desk_b", tenant: "tenant-b" }], sent_to: Map.new(), claims: Map.new(), holders: Map.new() }
+    Book { jobs: Map.new(), apps: [SimApp { name: "desk_a", tenant: "tenant-a" }, SimApp { name: "desk_b", tenant: "tenant-a" }], sent_to: Map.new(), claims: Map.new(), holders: Map.new() }
 }
 
 fn Book.must(mut b: Book, holds: bool, what: str) { if !holds { b.wrong.push(what.clone()) } }
