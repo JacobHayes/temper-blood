@@ -15,6 +15,10 @@ pub fn Decision.or(a: Decision, b: Decision) -> Decision {
 
 priv fn no_permit() -> Decision { .Deny { reason: "NoMatchingPermit: nothing lets this caller do this." } }
 
+/// What a capped agent is told of a change, so that nobody looks for the permit that is missing: there is one, and it
+/// does not count.
+priv fn hired_to_use() -> Decision { .Deny { reason: "NoMatchingPermit: an agent whose token caps its roles changes nothing of an automaton itself." } }
+
 priv fn forbidden() -> Decision { .Deny { reason: "ExplicitForbid: this caller is kept from doing this." } }
 
 /// Whether `who` names the caller of `ctx`. An agent is never the person it acts for.
@@ -186,7 +190,7 @@ pub fn allowed_read_fields(
 /// Whether the caller may change the automaton itself. There is no record to hold a predicate of, so
 /// only an `Always` statement counts. An agent hired for some roles is hired to use the automaton, not to change it.
 pub fn decide_app_change(app: temper_ir.AppIr, change: temper_ir.AppChangeKind, ctx: temper_ir.Ctx) -> Decision {
-    if ctx.only_roles.is_some() { return no_permit() }
+    if ctx.only_roles.is_some() { return hired_to_use() }
     decide(app, ctx, [], { what => is_change(what, change) })
 }
 
@@ -194,7 +198,7 @@ pub fn decide_app_change(app: temper_ir.AppIr, change: temper_ir.AppChangeKind, 
 pub fn decide_app_change_with_history(
     app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, change: temper_ir.AppChangeKind, ctx: temper_ir.Ctx, past: Vec<HistoryFact>,
 ) -> Decision {
-    if ctx.only_roles.is_some() { return no_permit() }
+    if ctx.only_roles.is_some() { return hired_to_use() }
     decide(app, ctx, [], { what => is_change(what, change) }, "", live, .Some(past.clone()))
 }
 

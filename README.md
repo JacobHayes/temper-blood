@@ -334,7 +334,7 @@ Set `TEMPER_JWT_SECRET`, or `TEMPER_JWT_ES256_PUBLIC_KEY` for tokens signed with
 
 Without either the caller is named by `X-Caller-Role` and `X-Caller-Group` (several with commas), `X-Caller-Person`, `X-Caller-Agent` and `X-Caller-Agent-Kind`, and these are believed. With none of them the caller is anonymous.
 
-**An agent's cap.** `allowed_roles`, `hired_roles` or `only_roles` in a token is a list of roles, and that caller is then allowed nothing but by these. With several, a role has to be in each. A statement for a group, a person or anyone at all does not permit them. An empty list allows nothing. `"only_roles": "all"` caps nothing.
+**An agent's cap.** `allowed_roles`, `hired_roles` or `only_roles` in a token is a list of roles, and that caller is then allowed nothing but by these. With several, a role has to be in each. A statement for a group, a person or anyone at all does not permit them. An empty list allows nothing. `"only_roles": "all"` caps nothing. A caller with a cap is hired to use an automaton and changes nothing of it, whatever its roles may: no new version, no surface, no webhook, no rewind and no retiring, and the 403 says so. An agent that is to build has a token with no cap and with no more roles than it should have.
 
 **Two readers at once.** With `X-Temper-Also-Authorize`, a read of a record, a list, a log or a file shows only what both callers may read, and is a 403 if that is nothing. With any other request than a `GET` it is a 400. Where callers have tokens the header takes a token, or several with commas between. Elsewhere it takes a JSON object with a token's claims, or `person=kim; group=staff`.
 
