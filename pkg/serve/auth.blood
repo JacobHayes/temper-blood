@@ -254,13 +254,19 @@ priv fn claimed(claims: std.json.DocNode) -> Caller fails { BadToken } {
         // And for some moves alone. An empty list is for none.
         only_moves: if claims.get("only_moves").is_some() { .Some(names_claim(claims, "only_moves")?) } else { .None },
     }
+    c.agent = acting_under(c.agent, claims)?
     // An agent is allowed nothing but by the roles it was hired for, whatever else its token gives it.
     for cap in ["allowed_roles", "hired_roles", "only_roles"] {
         if claims.get(cap).is_none() { continue }
         // A helper that does all its person does says so by this one word.
         if cap == "only_roles" && claims.get(cap) is .Some(n) && n.as_str() == .Some("all") { continue }
+        // One that is capped at whatever its person holds says so by this word: `*` is every role they hold then.
+        if cap == "only_roles" && claims.get(cap) is .Some(n) && n.as_str() == .Some("held") {
+            if c.only_roles.is_none() { c.only_roles = .Some(["*"]) }
+            continue
+        }
         let hired = names_claim(claims, cap)?
-        if c.only_roles is .Some(before) { hired.retain { role => before.contains(role) } }
+        if c.only_roles is .Some(before) && !before.contains("*") { hired.retain { role => before.contains(role) } }
         c.only_roles = .Some(hired)
     }
     c
@@ -282,6 +288,14 @@ priv fn object_in(text: str) -> std.json.Doc from { text } fails { BadToken } {
 }
 
 /// A claim that is a text. An empty one says no more than one that is not there.
+/// The agent as the log names it. One that acts under a delegation, which its token names in `delegation`, is
+/// `<agent>@<delegation>`, so what it did under one is told from what it did under another or under none.
+fn acting_under(agent: Option<str>, claims: std.json.DocNode) -> Option<str> fails { BadToken } {
+    let (.Some(name), .Some(held)) = (agent.clone(), text_claim(claims, "delegation")?) else { return agent.clone() }
+    if held.len() > ID_MAX || held.contains(" ") || held.contains("@") { fail BadToken { why: "the token's `delegation` should be an id" } }
+    .Some("$name@$held")
+}
+
 priv fn text_claim(claims: std.json.DocNode, name: str) -> Option<str> fails { BadToken } {
     let .Some(n) = claims.get(name) else { return .None }
     if n.is_null() { return .None }

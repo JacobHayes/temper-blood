@@ -58,7 +58,7 @@ pub fn who_permits(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
     if ctx.outside || !who_matches(who, ctx) { return false }
     let .Some(hired) = ctx.only_roles else { return true }
     match who {
-        .HasRole(role) => hired.contains(role),
+        .HasRole(role) => hired.contains(role) || hired.contains("*"),
         .CallerAgentOfKind(_) => true,
         _ => false,
     }

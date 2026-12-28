@@ -92,7 +92,7 @@ priv fn bound_to(platform: PlatformKey, known: Vec<temper_sqldb.Binding>, kid: O
 priv fn bound_caller(claims: std.json.DocNode, b: temper_sqldb.Binding) -> Caller fails { BadToken } {
     let said = claimed(claims)?
     let .Some(subject) = said.person else { fail BadToken { why: "the token names nobody in `sub`" } }
-    let agent = text_claim(claims, "client_id")?
+    let agent = acting_under(text_claim(claims, "client_id")?, claims)?
     if agent.is_none() && !b.signs_people_in { fail BadToken { why: "this issuer signs no people in", code: "unknown_issuer" } }
     Caller {
         // A kind counts for an agent only, and only if the tenant's binding knows it.

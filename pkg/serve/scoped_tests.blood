@@ -294,3 +294,51 @@ test "a token for some moves alone makes those, reads what its holder reads, and
         }
     }
 }
+
+/// A header with rita's token for these roles and whatever else it says.
+priv fn scoped_held(roles: str, more: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":$roles$more}", "k")}" }
+
+test "an agent that is capped at what its person holds is let by their roles as they are then, and changes no automaton" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-held")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("held")?)?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k") }
+        let name = "heldnotes"
+        assert web(mut e, gate, sent("POST /automatons", scoped_held("[\"owner\"]", ""), scoped_source(name)?)).status == 200
+        let held = ",\"agent\":\"bot\",\"only_roles\":\"held\""
+        let write = "{\"title\":\"t\",\"mark\":1}"
+
+        // It names no role, and is let by each one that its person holds.
+        std.test.assert_eq("with the role", web(mut e, gate, sent("POST /automatons/$name/Note/n1/write", scoped_held("[\"scribe\"]", held), write)).status, 200)
+        std.test.assert_eq("without it", web(mut e, gate, sent("POST /automatons/$name/Note/n2/write", scoped_held("[\"judge\"]", held), write)).status, 403)
+        // A grant counts as a role in the token does.
+        assert web(mut e, gate, sent("POST /automatons/$name/grants", scoped_held("[\"owner\"]", ""), "{\"subject\":\"rita\",\"role\":\"scribe\"}")).status == 200
+        std.test.assert_eq("by a grant", web(mut e, gate, sent("POST /automatons/$name/Note/n2/write", scoped_held("[]", held), write)).status, 200)
+        // It is still capped: an owner's agent changes nothing of the automaton, and a cap that names roles still holds.
+        std.test.assert_eq("an owner's agent", web(mut e, gate, sent("POST /automatons/$name/surface", scoped_held("[\"owner\"]", held), "<p>")).status, 403)
+        std.test.assert_eq("under a named cap too", web(mut e, gate, sent("POST /automatons/$name/Note/n3/write", scoped_held("[\"scribe\"]", "$held,\"hired_roles\":[\"judge\"]"), write)).status, 403)
+    }
+}
+
+test "an agent's delegation is told with its moves, and one that is no id is no token" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-scoped-under")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("under")?)?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k") }
+        let name = "undernotes"
+        assert web(mut e, gate, sent("POST /automatons", scoped_held("[\"owner\"]", ""), scoped_source(name)?)).status == 200
+        let write = "{\"title\":\"t\",\"mark\":1}"
+        assert web(mut e, gate, sent("POST /automatons/$name/Note/n1/write", scoped_held("[\"scribe\"]", ",\"agent\":\"bot\",\"delegation\":\"d1\""), write)).status == 200
+        let events = web(mut e, gate, sent("GET /automatons/$name/Note/n1/events", scoped_held("[\"scribe\"]", ""), "")).body
+        std.test.assert_eq("who did it: $events", events.contains("bot@d1"), true)
+        for bad in ["d 1", "d@1"] {
+            std.test.assert_eq(bad, web(mut e, gate, sent("POST /automatons/$name/Note/n2/write", scoped_held("[\"scribe\"]", ",\"agent\":\"bot\",\"delegation\":\"$bad\""), write)).status, 401)
+        }
+        // Without an agent it says nothing: a person is nobody's delegate.
+        assert web(mut e, gate, sent("POST /automatons/$name/Note/n3/write", scoped_held("[\"scribe\"]", ",\"delegation\":\"d1\""), write)).status == 200
+    }
+}
