@@ -1,0 +1,65 @@
+/// How apps work with each other and with shared lists of people: what construction_manual answers for `between-apps`.
+namespace unikon_mcp
+
+const GUIDE_BETWEEN_APPS: str = r##"# Apps that work with other apps
+
+Every app is checked by itself. What it does with another app is written down in both: the one that acts names the other, and the other's policy consents. Most first-try refusals here are a missing consent line, so write both sides before you deploy.
+
+## Send a move to another app
+
+```blood
+@temper.import(alias: "tally", automaton: "tally", moves: ["Tally.hear"])
+```
+
+```blood
+temper.send_app(tally, Tally, id, "hear", { what: what }, applied: "told_it", failed: "not_told")
+```
+
+- The import lists every move you send. A move that is not listed, or that the other app does not have, is refused when you deploy.
+- `applied` and `failed` are moves of your own record that hear what came of it. Your policy needs `permit automaton on <Record> moves [told_it, not_told]`.
+- The other app's policy has to let your app make the move: `permit automaton(<your app>) on Tally moves [hear]`. `permit automaton` without a name lets every app of the same tenant.
+- The move over there is made as your app, not as the person whose move set it off. In that move `ctx.sender_automaton()` is your app's name and `ctx.sender()` the id of your record; `ctx.user()` fails. If the other app needs to know the person, send their name as an input and let it decide whether to trust your app for that.
+- To change the other app later without breaking yours, its author sees `BrokenImports` when a version takes away what you import.
+
+## Listen to another app
+
+```blood
+@temper.subscribe(automaton: "chores", record: "Chore", moves: ["finish"], to: "Board.count", id: "all")
+@temper.subscribe(automaton: "chores", record: "Chore", to: "Card.hear")
+```
+
+- Without `moves` you hear every move of that record type. With `id` one record of yours hears them all; without it the record with the same id as the one that moved. Declare the hearing move with `opening` if it should make the record.
+- The hearing move takes what it wants by the names of its inputs: `from_id: String`, `from_move: String`, `from_status: String`, `from_seq: i64`, and any other input is the field of that name on the record that moved.
+- The other app consents with `permit automaton on Chore read [phase, title]`. You hear only fields that line lets an automaton read. Your own policy needs `permit automaton on Card moves [hear]`.
+- The other app may come later: yours deploys without it, with an advisory that names the app it listens to, and hears nothing until there is one. Read that advisory for a misspelt name.
+- At most 16 subscriptions may exist to one record type, over all apps. For "every app reacts to one shared record", have the apps call a move of the shared app instead (an import), and let that move check `ctx.sender_automaton()`.
+
+## Roles from a list that another app keeps
+
+One app keeps who belongs: a record with a field `members: Map<User, Role>`, where `Role` is an enum whose names are role names. Other apps take their callers' roles from it. Nothing is copied: the list is read at each request, so someone taken off it is out at their next request.
+
+- `{"listed": "<app>/<Record>/<id>.<field>"}` as a grant: everyone on the list holds, in your app, the role the list names for them, if your app declares a role of that name.
+- `{"members": "<app>/<Record>/<id>.<field>"}`: the same, and your app is then for those people alone. Nobody else is let do or read anything, whatever your policy says.
+- The app that keeps the list can give and take these itself, from a move:
+
+```blood
+temper.give_grant(to, members(members), applied: ["bound"], failed: ["not_bound"])
+temper.take_grant(to, members(members))
+```
+
+  `to` is the other app's name. That app's policy has to say `permit automaton(<list app>) on automaton give_grant` and the same line for `take_grant`. Without them the grant is turned away and `failed` is made. Name a role for `give_grant` too if people should still give grants by hand; once a policy names `give_grant` at all, deploy rights no longer stand in for it.
+- Your app's `roles: [...]` must include every role name the list can give, or that person holds nothing.
+
+## Things that happen later
+
+A timer, a message to another record and the answer to an effect are done as the person whose move set them off, with what that person holds when they happen, not when they were set off. If they lost the role meanwhile the move is refused and the node's troubles say so. So:
+
+- A move that only a timer or an effect answer should make needs a guard (`if !ctx.by_timer() { fail "..." }`) and a permit for the role of whoever arms it, or `permit automaton on <Record> moves [...]` so that it goes on whoever armed it.
+- For work that must go on whoever leaves, permit the automaton itself rather than a role.
+
+## Secrets
+
+- A secret is named in the source (`@temper.secret("api_key")`) and set outside it. The source never sees its value; it only names which egress or ingress uses it.
+- Whoever sets a key can pin it to what may use it: `https://api.example.com` for egresses to that host, `ingress:<name>#<module hash>` for one ingress, `webhooks`. A pinned key is not there for anything else, and a version that would use it elsewhere is refused with 422. If your egress host changes, the key has to be set again for the new host; say so to the person rather than retrying.
+- An agent sets no key unless the policy says who may: `permit role(owner) on automaton write_vault_key`.
+"##

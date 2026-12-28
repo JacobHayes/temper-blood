@@ -14,6 +14,7 @@ pub fn skills() -> Vec<Skill> {
         Skill { topic: "games", about: "Build a 2D, 3D or multiplayer game: stage, models, light, testing.", text: GUIDE_GAMES },
         Skill { topic: "blood-wasm", about: "Write a fast Blood WASM module for server and browser.", text: GUIDE_BLOOD_WASM },
         Skill { topic: "multiplayer", about: "Live sockets, hot-swapped versions, sharing and time rules.", text: GUIDE_MULTIPLAYER },
+        Skill { topic: "between-apps", about: "Send to and listen to other apps, shared member lists, grants from a move, timers, pinned secrets.", text: GUIDE_BETWEEN_APPS },
         Skill { topic: "katagami-look", about: "Style an app with a Katagami language and --k-* tokens.", text: GUIDE_KATAGAMI_LOOK },
     ]
 }

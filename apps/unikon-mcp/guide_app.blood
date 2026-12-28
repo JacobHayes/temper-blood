@@ -94,6 +94,7 @@ impl Loan {
 - **Policy:** whatever is not permitted is refused, and a `forbid` beats every `permit`. Declare named predicates with `@temper.policy(name: "...", when: "...")`, attach `@temper.permit_read(...)` to structs and fields, `@temper.permit(...)` / `@temper.forbid(...)` to actions, and `@temper.cedar(...)` or `@temper.policy_stmt(...)` for app-wide or Cedar rules.
 - **Timers & effects:** `@temper.action(timer: "t", timer_after_ms: ..., timer_action: m)` arms a timer, `cancel_timer: t` cancels it, `@temper.cron(name: "t", schedule: "0 4 * * *", action: m)` schedules UTC cron, and `on_enter: fn_name` invokes an `@temper.effect` function.
 - **Secrets, egresses, ingresses and modules:** `@temper.secret("k")`, `@temper.egress(...)`, `@temper.ingress(...)`, and `@temper.module(...)`. `set_app_hook` sets the secret of an ingress.
+- **Other apps and shared people:** sending to or listening to another app, taking roles from a list that another app keeps, giving grants from a move, what timers may do later, and pinned secrets are in the topic `between-apps`. Read it before an app names another one.
 
 ## The order of work
 
