@@ -307,16 +307,16 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
     let now = e.now()
     match command {
         .Move { caller, move_name, req_id, inputs } => {
-            let ctx = e.stores.granted(e.loaded[i].admitted, caller, now)?.ctx(now, place.id)
+            let ctx = e.granted(i, caller, now)?.ctx(now, place.id)
             e.make_move(i, place, ctx, move_name, inputs, true, client_key(req_id))?
         },
         .Upload { caller, req_id, body, inputs } => {
+            let ctx = e.granted(i, caller, now)?.ctx(now, place.id)
             let its = e.loaded[i].admitted
             let .Some(rec) = its.app.find_record(place.record) else { fail Turned { answer: no_record_type(place) } }
             let .Some(taker) = rec.file_move() else { fail Turned { answer: no_file_here(place.record) } }
             if rec.file_limit() is .Some(most) && body.len() > most.to_u64() { fail Turned { answer: past_file_limit(most.to_u64()) } }
             let beside = file_inputs(rec, taker, inputs, temper_sqldb.file_digest(body)) catch { why => fail Turned { answer: why.answer() } }
-            let ctx = e.stores.granted(its, caller, now)?.ctx(now, place.id)
             let done = e.stores.upload(its, place, body, ctx, client_key(req_id), beside)?
             e.receipt(i, place, taker.0, done)?
         },
@@ -330,12 +330,12 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), hops, ..(Caller {}).ctx(now, place.id) }
             e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
         },
-        .Read { caller, brief } => e.read(i, place, e.stores.granted(e.loaded[i].admitted, caller, now)?, now, brief)?,
-        .Events { caller } => e.events(i, place, e.stores.granted(e.loaded[i].admitted, caller, now)?, now)?,
+        .Read { caller, brief } => e.read(i, place, e.granted(i, caller, now)?, now, brief)?,
+        .Events { caller } => e.events(i, place, e.granted(i, caller, now)?, now)?,
         .History { caller, top, before } => {
+            let who = e.granted(i, caller, now)?
             let its = e.loaded[i].admitted
             let .Some(rec) = its.app.find_record(place.record) else { fail Turned { answer: no_record_type(place) } }
-            let who = e.stores.granted(its, caller, now)?
             // One more than are asked for says whether there are others.
             let most = if before.is_some() { std.u64.MAX } else { top + 1 }
             let past = e.stores.read_history(its, place, most, who.ctx(now, place.id), who.others(now, place.id))?
@@ -498,10 +498,10 @@ pub fn Engine.list(mut e: Engine, app: str, record: str, ask: ListAsk, caller: C
 priv fn Engine.list_once(mut e: Engine, app: str, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
+    let who = e.granted(i, caller, now)?
     let its = e.loaded[i].admitted
     let .Some(rec) = its.app.find_record(record) else { return no_record_type(Place { app: app.clone(), record: record.clone(), id: "" }) }
     if unknown_field(rec, ask.select) is .Some(name) { return coded(400, "unknown_property", "${rec.name} has no field `$name`", name) }
-    let who = e.stores.granted(its, caller, now)?
     let page = e.stores.list_records(its, record, ask, who.ctx(now, ""), who.others(now, ""))?
     let sizes = e.sizes_of(i, rec, [r.id.clone() for r in page.rows])?
     Answer { status: 200, body: page_json(rec, page, ask.select, sizes) }
@@ -522,7 +522,7 @@ pub fn Engine.file(mut e: Engine, place: Place, caller: Caller) -> Result<temper
 priv fn Engine.file_once(mut e: Engine, place: Place, caller: Caller) -> temper_sqldb.StoredFile needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.record_type(place)?
     let now = e.now()
-    let who = e.stores.granted(e.loaded[i].admitted, caller, now)?
+    let who = e.granted(i, caller, now)?
     e.stores.read_file(e.loaded[i].admitted, place, who.ctx(now, place.id), who.others(now, place.id))?
 }
 
@@ -576,7 +576,7 @@ pub fn Engine.watch(mut e: Engine, app: str, caller: Caller) -> Option<Answer> n
 fn Engine.may_watch(mut e: Engine, app: str, caller: Caller) -> Option<Answer> needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return .Some(answer) }
     let now = e.now()
-    let who = e.stores.granted(e.loaded[i].admitted, caller, now) catch { why => return .Some(e.answer_for(app, why)) }
+    let who = e.granted(i, caller, now) catch { why => return .Some(e.answer_for(app, why)) }
     let its = e.loaded[i].admitted.app
     if !its.records.any({ r => may_read_some(its, r, who) }) { return .Some(Answer.refuse(403, "NoMatchingPermit: nothing lets this caller read this.")) }
     // An automaton that says who may watch it is held to that. Any other shows each move to those who may read it.
@@ -636,7 +636,7 @@ priv struct ShownMove {
 pub fn Engine.held_now(mut e: Engine, app: str, caller: Caller) -> Option<Caller> needs { Outside } {
     let now = e.now()
     let i = e.place_of(app)?
-    (try e.stores.granted(e.loaded[i].admitted, caller, now)).ok()
+    (try e.granted(i, caller, now)).ok()
 }
 
 /// A move as one watcher may hear of it, or `.None` if they may read nothing of the record.

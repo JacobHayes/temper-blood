@@ -151,7 +151,7 @@ fn Engine.is_hidden(mut e: Engine, row: temper_sqldb.Automaton, caller: Caller) 
     // What can't be asked now is not shown.
     let i = e.load(row.name) catch { Turned { .. } => return true }
     let now = e.now()
-    let who = e.stores.granted(e.loaded[i].admitted, caller, now) catch { why => { let _ = e.answer_for(row.name, why); return true } }
+    let who = e.granted(i, caller, now) catch { why => { let _ = e.answer_for(row.name, why); return true } }
     !temper_policy.has_permit_for(e.loaded[i].admitted.app, who.ctx(now, ""))
 }
 

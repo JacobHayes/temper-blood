@@ -73,8 +73,8 @@ pub fn Engine.authorize(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answe
 priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(asked.app)?
     let now = e.now()
+    let ctx = e.granted(i, caller, now)?.ctx(now, "")
     let its = e.loaded[i].admitted
-    let ctx = e.stores.granted(its, caller, now)?.ctx(now, "")
     // What is wrong with a move before its record is looked at, and the trials of the records there can be.
     let wrong: Vec<Option<Answer>> = []
     let trials: Vec<temper_sqldb.Trial> = []

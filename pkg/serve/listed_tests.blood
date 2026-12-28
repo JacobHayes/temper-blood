@@ -1,0 +1,62 @@
+/// Roles that an automaton takes from a record of another: who gives the grant, who holds what by it, and when not.
+namespace temper_serve
+
+priv const LISTED_NOTES: str = "listednotes"
+
+/// Headers of a caller who is nobody but who they say, and of one with roles besides.
+priv fn listed_as(person: str, roles: str = "") -> str { "X-Caller-Person: $person${if roles.is_empty() { "" } else { "\r\nX-Caller-Role: $roles" }}" }
+
+/// The status that `person` gets for writing the note `id`.
+priv fn listed_writes(mut e: Engine, person: str, id: str) -> u64 needs { Outside, std.test.Asserts } {
+    web(mut e, Gate {}, sent("POST /automatons/$LISTED_NOTES/Note/$id/write", listed_as(person), "{\"title\":\"t\",\"mark\":1}")).status
+}
+
+test "an automaton that was granted a record's list gives each one on it the role it names, for as long as it does" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-listed")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, ["roster", LISTED_NOTES])?
+            let e = node("a", at, dir.join("listed")?)?
+            defer Engine.close(move e)
+            let gate = Gate {}
+            let notes = edited(fixture("notes")?, "name: \"notes\"", "name: \"$LISTED_NOTES\"")
+            for source in [fixture("roster")?, notes] { assert web(mut e, gate, sent("POST /automatons", listed_as("rita", "owner, keeper"), source)).status == 200 }
+            assert web(mut e, gate, sent("POST /automatons/roster/Crew/c/muster", listed_as("kim"), "{}")).status == 200
+            let enlist = "POST /automatons/roster/Crew/c/enlist"
+            assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"lee\",\"rank\":\"scribe\"}")).status == 200
+            let list = "{\"listed\":\"roster/Crew/c.hands\"}"
+            let grants = "POST /automatons/$LISTED_NOTES/grants"
+
+            // Nobody holds anything by a list that the automaton was not granted.
+            std.test.assert_eq("before the grant", listed_writes(mut e, "lee", "n1"), 403)
+
+            // It is given by whoever may give grants there and reads the list themselves, and for a record that is there.
+            std.test.assert_eq("one who does not read the list", web(mut e, gate, sent(grants, listed_as("rita", "owner"), list)).status, 422)
+            std.test.assert_eq("one who gives no grants", web(mut e, gate, sent(grants, listed_as("rita", "keeper"), list)).status, 403)
+            for other in ["roster/Crew/none.hands", "roster/Crew/c.nothing", "nowhere/Crew/c.hands", "roster/Crew"] {
+                std.test.assert_eq(other, web(mut e, gate, sent(grants, listed_as("rita", "owner, keeper"), "{\"listed\":\"$other\"}")).status >= 400, true)
+            }
+            std.test.assert_eq("the grant", web(mut e, gate, sent(grants, listed_as("rita", "owner, keeper"), list)).status, 200)
+            assert web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/grants", listed_as("rita", "owner"), "")).body.contains("roster/Crew/c.hands")
+
+            // Each one on the list holds the role it names, if the automaton has that role, and nobody else holds any.
+            std.test.assert_eq("a scribe on the list", listed_writes(mut e, "lee", "n1"), 200)
+            std.test.assert_eq("one who is not on it", listed_writes(mut e, "max", "n2"), 403)
+            assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"max\",\"rank\":\"cook\"}")).status == 200
+            std.test.assert_eq("a rank that is no role here", listed_writes(mut e, "max", "n2"), 403)
+
+            // A change of the list counts at the next request: another role, and none.
+            assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"lee\",\"rank\":\"judge\"}")).status == 200
+            std.test.assert_eq("a judge writes nothing", listed_writes(mut e, "lee", "n3"), 403)
+            std.test.assert_eq("and reads", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 200)
+            assert web(mut e, gate, sent("POST /automatons/roster/Crew/c/dismiss", listed_as("rita", "keeper"), "{\"who\":\"lee\"}")).status == 200
+            std.test.assert_eq("off the list", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 403)
+
+            // Taken back, the list gives nobody anything.
+            std.test.assert_eq("kim owns by the list", web(mut e, gate, sent("POST /automatons/$LISTED_NOTES/grants/take", listed_as("kim"), list)).status, 200)
+            std.test.assert_eq("and no more", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/grants", listed_as("kim"), "")).status, 403)
+            forget(at, ["roster", LISTED_NOTES])?
+        }
+    }
+}

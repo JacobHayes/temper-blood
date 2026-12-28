@@ -76,7 +76,7 @@ priv fn Engine.webhooks_once(mut e: Engine, app: str, caller: Caller, work: Hook
             if !is_hook_url(ask.url) { return bad_option("url", "`url` should be http[s]://<host>[:<port>]/<path>") }
             if e.keys_of(its)?.get_view(ask.secret_key).is_none() { return bad_option("secret_key", "`secret_key` should name a key in this server's vault") }
             let now = e.now()
-            let who = e.stores.granted(its, caller, now)?
+            let who = e.granted(i, caller, now)?
             for name in ask.records {
                 if its.app.find_record(name).is_none() { return bad_option("records", "$app has no record type `$name`") }
             }
@@ -114,7 +114,9 @@ fn Engine.claim_notices(mut e: Engine, its: temper_admit.AdmittedApp) -> bool ne
         let h = n.about
         let caller: Caller = std.json.decode(n.hook.asked_by) catch { std.json.Bad { .. } => fail temper_sqldb.StoreError.Corrupt { what: "who asked for a webhook" } }
         // What the owner may read is decided now, so one who lost a role hears no more.
-        let .Some(shown) = shown_move(its.app, h, e.stores.granted(its, caller, now)?, now) else { e.stores.told(its, n, .None)?; continue }
+        let .Some(i) = e.place_of(its.app.name) else { continue }
+        let who = e.granted(i, caller, now)?
+        let .Some(shown) = shown_move(its.app, h, who, now) else { e.stores.told(its, n, .None)?; continue }
         let event_id: str = hex_sha256(std.bytes.of_str("${its.app.name}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()
         let body = "{\"event_id\":\"$event_id\",${shown[1..shown.len()]}"
         let telling = Telling { app: its.app.name.clone(), notice: n.clone(), signature: "", event_id, body }

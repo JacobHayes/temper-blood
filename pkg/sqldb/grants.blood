@@ -6,14 +6,14 @@
 namespace temper_sqldb
 
 @derive(Copy, Eq, Show)
-pub enum GrantKind { Role, Group, Class, Ownership, Approver }
+pub enum GrantKind { Role, Group, Class, Ownership, Approver, Listed }
 
 pub fn GrantKind.word(k: GrantKind) -> str {
-    match k { .Role => "role", .Group => "group", .Class => "class", .Ownership => "ownership", .Approver => "approver" }
+    match k { .Role => "role", .Group => "group", .Class => "class", .Ownership => "ownership", .Approver => "approver", .Listed => "listed" }
 }
 
 pub fn GrantKind.of(word: str) -> Option<GrantKind> {
-    match word { "role" => .Some(.Role), "group" => .Some(.Group), "class" => .Some(.Class), "ownership" => .Some(.Ownership), "approver" => .Some(.Approver), _ => .None }
+    match word { "role" => .Some(.Role), "group" => .Some(.Group), "class" => .Some(.Class), "ownership" => .Some(.Ownership), "approver" => .Some(.Approver), "listed" => .Some(.Listed), _ => .None }
 }
 
 /// A grant somebody asks for. A subject without an issuer has "".
@@ -23,9 +23,47 @@ pub struct GrantAsk { pub subject: str, pub issuer: str, pub kind: GrantKind, pu
 @derive(Eq, Show)
 pub struct Grant { pub id: str, pub ask: GrantAsk, pub granted_by: str, pub created_at: i64 }
 
-/// What a caller holds by their grants, as the policy asks about it.
+/// What a caller holds by their grants, as the policy asks about it. `lists` are the records that the automaton takes
+/// its callers' roles from, which whoever asked has still to look them up in.
 @derive(Eq, Show)
-pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str> }
+pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str>, pub lists: Vec<str> = [] }
+
+/// A field of one record of another automaton that maps people to roles: `automaton/Record/id.field`. A grant of it
+/// gives everyone whom the field names the role it names for them, for as long as it does.
+@derive(Eq, Show)
+pub struct ListedIn { pub app: str, pub record: str, pub id: str, pub field: str }
+
+pub fn ListedIn.of(said: str) -> Option<ListedIn> {
+    let parts: Vec<str> = [part.clone() for part in said.split("/")]
+    if parts.len() != 3 { return .None }
+    let last: Vec<str> = [part.clone() for part in parts[2].split(".")]
+    if last.len() < 2 { return .None }
+    let field = last[last.len() - 1].clone()
+    let id: str = parts[2][0..parts[2].len() - field.len() - 1].clone()
+    if parts[0].is_empty() || parts[1].is_empty() || id.is_empty() || field.is_empty() { return .None }
+    .Some(ListedIn { app: parts[0].clone(), record: parts[1].clone(), id, field })
+}
+
+/// The word that a value stands for, if it is one: a role's name, or who a person is.
+priv fn word_of(v: temper_ir.Value) -> Option<str> {
+    match v {
+        .VStr(s) | .VStatus(s) | .VId(s) | .VUser(s) => .Some(s.clone()),
+        .VSum { tag, .. } => .Some(tag.clone()),
+        .VSome(inner) => word_of(inner),
+        _ => .None,
+    }
+}
+
+/// The role that a record's field names for `user`, if it is a map that names one for them. Nobody's policy is asked:
+/// it is the automaton that reads this, for a grant that its own policy let somebody give.
+priv fn run_listed<E>(here: Here, record: str, id: str, field: str, user: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Option<str> fails { StoreError, E } {
+    here.check_version(ask(here.version())?)?
+    let .Some(rec) = here.app.find_record(record) else { return .None }
+    let .Some(stored) = read_first(rec, ask(here.load(rec, id, false))?)? else { return .None }
+    let .Some(.VMap(entries)) = stored.row.get(field) else { return .None }
+    for (who, what) in entries { if word_of(who) == .Some(user.clone()) { return word_of(what) } }
+    .None
+}
 
 /// What came of giving a grant or taking one back. `position` is where the automaton's log has it.
 @derive(Copy, Eq, Show)
@@ -39,6 +77,7 @@ priv fn given_by(app: temper_ir.AppIr, kind: GrantKind, value: str) -> Option<Ho
         .Role => if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
         .Approver => if value == "true" || value.is_empty() { .Some(Holding { roles: [], groups: [] }) } else if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
         .Group | .Class => if app.groups.contains(value) { .Some(Holding { roles: [], groups: [value.clone()] }) } else { .None },
+        .Listed => if ListedIn.of(value).is_some() { .Some(Holding { roles: [], groups: [] }) } else { .None },
         .Ownership => {
             let roles = owner_roles(app)
             if roles.is_empty() || !(value == "owner" || roles.contains(value)) { .None } else { .Some(Holding { roles, groups: [] }) }
@@ -89,6 +128,8 @@ fn Here.held_by(here: Here, subject: str, issuer: str, user: str, now_ms: i64) -
         w.push(" AND \"issuer\" = ")
         w.bind(.Text(named[i].1.clone()))
     }
+    // A list is for whoever it names.
+    w.push(" OR \"kind\" = 'listed'")
     w.push(") ORDER BY \"id\" ASC")
     w.done()
 }
@@ -97,6 +138,7 @@ priv fn holding_of(app: temper_ir.AppIr, rows: Vec<Vec<SqlParam>>) -> Holding fa
     let all = Holding { roles: [], groups: [] }
     for c in rows {
         let g = read_grant(c)?
+        if g.ask.kind is .Listed { all.lists.push(g.ask.value.clone()); continue }
         // A later version may have done away with the role.
         let .Some(more) = given_by(app, g.ask.kind, g.ask.value) else { continue }
         all.roles.append_cloned(more.roles)

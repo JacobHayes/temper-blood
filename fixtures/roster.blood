@@ -1,0 +1,45 @@
+// A crew and the rank of each of its hands, which another automaton may take its callers' roles from.
+@temper.automaton(name: "roster", roles: ["keeper"])
+@temper.statement("permit role(keeper) on automaton propose")
+@temper.statement("permit role(keeper) on automaton deploy")
+@temper.statement("permit person on Crew moves [muster]")
+@temper.statement("permit role(keeper) on Crew moves [enlist, dismiss]")
+@temper.statement("permit role(keeper) on Crew read *")
+
+pub enum CrewState {
+    Mustered,
+}
+
+pub enum Rank {
+    owner,
+    scribe,
+    judge,
+    cook,
+}
+
+@derive(temper.Entity)
+pub struct Crew {
+    pub state: CrewState,
+    pub hands: Map<User, Rank>,
+}
+
+@derive(temper.Transitions)
+impl Crew {
+    @temper.action
+    pub fn muster(ctx: temper.Context) -> Crew {
+        Crew {
+            state: CrewState.Mustered,
+            hands: Map(ctx.user() -> Rank.owner),
+        }
+    }
+
+    @temper.action
+    pub fn enlist(mut self, who: User, rank: Rank) {
+        self.hands = self.hands.put(who, rank)
+    }
+
+    @temper.action
+    pub fn dismiss(mut self, who: User) {
+        self.hands = self.hands.remove(who)
+    }
+}

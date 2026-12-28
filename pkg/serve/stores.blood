@@ -419,18 +419,24 @@ pub fn Stores.grant(mut s: Stores, a: temper_admit.AdmittedApp, ask: temper_sqld
     match s.turn(a)? { .Some(i) => s.files[i].store.grant(ask, take, ctx)?, .None => s.lines[0].grant(ask, take, ctx)? }
 }
 
+/// The role that a field of a record of `a` names for `user`, if it names one.
+pub fn Stores.listed(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, field: str, user: str) -> Option<str> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.listed(place.record, place.id, field, user)?, .None => s.lines[0].listed(place.record, place.id, field, user)? }
+}
+
 /// The caller with all they hold in this automaton: what their token says, and what they were granted since. So are
-/// those they read for.
-pub fn Stores.granted(mut s: Stores, a: temper_admit.AdmittedApp, caller: Caller, now_ms: u64) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+/// those they read for. `lists` gets the records that the automaton takes roles from, which are still to be asked.
+pub fn Stores.granted(mut s: Stores, a: temper_admit.AdmittedApp, caller: Caller, now_ms: u64, mut lists: Vec<str>) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let out = caller.clone()
     out.also = []
-    for other in caller.also { out.also.push(s.granted(a, other, now_ms)?) }
+    for other in caller.also { out.also.push(s.granted(a, other, now_ms, mut lists)?) }
     let .Some(subject) = caller.person else { return out }
     let issuer: str = caller.issuer ?? ""
     let user = caller.known_as ?? subject
     let held = match s.turn(a)? { .Some(i) => s.files[i].store.holding(subject, issuer, user, now_ms.to_i64())?, .None => s.lines[0].holding(subject, issuer, user, now_ms.to_i64())? }
     for role in held.roles { if !out.roles.contains(role) { out.roles.push(role.clone()) } }
     for group in held.groups { if !out.groups.contains(group) { out.groups.push(group.clone()) } }
+    for list in held.lists { if !lists.contains(list) { lists.push(list.clone()) } }
     out
 }
 
