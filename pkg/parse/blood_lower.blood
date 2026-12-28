@@ -11,6 +11,27 @@ priv struct BEntityMeta {
     priv fields: Vec<temper_ir.FieldDecl>,
 }
 
+/// What a source that has no record type is told: the least that an automaton is, since such a source is most often
+/// written in another form altogether.
+priv const NO_RECORD: str = "this is not an automaton's source: it has no record type, which is a `@derive(temper.Entity)` struct. The least one is:
+
+@temper.automaton(name: \"notes\", roles: [\"owner\"])
+@temper.statement(\"permit role(owner) on automaton deploy\")
+@temper.statement(\"permit person on Note moves [write]\")
+
+pub enum NoteState { Written }
+
+@derive(temper.Entity)
+pub struct Note { pub state: NoteState, pub text: String }
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.action
+    pub fn write(text: String) -> Note { Note { state: NoteState.Written, text: text } }
+}
+
+The MCP tool `construction_manual` has a whole app and every part."
+
 priv struct BLower {
     priv pool: temper_ir.ExprPool,
     priv depths: Vec<u64> = [],
@@ -40,6 +61,8 @@ priv struct BLower {
     priv egresses: Vec<temper_ir.EgressDecl> = [],
     priv ingresses: Vec<temper_ir.IngressDecl> = [],
     priv statements: Vec<temper_ir.PolicyStmt> = [],
+    /// Where the statements that were written as attributes are: the place of each in `statements`, and its attribute's.
+    priv stmt_pos: Vec<(u64, Pos)> = [],
 }
 
 priv fn BLower.push(mut l: BLower, move node: temper_ir.ExprNode, pos: Pos) -> temper_ir.ExprId fails { ParseError } {
@@ -182,7 +205,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
     }
 
     if entity_structs.is_empty() {
-        fail wrong(Pos { line: 1, col: 1 }, "no `@derive(temper.Entity)` struct found in Blood spec")
+        fail wrong(Pos { line: 1, col: 1 }, NO_RECORD)
     }
 
     // Identify stateful entities (those with an `impl` block or `@temper.child_of`). If none have an `impl`, keep all.
@@ -418,6 +441,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
                 }
             }
         }
+        l.stmt_pos.push((l.statements.len(), a.pos))
         l.statements.push(stmt)
     }
 
@@ -486,30 +510,33 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             if !secret_names.contains(sc) { fail wrong(Pos { line: 1, col: 1 }, "ingress `${ig.name}` references undeclared secret `$sc`") }
         }
     }
-    for st in l.statements {
+    for si in 0..l.statements.len() {
+        let st = l.statements[si].clone()
+        // Where its attribute is, if it was written as one.
+        let at: Pos = if l.stmt_pos.find({ p => p.0 == si }) is .Some(found) { found.1 } else { Pos { line: 1, col: 1 } }
         if st.who is .HasRole(r) && l.explicit_roles && !l.roles.contains(r) {
-            fail wrong(Pos { line: 1, col: 1 }, "policy references undeclared role `$r`")
+            fail wrong(at, "policy references undeclared role `$r`. The roles are ${std.text.join(l.roles, ", ")}")
         }
         let target_rec: Option<str> = match st.what {
             .MovesOf { record, moves: mv_names } => {
                 let .Some(rec) = records.find({ r => r.name == record }) else {
-                    fail wrong(Pos { line: 1, col: 1 }, "policy references unknown record `$record`")
+                    fail wrong(at, "policy references unknown record `$record`. The records are ${std.text.join([r.name.clone() for r in records], ", ")}")
                 }
                 for mname in mv_names {
                     if !rec.moves.any({ m => m.name == mname }) {
-                        fail wrong(Pos { line: 1, col: 1 }, "policy references unknown move `$mname` on `$record`")
+                        fail wrong(at, "policy references unknown move `$mname` on `$record`. Its moves are ${std.text.join([m.name.clone() for m in rec.moves], ", ")}")
                     }
                 }
                 .Some(record.clone())
             },
             .ReadsOf { record, all_fields, fields: fnames } => {
                 let .Some(rec) = records.find({ r => r.name == record }) else {
-                    fail wrong(Pos { line: 1, col: 1 }, "policy references unknown record `$record`")
+                    fail wrong(at, "policy references unknown record `$record`. The records are ${std.text.join([r.name.clone() for r in records], ", ")}")
                 }
                 if !all_fields {
                     for fname in fnames {
                         if fname != rec.status_field && !rec.fields.any({ f => f.name == fname }) {
-                            fail wrong(Pos { line: 1, col: 1 }, "policy references unknown field `$fname` on `$record`")
+                            fail wrong(at, "policy references unknown field `$fname` on `$record`. Its fields are ${std.text.join([f.name.clone() for f in rec.fields], ", ")}")
                         }
                     }
                 }
@@ -521,7 +548,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             if target_rec is .Some(rname) {
                 if records.find({ r => r.name == rname }) is .Some(rec) {
                     if !rec.predicates.any({ pr => pr.name == pred }) {
-                        fail wrong(Pos { line: 1, col: 1 }, "policy references unknown predicate `$pred` on `$rname`")
+                        fail wrong(at, "policy references unknown predicate `$pred` on `$rname`. Its predicates are ${std.text.join([pr.name.clone() for pr in rec.predicates], ", ")}")
                     }
                 }
             }
@@ -4413,6 +4440,27 @@ priv fn bl_parse_policy_expr(
     out
 }
 
+/// ` (a, b)` for the names there are, or ` (there is none)`.
+priv fn bl_named_list(names: Vec<str>) -> str { if names.is_empty() { " (there is none)" } else { " (${std.text.join(names, ", ")})" } }
+
+/// A policy term that could not be read, as near to how it was written as its shape tells.
+priv fn bl_policy_term_text(e: BExpr) -> str {
+    match e {
+        .Ident(name) => name.clone(),
+        .StrLit(s) => "\"$s\"",
+        .IntLit(n) => "$n",
+        .BoolLit(b) => "$b",
+        .FieldAccess { base, field } => "${bl_policy_term_text(base)}.$field",
+        .Call { callee, args } => "${bl_policy_term_text(callee)}(${std.text.join([bl_policy_term_text(a) for a in args], ", ")})",
+        .Unary { op: .Not, expr } => "!${bl_policy_term_text(expr)}",
+        .Binary { op, left, right } => {
+            let sign: str = match op { .Eq => "==", .Neq => "!=", .Lt => "<", .Lte => "<=", .Gt => ">", .Gte => ">=", .And => "&&", .Or => "||", .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", .Rem => "%" }
+            "${bl_policy_term_text(left)} $sign ${bl_policy_term_text(right)}"
+        },
+        _ => "...",
+    }
+}
+
 priv fn bl_split_and(e: BExpr) -> Vec<BExpr> {
     match e {
         .Binary { op: .And, left, right } => {
@@ -4470,7 +4518,9 @@ priv fn bl_lower_policy_term(
             }
             fail wrong(pos, "unknown policy `$pname`")
         }
-        fail wrong(pos, "unsupported policy expression term")
+        let preds = [p.name.clone() for p in rec.predicates]
+        let named = [np.name.clone() for np in named_policies]
+        fail wrong(pos, "unsupported policy term `${bl_policy_term_text(part)}`. A term is one of `person`, `agent`, `automaton`, `hook`, `platform`, `anonymous`, `role(\"r\")`, `group(\"g\")`, `agent_kind(\"k\")`, `automaton(\"name\")`, `principal.role == \"r\"`, or the name of a `@temper.policy`${bl_named_list(named)} or of a `@temper.predicate` of `${rec.name}`${bl_named_list(preds)}; terms are joined with `&&` and `||`. Anything else, such as a comparison of fields, goes in a `@temper.predicate` method or in the `when:` of a `@temper.policy`, and the term names it")
     }
     BPolicyClause { who: who ?? .CallerPerson, when }
 }

@@ -8,7 +8,11 @@ pub struct ParseError { pub line: u64, pub col: u64, pub message: str }
 
 /// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton.
 pub fn parse_spec(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
-    parse_blood(source, version)
+    match parse_blood(source, version) {
+        // What can't even be read and names no record type was most often written in another form altogether.
+        .Err(why) if !source.contains("temper.Entity") && why.message != NO_RECORD => .Err(ParseError { message: "${why.message}\n\n$NO_RECORD", ..why.clone() }),
+        other => other,
+    }
 }
 
 /// The same source as an automaton of another name. Only its name changes, and all else stays as it was written.

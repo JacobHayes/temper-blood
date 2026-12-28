@@ -1,0 +1,50 @@
+/// What a source that is not admitted is told: where it is wrong, and what there is in place of what it named.
+namespace temper_parse
+
+priv const TOLD_NOTES: str = "@temper.automaton(name: \"notes\", roles: [\"owner\"])
+@temper.statement(\"permit role(owner) on automaton deploy\")
+@temper.statement(\"permit person on Note moves [write, seal]\")
+
+pub enum NoteState { Written, Sealed }
+
+@derive(temper.Entity)
+pub struct Note { pub state: NoteState, pub text: String }
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.predicate
+    pub fn is_sealed(self) -> bool { self.state == NoteState.Sealed }
+
+    @temper.action
+    pub fn write(text: String) -> Note { Note { state: NoteState.Written, text: text } }
+
+    @temper.action
+    @temper.permit(\"person\")
+    pub fn seal(mut self) { self.state = NoteState.Sealed }
+}
+"
+
+priv fn told_of(source: str) -> ParseError needs { std.test.Asserts } {
+    match parse_spec(source, 1) { .Err(why) => why, .Ok(_) => { std.test.fail_msg("admitted"); ParseError { line: 0, col: 0, message: "" } } }
+}
+
+test "a source with no record type is shown the least automaton, which is one" {
+    assert parse_spec(TOLD_NOTES, 1) is .Ok(_)
+    let told = told_of("pub struct Note { pub text: String }\n\npub fn write(text: String) -> Note { Note { text: text } }\n").message
+    assert told_of("# Notes\n\nAn app for notes.").message.contains(told)
+    let from = told.find("@temper.automaton") ?? 0
+    let to = told.find("\n\nThe MCP") ?? told.len()
+    assert from > 0 && parse_spec(told[from..to].clone(), 1) is .Ok(_)
+}
+
+test "a statement that names what is not there is told where it is and what there is" {
+    let told = told_of(TOLD_NOTES.replace("[write, seal]", "[write, lock]"))
+    assert told.line == 3 && told.message.contains("lock") && told.message.contains("write") && told.message.contains("seal")
+    let other = told_of(TOLD_NOTES.replace("on Note moves", "on Memo moves"))
+    assert other.line == 3 && other.message.contains("Note")
+}
+
+test "a policy term that can't be read is repeated with the names that could stand there" {
+    let told = told_of(TOLD_NOTES.replace("@temper.permit(\"person\")", "@temper.permit(\"self.text == owner_of(1)\")"))
+    assert told.message.contains("self.text == owner_of(1)") && told.message.contains("is_sealed")
+}
