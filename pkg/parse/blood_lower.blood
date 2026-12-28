@@ -34,6 +34,7 @@ priv struct BLower {
     priv groups: Vec<str> = [],
     priv agent_kinds: Vec<str> = [],
     priv imports: Vec<temper_ir.ImportDecl> = [],
+    priv subscriptions: Vec<temper_ir.SubscribeDecl> = [],
     priv modules: Vec<temper_ir.ModuleDecl> = [],
     priv secrets: Vec<temper_ir.SecretDecl> = [],
     priv egresses: Vec<temper_ir.EgressDecl> = [],
@@ -336,6 +337,8 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
             l.secrets.push(temper_ir.SecretDecl { name: sname })
         } else if battr_is2(a, "temper", "import") {
             l.imports.push(bl_lower_import(a)?)
+        } else if battr_is2(a, "temper", "subscribe") {
+            l.subscriptions.push(bl_lower_subscribe(a)?)
         } else if battr_is2(a, "temper", "egress") {
             l.egresses.push(bl_lower_egress(a)?)
         } else if battr_is2(a, "temper", "ingress") {
@@ -540,6 +543,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
         statements: l.statements,
         rules: [],
         exprs: l.pool,
+        subscriptions: l.subscriptions,
         is_private: app_private,
     }
 }
@@ -679,6 +683,29 @@ priv fn bl_lower_import(a: BAttr) -> temper_ir.ImportDecl fails { ParseError } {
         }
     }
     temper_ir.ImportDecl { alias, app, moves }
+}
+
+/// `@temper.subscribe(automaton: "chores", record: "Chore", moves: ["finish"], to: "Tally.count", id: "board")`.
+/// Without `moves` it is every move, and without `id` the record that has the id of the one that moved.
+priv fn bl_lower_subscribe(a: BAttr) -> temper_ir.SubscribeDecl fails { ParseError } {
+    let names: Vec<str> = []
+    for key in ["automaton", "record", "to"] {
+        let .Some(name) = battr_named(a, key).and_then({ move v => bval_as_name(v) }) else { fail wrong(a.pos, "`@temper.subscribe` requires `$key`") }
+        names.push(name)
+    }
+    let (app, record, to) = (names[0].clone(), names[1].clone(), names[2].clone())
+    let parts = to.split(".")
+    if parts.len() != 2 { fail wrong(a.pos, "`to` must be `Record.move`, and is `$to`") }
+    let moves: Vec<str> = []
+    if battr_named(a, "moves") is .Some(v) {
+        let .Some(items) = bval_as_str_list(v) else { fail wrong(a.pos, "`moves` must be a list of move names") }
+        moves = items
+    }
+    let to_id: temper_ir.HearingId = match battr_named(a, "id") {
+        .Some(v) => match bval_as_str(v) { .Some(id) => .FixedId(id), .None => fail wrong(a.pos, "`id` must be a string") },
+        .None => .SameId,
+    }
+    temper_ir.SubscribeDecl { app, record, moves, to_record: parts[0].clone(), to_move: parts[1].clone(), to_id }
 }
 
 priv fn bl_attach_ingress_route(mut l: BLower, a: BAttr) fails { ParseError } {

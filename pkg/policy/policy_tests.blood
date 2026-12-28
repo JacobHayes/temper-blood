@@ -497,6 +497,79 @@ test "an owner stopped one way but not another isn't locked out" {
     assert codes(app) == ["OwnerLockout"]
 }
 
+// ---- Subscriptions
+
+/// `probe_app` that listens to the Probe of `source`, with a log that hears and takes these inputs.
+priv fn listener(move moves: Vec<str>, move inputs: Vec<temper_ir.FieldDecl>) -> temper_ir.AppIr {
+    let app = probe_app()
+    app.records[1].moves[0].inputs = move inputs
+    app.subscriptions = [temper_ir.SubscribeDecl { app: "source", record: "Probe", moves, to_record: "Log", to_move: "add", to_id: .SameId }]
+    app
+}
+
+/// What is listened to: `probe_app` by another name, with these statements.
+priv fn source_with(move statements: Vec<temper_ir.PolicyStmt>) -> temper_ir.AppIr {
+    let app = with_statements(statements)
+    app.name = "source"
+    app
+}
+
+priv fn heard_codes(app: temper_ir.AppIr, source: temper_ir.AppIr) -> Vec<str> { [i.code.clone() for i in check_subscriptions(app, source)] }
+
+test "a subscription is to another automaton, makes a move that exists, and gives it of the event what the event is" {
+    let whole = temper_ir.FieldDecl { name: temper_ir.FROM_SEQ, ty: .TInt }
+    let maybe = temper_ir.FieldDecl { name: temper_ir.FROM_MOVE, ty: .TOpt(.TStr) }
+    assert codes(listener(["tick"], [text_field(temper_ir.FROM_ID), text_field(temper_ir.FROM_STATUS), whole, maybe, text_field("anything")])).is_empty()
+    assert codes(listener([], [text_field(temper_ir.FROM_SEQ)])) == ["EventInput"]
+    let own = listener([], [])
+    own.subscriptions[0].app = own.name.clone()
+    assert codes(own) == ["SubscribesToItself"]
+    let lost = listener([], [])
+    lost.subscriptions[0].to_move = "ghost"
+    assert codes(lost) == ["UnknownMove"]
+    lost.subscriptions[0].to_record = "Ghost"
+    assert codes(lost) == ["UnknownRecord"]
+}
+
+test "a subscription fits the automaton it listens to where that has the record, the moves and the fields, of those types" {
+    let open = source_with([permit(.CallerApp, all_of("Probe"))])
+    let fits = listener(["tick", "halt"], [text_field(temper_ir.FROM_ID), text_field("title"), temper_ir.FieldDecl { name: "notes", ty: .TOpt(.TStr) }])
+    assert heard_codes(fits, open).is_empty()
+    // Nothing is said of a subscription to another automaton than this one.
+    assert heard_codes(fits, probe_app()).is_empty()
+    assert heard_codes(listener(["tick", "ghost"], []), open) == ["UnknownSourceMove"]
+    assert heard_codes(listener([], [text_field("ghost")]), open) == ["UnknownSourceField"]
+    assert heard_codes(listener([], [temper_ir.FieldDecl { name: "title", ty: .TInt }]), open) == ["SourceFieldType"]
+    let other = listener([], [])
+    other.subscriptions[0].record = "Ghost"
+    assert heard_codes(other, open) == ["UnknownSourceRecord"]
+}
+
+test "an automaton listens only to what the other's policy lets an automaton read" {
+    let wants = listener([], [text_field("title")])
+    let spare = listener([], [temper_ir.FieldDecl { name: "title", ty: .TOpt(.TStr) }])
+    // No statement about automatons, and one that is for people alone.
+    assert heard_codes(wants, source_with([])) == ["NotLetListen"]
+    assert heard_codes(wants, source_with([permit(.CallerPerson, all_of("Probe"))])) == ["NotLetListen"]
+    // Another field is let: the one it can't do without is missed, and one it can do without is not.
+    let notes_only = source_with([permit(.CallerApp, reads_of("Probe", ["notes"]))])
+    assert heard_codes(wants, notes_only) == ["NotLetListen"]
+    assert heard_codes(spare, notes_only).is_empty()
+    assert heard_codes(wants, source_with([permit(.CallerApp, all_of("Probe")), forbid(.CallerApp, reads_of("Probe", ["title"]))])) == ["NotLetListen"]
+    // What is let of some records only is found out for each event.
+    assert heard_codes(wants, source_with([only_while(permit(.CallerApp, all_of("Probe")), "is_mine")])).is_empty()
+}
+
+test "the sheet of an automaton that listens says to what, and the sheet of one that doesn't says nothing of it" {
+    let quiet = format_policy_sheet(probe_app())
+    let fixed = listener(["tick"], [])
+    fixed.subscriptions[0].to_id = .FixedId("all")
+    let lines = [l.clone() for l in format_policy_sheet(fixed).lines() if !quiet.lines().contains(l)]
+    assert lines.len() == 2 && lines[1].contains("source") && lines[1].contains("Probe") && lines[1].contains("tick") && lines[1].contains("add") && lines[1].contains("all")
+    assert summarize_policy(probe_app()).subscriptions.is_empty() && summarize_policy(fixed).subscriptions.len() == 1
+    assert format_policy_sheet(listener([], [])) != format_policy_sheet(fixed)
+}
+
 // ---- The sheet
 
 test "the sheet says who can do what and lists every edge of the automaton" {

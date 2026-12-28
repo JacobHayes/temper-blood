@@ -624,6 +624,25 @@ test "any change to an automaton's follow-ons, timers, secrets, egresses, ingres
     assert_all_differ(base, edits)
 }
 
+test "an automaton that listens to nobody keeps its digest, and each thing a subscription says has one of its own" {
+    let base = automaton_app()
+    let quiet = base.clone()
+    quiet.subscriptions = []
+    assert bundle_hash(quiet) == bundle_hash(base)
+    base.subscriptions = [SubscribeDecl { app: "chores", record: "Chore", moves: ["finish"], to_record: "Claim", to_move: "check", to_id: .FixedId("all") }]
+    assert bundle_hash(base) != bundle_hash(quiet)
+    let edits: Vec<Edit> = []
+    edit(mut edits, "source", base) { mut a => a.subscriptions[0].app = "other" }
+    edit(mut edits, "source record", base) { mut a => a.subscriptions[0].record = "Task" }
+    edit(mut edits, "source move", base) { mut a => a.subscriptions[0].moves[0] = "reopen" }
+    edit(mut edits, "every move", base) { mut a => a.subscriptions[0].moves.clear() }
+    edit(mut edits, "record that hears", base) { mut a => a.subscriptions[0].to_record = "Proof" }
+    edit(mut edits, "move that hears", base) { mut a => a.subscriptions[0].to_move = "drop" }
+    edit(mut edits, "another id", base) { mut a => a.subscriptions[0].to_id = .FixedId("some") }
+    edit(mut edits, "the same id", base) { mut a => a.subscriptions[0].to_id = .SameId }
+    assert_all_differ(base, edits)
+}
+
 test "text can't pass from one name to the next" {
     assert bundle_hash(AppIr.new("a", "bc", 1)) != bundle_hash(AppIr.new("ab", "c", 1))
 }

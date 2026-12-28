@@ -1,0 +1,191 @@
+/// The automatons that listen to this one's moves, and what each of them is told.
+///
+/// Who listens is kept with the automaton's own tables, so a move finds it in its own transaction and writes what
+/// each listener is told into the outbox with everything else it sets off. The automaton's source says nothing of
+/// them: they come and go while it runs, and stay through its versions. Its policy says what an automaton may read
+/// of a record, and that is all a listener is told of it.
+namespace temper_sqldb
+
+/// One subscription of the automaton `app` to moves of the records `record`: the move `to_move` of its own
+/// `to_record` that hears of them, and the inputs that move `takes`. Without `moves` it is every move, and without
+/// `to_id` the record with the id of the one that moved.
+@derive(Eq, Show, std.Json)
+pub struct Subscriber {
+    pub app: str,
+    pub record: str,
+    pub moves: Vec<str>,
+    pub to_record: str,
+    pub to_move: str,
+    pub to_id: Option<str>,
+    pub takes: Vec<str>,
+}
+
+/// Where the subscriptions are among the automaton's own facts.
+priv const SUBSCRIBERS: str = "subscribers"
+
+/// The moves that one subscription was not told of, because its automaton could not take them for too long:
+/// how many, and the first of them, which is the record `since_id`'s move number `since_seq`, made at `since_ms`.
+@derive(Eq, Show, std.Json)
+pub struct Missed {
+    pub app: str,
+    pub record: str,
+    pub to_record: str,
+    pub to_move: str,
+    pub count: u64,
+    pub since_ms: i64,
+    pub since_id: str,
+    pub since_seq: u64,
+}
+
+/// Where what subscriptions missed is among the automaton's own facts.
+priv const MISSED: str = "missed"
+
+fn Missed.of(m: Missed, s: Subscriber) -> bool { m.app == s.app && m.record == s.record && m.to_record == s.to_record && m.to_move == s.to_move }
+
+priv fn read_missed<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<Missed> fails { StoreError, E } {
+    let rows = ask(bare("SELECT \"value\" FROM ${here.table("__meta")} WHERE \"key\" = '$MISSED'"))?
+    if rows.is_empty() { return [] }
+    let text = cell_text(rows[0], 0)?
+    std.json.decode<Vec<Missed>>(text) catch { std.json.Bad { .. } => fail StoreError.Corrupt { what: "what subscriptions missed" } }
+}
+
+fn Here.put_meta(here: Here, key: str, value: str) -> SqlQuery {
+    let w = here.insert("__meta", "key value", [.Text(key.clone()), .Text(value.clone())])
+    w.push(" ON CONFLICT (\"key\") DO UPDATE SET \"value\" = excluded.\"value\"")
+    w.done()
+}
+
+/// The subscriptions among the rows that `Here.version` asked for.
+priv fn subscribers_in(rows: Vec<Vec<SqlParam>>) -> Vec<Subscriber> fails { StoreError } {
+    for row in rows {
+        if cell_text(row, 0)? != SUBSCRIBERS { continue }
+        let text = cell_text(row, 1)?
+        return std.json.decode<Vec<Subscriber>>(text) catch { std.json.Bad { .. } => fail StoreError.Corrupt { what: "the subscriptions" } }
+    }
+    []
+}
+
+/// What the automaton `listener` is told of a move: of the event itself and of the fields it takes, those that the
+/// policy lets it read. `.None` if it may read nothing of the record.
+priv fn event_json(app: temper_ir.AppIr, rec: temper_ir.RecordIr, e: temper_ir.EventEntry, row: temper_ir.Row, listener: str, takes: Vec<str>) -> Option<str> {
+    // It comes as itself, with none of this automaton's roles.
+    let ctx = temper_ir.Ctx { principal: .App(listener.clone()), roles: [], groups: [], now_ms: e.now_ms, cause: .ByRequest, own_id: e.record_id.clone() }
+    let allowed = readable(app, rec, row, ctx)
+    if allowed.is_empty() { return .None }
+    let members: Vec<(str, str)> = []
+    for name in takes {
+        let value: Option<str> = if name == temper_ir.FROM_ID {
+            .Some(std.json.encode(e.record_id))
+        } else if name == temper_ir.FROM_MOVE {
+            .Some(std.json.encode(e.move_name))
+        } else if name == temper_ir.FROM_SEQ {
+            .Some("${e.seq}")
+        } else if name == temper_ir.FROM_STATUS {
+            if allowed.contains(rec.status_field) { .Some(std.json.encode(e.to_status)) } else { .None }
+        } else if allowed.contains(name) && row.get(name) is .Some(v) {
+            .Some(value_json(v))
+        } else {
+            .None
+        }
+        if value is .Some(text) { members.push((name.clone(), text.clone())) }
+    }
+    .Some(object(members))
+}
+
+/// The statements that tell each listener of a move, as effects after the `after` that the move has of its own.
+/// A move that came about through `MAX_HOPS` subscriptions is told to nobody, and `notes` says so.
+///
+/// `told` is how many the transaction has told so far. Each time that doubles, the next ones count as one more
+/// subscription down the line, so automatons that listen to each other through many subscriptions come to rest
+/// about as soon as two that do through one, and don't make sixteen times as many moves at each step.
+fn Here.tell(here: Here, subscribers: Vec<Subscriber>, rec: temper_ir.RecordIr, made: Made, by: temper_ir.Ctx, mut told: u64, mut notes: Vec<str>) -> Vec<SqlQuery> {
+    let e = made.entry
+    let out: Vec<SqlQuery> = []
+    for s in subscribers {
+        if s.record != rec.name || !(s.moves.is_empty() || s.moves.contains(e.move_name)) { continue }
+        if by.hops >= temper_ir.MAX_HOPS {
+            notes.push("${rec.name} ${e.record_id}: `${e.move_name}` came about through ${by.hops} subscriptions, and no automaton is told of it")
+            break
+        }
+        let .Some(inputs) = event_json(here.app, rec, e, made.outcome.next_row, s.app, s.takes) else { continue }
+        let parcel = Parcel { kind: EffectKind.TellApp.word(), target: s.app.clone(), record: s.to_record.clone(), id: (s.to_id ?? e.record_id).clone(), move_name: s.to_move.clone(), inputs, paths: temper_ir.EffectPaths.none() }
+        out.push(here.post(e, made.outcome.follow.len() + out.len(), parcel, temper_ir.Ctx { hops: by.hops + doublings(told), ..by.clone() }))
+        told += 1
+    }
+    out
+}
+
+/// How many times `told` has doubled: none for the first, 1 for the second, 2 for the next two, 3 for the next four.
+priv fn doublings(told: u64) -> u64 {
+    let n: u64 = 0
+    let upto: u64 = 1
+    while upto <= told { n += 1; upto *= 2 }
+    n
+}
+
+/// Every subscription to the automaton's moves.
+priv fn run_subscribers<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<Subscriber> fails { StoreError, E } {
+    let rows = ask(here.version())?
+    here.check_version(rows)?
+    subscribers_in(rows)?
+}
+
+/// `all` with `wanted` in place of the subscriptions that the automaton `listener` has there, or `.None` if some
+/// type of record would then have more than `MAX_SUBSCRIPTIONS`.
+pub fn with_subscriptions(all: Vec<Subscriber>, listener: str, wanted: Vec<Subscriber>) -> Option<Vec<Subscriber>> {
+    let out = [s.clone() for s in all if s.app != listener]
+    for s in wanted {
+        out.push(s.clone())
+        if out.count({ other => other.record == s.record }) > temper_ir.MAX_SUBSCRIPTIONS { return .None }
+    }
+    .Some(out)
+}
+
+/// Put `wanted` in place of the subscriptions that the automaton `listener` has, from the next move on. False, and
+/// nothing changes, if there would be too many.
+priv fn run_subscribe<E>(here: Here, listener: str, wanted: Vec<Subscriber>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> bool fails { StoreError, E } {
+    // Two that change them come one after the other.
+    if here.dialect is .Postgres { let _ = ask(here.turn())? }
+    let rows = ask(here.version())?
+    here.check_version(rows)?
+    let .Some(all) = with_subscriptions(subscribers_in(rows)?, listener, wanted) else { return false }
+    let _ = ask(here.put_meta(SUBSCRIBERS, std.json.encode(all)))?
+    // What a subscription missed is of no use to anyone once it is no more.
+    let missed = read_missed<E>(here, { q => ask(q)? })?
+    let left = [m.clone() for m in missed if m.app != listener || wanted.any({ s => m.of(s) })]
+    if left != missed { let _ = ask(here.put_meta(MISSED, std.json.encode(left)))? }
+    true
+}
+
+/// What each subscription to the automaton's moves has missed.
+priv fn run_missed<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<Missed> fails { StoreError, E } {
+    here.check_version(ask(here.version())?)?
+    read_missed<E>(here, { q => ask(q)? })?
+}
+
+/// Give up what the effect `e` was to tell a listener: it leaves the outbox, so that the listener is told of the
+/// record's later moves, and is counted among what its subscription missed. That count is the answer, or `.None`
+/// if the effect had its answer before or someone else claimed it since.
+priv fn run_give_up<E>(here: Here, e: Effect, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Option<Missed> fails { StoreError, E } {
+    // Two that count come one after the other.
+    if here.dialect is .Postgres { let _ = ask(here.turn())? }
+    here.check_version(ask(here.version())?)?
+    let find = Writer { dialect: here.dialect }
+    find.push("SELECT \"state\", \"claimed_ms\" FROM ${here.table("__outbox")}")
+    let rows = ask(here.this_effect(move find, e, true))?
+    if rows.is_empty() || cell_text(rows[0], 0)? != "pending" || cell_int(rows[0], 1)? != e.claimed_ms { return .None }
+    let gone = Writer { dialect: here.dialect }
+    gone.push("DELETE FROM ${here.table("__outbox")}")
+    let _ = ask(here.this_effect(move gone, e))?
+    let all = read_missed<E>(here, { q => ask(q)? })?
+    let now = Missed { app: e.target.clone(), record: e.record.clone(), to_record: e.target_record.clone(), to_move: e.move_name.clone(), count: 1, since_ms: e.created_ms, since_id: e.id.clone(), since_seq: e.seq }
+    let at = all.find_index { m => m.app == now.app && m.record == now.record && m.to_record == now.to_record && m.to_move == now.to_move }
+    if at is .Some(i) {
+        all[i].count += 1
+        now = all[i].clone()
+    } else {
+        all.push(now.clone())
+    }
+    let _ = ask(here.put_meta(MISSED, std.json.encode(all)))?
+    .Some(now)
+}

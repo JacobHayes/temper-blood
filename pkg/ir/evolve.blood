@@ -30,6 +30,8 @@ pub fn bundle_hash(app: AppIr) -> str {
     put_named(mut c, [Named { name: r.name.clone(), digest: rule_digest(r, exprs) } for r in app.rules])
     // One that never said who it is for is for everyone, and keeps the digest it had.
     if app.is_private { put_str(mut c, "private") }
+    // An automaton that listens to nobody keeps the digest it had before there were subscriptions.
+    if !app.subscriptions.is_empty() { put_set(mut c, [subscription_digest(s) for s in app.subscriptions]) }
     finish(c)
 }
 
@@ -531,6 +533,20 @@ priv fn import_digest(i: ImportDecl) -> str {
     put_str(mut c, i.alias)
     put_str(mut c, i.app)
     put_set(mut c, [imported_move_digest(m) for m in i.moves])
+    finish(c)
+}
+
+priv fn subscription_digest(s: SubscribeDecl) -> str {
+    let c = canon("subscription")
+    put_str(mut c, s.app)
+    put_str(mut c, s.record)
+    put_set(mut c, s.moves)
+    put_str(mut c, s.to_record)
+    put_str(mut c, s.to_move)
+    match s.to_id {
+        .SameId => put_str(mut c, "same"),
+        .FixedId(id) => { put_str(mut c, "fixed"); put_str(mut c, id) },
+    }
     finish(c)
 }
 

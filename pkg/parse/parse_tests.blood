@@ -84,6 +84,20 @@ test "a comment and spacing change nothing" {
     }
 }
 
+test "a subscription reads with the moves it listens to and the record that hears, and with every move and the same id where it names none" {
+    let heard = "@temper.subscribe(automaton: \"chores\", record: \"Chore\", moves: [\"finish\", \"reopen\"], to: \"Lamp.set\", id: \"all\")\n@temper.subscribe(automaton: \"chores\", record: \"Chore\", to: \"Lamp.set\")\n"
+    let app = parsed(lamp_hearing(heard))
+    assert app.subscriptions.len() == 2
+    let first = app.subscriptions[0]
+    assert first.app == "chores" && first.record == "Chore" && first.moves == ["finish", "reopen"]
+    assert first.to_record == "Lamp" && first.to_move == "set" && first.to_id == .FixedId("all")
+    assert app.subscriptions[1].moves.is_empty() && app.subscriptions[1].to_id == .SameId
+    assert parsed(LAMP).subscriptions.is_empty()
+    for broken in ["automaton: \"chores\", record: \"Chore\"", "automaton: \"chores\", to: \"Lamp.set\"", "automaton: \"chores\", record: \"Chore\", to: \"set\""] {
+        assert parse_spec(lamp_hearing("@temper.subscribe($broken)\n"), 3) is .Err(_)
+    }
+}
+
 // ---- What the fixtures don't use
 
 /// One automaton with every form the fixtures leave out.
@@ -302,6 +316,9 @@ test "every form the fixtures leave out reads in full" {
 // ---- What was done before
 
 /// The one statement of `LAMP`, with `more` clauses.
+/// The lamps automaton with these attributes before its own.
+priv fn lamp_hearing(attributes: str) -> str { LAMP.replace("@temper.secret(name: \"hub_key\")\n", "$attributes@temper.secret(name: \"hub_key\")\n") }
+
 priv fn lamp_with(more: str) -> str {
     LAMP.replace(
         "@temper.statement(\"permit role(owner) on Lamp moves [make]\")",

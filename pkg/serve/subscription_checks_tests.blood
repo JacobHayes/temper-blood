@@ -1,0 +1,116 @@
+/// What a version of an automaton, going back to one and retiring it mean for the automatons that listen to it.
+namespace temper_serve
+
+/// `CHORES` with its move `finish` under another name, so that nobody hears of `finish`.
+priv fn chores_without_finish() -> str needs { std.test.Asserts } {
+    edited(edited(CHORES, "Chore moves [add, finish, reopen]", "Chore moves [add, complete, reopen]"), "pub fn finish(", "pub fn complete(")
+}
+
+/// `CHORES` whose policy lets an automaton read the phase alone, and not the title that the board takes.
+priv fn chores_untitled() -> str needs { std.test.Asserts } { edited(CHORES, "on Chore read [phase, title]", "on Chore read [phase]") }
+
+/// `CHORES` that lets no automaton read a chore.
+priv fn chores_shut() -> str needs { std.test.Asserts } { edited(CHORES, "@temper.statement(\"permit automaton on Chore read [phase, title]\")\n", "") }
+
+/// `CHORES` with one more field, which no listener misses.
+priv fn chores_with_more() -> str needs { std.test.Asserts } {
+    edited(edited(CHORES, "    pub note: String,\n}", "    pub note: String,\n    @temper.initial(0)\n    pub tries: i64,\n}"), "note: note }", "note: note, tries: 0 }")
+}
+
+/// Whether a version was refused for those who listen, naming `tally`. Says what it was told if not.
+priv fn listener_kept_it(answer: Answer) -> bool needs { std.test.Asserts } {
+    let refused = answer.status == 422 && member(answer.body, "code") == "BrokenSubscriptions" && answer.body.contains("\"code\":\"BrokenSubscription\"") && answer.body.contains("tally")
+    if !refused { std.test.fail_msg("${answer.status} ${answer.body}") }
+    refused
+}
+
+test "a version may not take from an automaton what another listens to, unless its caller says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let b = engine("b")?
+        defer Engine.close(move b)
+        assert went(a.admit(CHORES)) && went(b.admit(TALLY))
+
+        // `a` has not been asked about `tally`. The registry says who listens to what.
+        for breaking in [chores_without_finish(), chores_untitled(), chores_shut()] {
+            let refused = a.evolve("chores", 1, breaking, owner())
+            assert listener_kept_it(refused)
+        }
+        assert version_of(mut a, "chores")? == 1
+        // Nobody misses anything by this one, and nothing is said of who listens.
+        let kept = a.evolve("chores", 1, chores_with_more(), owner())
+        assert went(kept) && member(kept.body, "broken_imports") == "[]" && !kept.body.contains("tally")
+
+        let broken = a.evolve("chores", 2, chores_without_finish(), owner(), [], true)
+        assert went(broken) && has(member(broken.body, "broken_imports"), ["BrokenSubscription", "tally", "finish"])
+        // It was broken before this version, which is said and holds nothing up.
+        let after = a.evolve("chores", 3, chores_without_finish().replace("ChorePhase.Todo, title: title", "ChorePhase.Todo, title: note"), owner())
+        assert went(after) && member(after.body, "broken_imports") == "[]" && has(member(after.body, "advisories"), ["tally", "finish"])
+        // What was not broken is heard as before, and `tally` can't be deployed again as it is.
+        assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"\"}").status == 200
+        pass(mut a, 2_000)
+        assert has(look(mut a, card("c1")), ["\"heard\":1"])
+        assert turned_down(b.evolve("tally", 1, TALLY.replace("It heard of that one.", "It heard of it."), owner()), ["UnknownSourceMove"])
+    }
+}
+
+test "a field that a listener takes may not go or be of another type, and one it does not take may" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        // The version before had more fields than this one, which is what going back to it would take away.
+        let fuller = chores_with_more().replace("on Chore read [phase, title]", "on Chore read [phase, title, tries]")
+        assert went(a.admit(CHORES)) && went(a.evolve("chores", 1, fuller, owner()))
+        assert went(a.admit(tally_with("from_id: String, title: String", "from_id: String, title: String, tries: i64")))
+        let refused = match a.rewind("chores", 1, owner()) { .Ok(p) => a.deploy(p.judge()), .Err(answer) => answer.clone() }
+        assert listener_kept_it(refused) && refused.body.contains("tries") && version_of(mut a, "chores")? == 2
+        let back = match a.rewind("chores", 1, owner(), true) { .Ok(p) => a.deploy(p.judge()), .Err(answer) => answer.clone() }
+        assert went(back) && has(member(back.body, "broken_imports"), ["tally", "tries"]) && version_of(mut a, "chores")? == 3
+    }
+}
+
+test "an automaton that is retired says who listened to it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert went(a.admit(CHORES))
+        let alone = a.retire("chores", owner())
+        assert alone.status == 403
+        let deletable = edited(CHORES, "@temper.statement(\"permit role(owner) on automaton deploy\")", "@temper.statement(\"permit role(owner) on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")")
+        assert went(a.evolve("chores", 1, deletable, owner())) && went(a.admit(TALLY))
+        let gone = a.retire("chores", owner())
+        assert gone.status == 200 && member(gone.body, "listened_by") == "[\"tally\"]" && member(gone.body, "imported_by") == "[]"
+        // Nothing is there to check it against any more.
+        assert went(a.evolve("tally", 1, TALLY.replace("It heard of that one.", "It heard of it."), owner()))
+    }
+}
+
+test "the listeners of another tenant, or of none, hold no version up and are not named" {
+    for whose in ["them", ""] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+            set_clock()
+            let a = engine("a")?
+            defer Engine.close(move a)
+            let deletable = edited(CHORES, "@temper.statement(\"permit role(owner) on automaton deploy\")", "@temper.statement(\"permit role(owner) on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")")
+            assert went(a.admit(deletable, [], "us")) && went(a.admit(TALLY, [], whose))
+            let changed = a.evolve("chores", 1, edited(chores_without_finish(), "automaton deploy\")", "automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")"), owner())
+            assert went(changed) && member(changed.body, "broken_imports") == "[]" && !changed.body.contains("tally")
+            let gone = a.retire("chores", owner())
+            assert gone.status == 200 && member(gone.body, "listened_by") == "[]"
+        }
+    }
+}
+
+test "the listeners of one tenant hold a version of that tenant's automaton up" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert went(a.admit(CHORES, [], "us")) && went(a.admit(TALLY, [], "us"))
+        assert listener_kept_it(a.evolve("chores", 1, chores_without_finish(), owner()))
+    }
+}

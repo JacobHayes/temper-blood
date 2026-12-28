@@ -16,6 +16,7 @@ pub struct PolicySummary {
     pub egresses: Vec<str>,
     pub ingresses: Vec<str>,
     pub imports: Vec<str>,
+    pub subscriptions: Vec<str>,
     pub modules: Vec<str>,
 }
 
@@ -28,6 +29,7 @@ pub fn summarize_policy(app: temper_ir.AppIr) -> PolicySummary {
         egresses: [],
         ingresses: [],
         imports: [import_line(i) for i in app.imports],
+        subscriptions: [subscription_line(s) for s in app.subscriptions],
         modules: [module_line(m) for m in app.modules],
     }
     for e in app.egresses {
@@ -77,6 +79,8 @@ pub fn format_policy_sheet(app: temper_ir.AppIr) -> str {
     put_section(mut out, "Egress", sum.egresses)
     put_section(mut out, "Ingress", sum.ingresses)
     put_section(mut out, "Sends to other automatons", sum.imports)
+    // An automaton that listens to nobody has the sheet it had before there were subscriptions.
+    if !sum.subscriptions.is_empty() { put_section(mut out, "Listens to other automatons", sum.subscriptions) }
     put_section(mut out, "Modules", sum.modules)
     out
 }
@@ -180,6 +184,12 @@ priv fn part_words(part: temper_ir.AppPart) -> str {
 priv fn import_line(i: temper_ir.ImportDecl) -> str {
     let moves = ["${m.record}.${m.move_name}" for m in i.moves]
     "${i.alias}: automaton ${i.app}, moves ${listed(moves)}"
+}
+
+priv fn subscription_line(s: temper_ir.SubscribeDecl) -> str {
+    let moves = if s.moves.is_empty() { "every move" } else { "moves ${listed(s.moves)}" }
+    let at = match s.to_id { .SameId => "the ${s.to_record} of the same id", .FixedId(id) => "the ${s.to_record} `$id`" }
+    "automaton ${s.app}, ${s.record}, $moves: makes ${s.to_move} on $at"
 }
 
 priv fn module_line(m: temper_ir.ModuleDecl) -> str {

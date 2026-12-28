@@ -18,7 +18,7 @@ priv fn report(mut out: Vec<PolicyIssue>, code: str, message: str) {
 /// `DuplicateSecret`, `DuplicateEgress`, `DuplicateIngress`, `DuplicateModule`, `DuplicateImport`,
 /// `UndeclaredSecret`, `UndeclaredEgress`, `UndeclaredModule`, `UndeclaredSigner`, `UndeclaredVerifier`,
 /// `UndeclaredImport`, `UnimportedMove`, `UndeclaredTimer`, `SealedKeyReadable`, `OwnerLockout`,
-/// `TemporalRead`, `TemporalScope`, `TemporalWindow`, `TemporalLimit`.
+/// `TemporalRead`, `TemporalScope`, `TemporalWindow`, `TemporalLimit`, `SubscribesToItself`, `EventInput`.
 pub fn check_policy(app: temper_ir.AppIr) -> Vec<PolicyIssue> {
     let out: Vec<PolicyIssue> = []
     for s in app.statements { check_statement(mut out, app, s) }
@@ -26,6 +26,7 @@ pub fn check_policy(app: temper_ir.AppIr) -> Vec<PolicyIssue> {
     check_modules(mut out, app)
     check_repeats(mut out, "DuplicateImport", "import alias", [i.alias.clone() for i in app.imports])
     for r in app.records { check_wiring(mut out, app, r) }
+    for sub in app.subscriptions { check_hearing(mut out, app, sub) }
     check_owner_can_change(mut out, app)
     out
 }
@@ -382,6 +383,80 @@ priv fn check_import(
         return
     }
     report(mut out, "UndeclaredImport", "$user sends to `$alias`, which is not an import of this automaton.")
+}
+
+// ---- Subscriptions
+
+priv fn subscription_words(s: temper_ir.SubscribeDecl) -> str { "The subscription to ${s.record} of `${s.app}`" }
+
+/// What can be said of a subscription without the automaton it listens to: that its own move is there, and takes
+/// what it is told of the event itself as what that is.
+priv fn check_hearing(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, s: temper_ir.SubscribeDecl) {
+    let user = subscription_words(s)
+    // Its own moves are its own to send, and a subscription to them would never be asked for consent.
+    if s.app == app.name { report(mut out, "SubscribesToItself", "$user is to this automaton itself. A move sets off another of its own with an intent or a message.") }
+    check_target(mut out, app, s.to_record, s.to_move, user)
+    let .Some(r) = app.find_record(s.to_record) else { return }
+    let .Some(mv) = r.find_move(s.to_move) else { return }
+    for d in mv.inputs {
+        let .Some(ty) = temper_ir.event_input(d.name) else { continue }
+        if !takes(d.ty, ty) { report(mut out, "EventInput", "$user gives `${s.to_move}` its `${d.name}`, which is ${type_name(ty)} and not ${type_name(d.ty)}.") }
+    }
+}
+
+/// Whether an input of the type `wanted` can be given a value of the type `given`: one of that type, or an option of it.
+priv fn takes(wanted: temper_ir.FieldType, given: temper_ir.FieldType) -> bool {
+    let inner = if wanted is .TOpt(t) { t } else { wanted }
+    // An id is a text to whoever has no record type of that name.
+    inner == given || (inner is .TStr && given is .TId(_))
+}
+
+priv fn type_name(ty: temper_ir.FieldType) -> str { std.text.show(ty) }
+
+/// Everything wrong with `app`'s subscriptions to `source`, as `source` is now: a record type or a move that it
+/// does not have, an input that is no field of the record or of another type, and a record that its policy lets
+/// no automaton read. Empty means every event can be delivered as the move takes it. A field that the policy
+/// lets an automaton read only of some records is left out of the events about the others.
+///
+/// Codes: `UnknownSourceRecord`, `UnknownSourceMove`, `UnknownSourceField`, `SourceFieldType`, `NotLetListen`.
+pub fn check_subscriptions(app: temper_ir.AppIr, source: temper_ir.AppIr) -> Vec<PolicyIssue> {
+    let out: Vec<PolicyIssue> = []
+    for s in app.subscriptions {
+        if s.app != source.name { continue }
+        let user = subscription_words(s)
+        let .Some(r) = source.find_record(s.record) else {
+            report(mut out, "UnknownSourceRecord", "$user names a record type that `${s.app}` does not have.")
+            continue
+        }
+        for m in s.moves {
+            if r.find_move(m).is_none() { report(mut out, "UnknownSourceMove", "$user listens to `$m`, which is not a move of ${r.name} there.") }
+        }
+        let readable = may_ever_read(source, r, app.name)
+        if readable.is_empty() {
+            report(mut out, "NotLetListen", "$user is not let: the policy of `${s.app}` lets no automaton read ${r.name}. It says so with `permit automaton on ${r.name} read ...`.")
+            continue
+        }
+        let .Some(to) = app.find_record(s.to_record) else { continue }
+        let .Some(mv) = to.find_move(s.to_move) else { continue }
+        for d in mv.inputs {
+            if temper_ir.event_input(d.name).is_some() { continue }
+            let .Some(f) = r.find_field(d.name) else {
+                report(mut out, "UnknownSourceField", "$user gives `${s.to_move}` an input `${d.name}`, which is no field of ${r.name} there and nothing of the event.")
+                continue
+            }
+            if !takes(d.ty, f.ty) { report(mut out, "SourceFieldType", "$user gives `${s.to_move}` its `${d.name}`, which is ${type_name(f.ty)} there and not ${type_name(d.ty)}.") }
+            if !readable.contains(d.name) && !(d.ty is .TOpt(_)) { report(mut out, "NotLetListen", "$user needs `${d.name}`, which the policy of `${s.app}` lets no automaton read.") }
+        }
+    }
+    out
+}
+
+/// The fields of `r` that the automaton `listener` may read of some record, whatever holds of it.
+priv fn may_ever_read(source: temper_ir.AppIr, r: temper_ir.RecordIr, listener: str) -> Vec<str> {
+    let ctx = caller(.App(listener.clone()), [], [])
+    let out = allowed_read_fields(source, r.name, ctx, [])
+    for name in allowed_read_fields(source, r.name, ctx, [p.name.clone() for p in r.predicates]) { if !out.contains(name) { out.push(name.clone()) } }
+    out
 }
 
 // ---- The owner is never locked out

@@ -5,9 +5,9 @@
 namespace temper_serve
 
 /// The fields of a job that count something, and the move that counts there.
-priv const COUNTED: [(str, str); 16] = [
+priv const COUNTED: [(str, str); 17] = [
     ("arm", "armed"), ("fire", "fired"), ("tell", "sent"), ("write", "sent"), ("count", "counted"), ("told_it", "told"), ("not_told", "untold"), ("hear", "heard"),
-    ("ask_bank", "asked"), ("bank_yes", "answered"), ("bank_no", "failed"), ("bank_unsure", "unsure"), ("send_mail", "mailed"), ("mail_out", "delivered"), ("mail_lost", "lost"), ("pay", "paid"),
+    ("ask_bank", "asked"), ("bank_yes", "answered"), ("bank_no", "failed"), ("bank_unsure", "unsure"), ("send_mail", "mailed"), ("mail_out", "delivered"), ("mail_lost", "lost"), ("pay", "paid"), ("overhear", "overheard"),
 ]
 
 /// The moves that a job makes only while it is open.
@@ -42,11 +42,15 @@ struct SimJob {
     counts: Map<str, i64>,
     /// When its timer is due, if it is armed.
     due_ms: Option<i64> = .None,
+    /// The number of the other desk's payment that it heard of last, and of how many it can't have missed hearing.
+    over_seq: i64 = 0,
+    owed: i64 = 0,
     hashes: Vec<str> = [],
 }
 
 /// An automaton as the registry and its tables have it.
-struct SimApp { name: str, tenant: str, version: u64 = 0, bundle: str = "", tables: u64 = 0, changes: u64 = 0, pays: Vec<i64> = [] }
+/// The other desk listens to it once `listened` says so.
+struct SimApp { name: str, tenant: str, version: u64 = 0, bundle: str = "", tables: u64 = 0, changes: u64 = 0, pays: Vec<i64> = [], listened: bool = false }
 
 struct Book {
     asks: Vec<SimAsk> = [],
@@ -95,6 +99,9 @@ fn Book.read(mut b: Book, t: SimKept) {
             b.must(version >= b.apps[app].tables.to_i64() && version <= b.apps[app].version.to_i64(), "the tables of $name went from version ${b.apps[app].tables} to $version, and the registry has ${b.apps[app].version}")
             b.apps[app].tables = std.num.max(version, 0).to_u64()
         }
+        if w.sql.starts_with("INSERT") && parts[1] == "__meta" && w.params.len() == 2 && w.params[0] == .Some("subscribers") { b.apps[app].listened = (w.params[1].clone() ?? "").contains(other_desk(name)) }
+        // No desk is out of reach for as long as it takes to give up telling it something.
+        if w.sql.starts_with("INSERT") && parts[1] == "__meta" && w.params.len() == 2 && w.params[0] == .Some("missed") { b.wrong.push("a payment of $name was given up, and the other desk is never told of it: ${w.params[1].clone() ?? ""}") }
         if w.sql.starts_with("INSERT") && parts[1] == "__outbox" { b.claims.insert("$name ${effect_key(w.params, 0)}", 0) }
         if w.sql.starts_with("UPDATE") && parts[1] == "__outbox" && w.sql.contains("\"claimed_ms\" = ?1") { b.claimed(name, w.params, t.node) }
         if w.sql.starts_with("DELETE") && parts[1] == "__outbox" {
@@ -155,7 +162,7 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
 
     let doc = std.json.Doc.parse(p[11]) catch { std.json.Bad { .. } => { b.wrong.push("$what has no row"); return } }
     let row = doc.root()
-    let next = SimJob { seq: j.seq + 1, hash: p[4].clone(), phase: p[7].clone(), n: j.n, tag: j.tag, counts: j.counts.clone(), due_ms: j.due_ms, hashes: j.hashes.clone() }
+    let next = SimJob { seq: j.seq + 1, hash: p[4].clone(), phase: p[7].clone(), n: j.n, tag: j.tag, counts: j.counts.clone(), due_ms: j.due_ms, over_seq: j.over_seq, owed: j.owed, hashes: j.hashes.clone() }
     next.hashes.push(p[4].clone())
 
     // A move that a client asked for is made once, and only as it was asked for.
@@ -172,7 +179,7 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
         } else { b.wrong.push("$what is request $tag, which nobody made") }
         next.tag = tag
     } else {
-        b.must(p[9] == (match p[5] { "fire" => "timer", "count" => "intent", "hear" => "message", _ => "effect_answer" }), "$what was caused by ${p[9]}")
+        b.must(p[9] == (match p[5] { "fire" => "timer", "count" => "intent", "hear" | "overhear" => "message", _ => "effect_answer" }), "$what was caused by ${p[9]}")
     }
 
     match p[5] {
@@ -187,7 +194,18 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
             b.sent_to.insert(to.clone(), (b.sent_to.get(to) ?? 0) + 1)
         },
         "hear" => b.must(j.count("heard") < (b.sent_to.get(key) ?? 0), "$what hears more than the ${b.sent_to.get(key) ?? 0} messages it was sent"),
+        "overhear" => {
+            // A payment is heard of once, after the ones before it, and only when it was made.
+            let paid = b.job("${other_desk(name)}:${p[1]}")
+            next.over_seq = number_of(row, "over_seq")
+            b.must(next.over_seq > j.over_seq && next.over_seq <= paid.seq.to_i64(), "$what hears of #${next.over_seq} after #${j.over_seq}, and the other desk's job is at #${paid.seq}")
+            b.must(j.count("overheard") < paid.count("paid"), "$what hears of more than the ${paid.count("paid")} payments that were made")
+        },
         "pay" => {
+            // The same job of the other desk hears of it if it is there by now, and may if it is there in time.
+            let hears = "${other_desk(name)}:${p[1]}"
+            let there = b.job(hears)
+            if there.seq > 0 && b.apps[app].listened { b.jobs.insert(hears, SimJob { owed: there.owed + 1, ..there }) }
             let lately = [t for t in b.apps[app].pays if t >= now - PAY_WINDOW_MS].len()
             b.must(lately < PAY_CAP, "$what is made after $lately others in ten seconds")
             b.apps[app].pays.push(now)
@@ -198,6 +216,7 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
     // Every count in the row is the one before, and one more for this move.
     for (called, field) in COUNTED { if called == p[5] { next.counts.insert(field.clone(), j.count(field) + 1) } }
     for (_, field) in COUNTED { b.must(number_of(row, field) == next.count(field), "$what leaves $field at ${number_of(row, field)}, not ${next.count(field)}") }
+    b.must(number_of(row, "over_seq") == next.over_seq, "$what leaves over_seq at ${number_of(row, "over_seq")}, not ${next.over_seq}")
     b.must(number_of(row, "n") == next.n, "$what leaves n at ${number_of(row, "n")}, not ${next.n}")
     // Nothing is answered that wasn't asked, or answered twice.
     b.must(next.count("answered") + next.count("failed") + next.count("unsure") <= next.count("asked"), "$what is a second answer of the bank")
@@ -210,6 +229,9 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
     for k in 2..b.apps[app].tables + 1 { b.must(number_of(row, "more_$k") == k.to_i64(), "$what lacks what version $k added") }
     b.jobs.insert(key, next)
 }
+
+/// The desk that `name` writes and listens to.
+priv fn other_desk(name: str) -> str { if name == "desk_a" { "desk_b" } else { "desk_a" } }
 
 priv fn number_in_text(text: str, name: str) -> i64 {
     let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return -1 }

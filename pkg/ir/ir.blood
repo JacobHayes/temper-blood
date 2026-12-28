@@ -403,6 +403,41 @@ pub struct ImportedMove { pub record: str, pub move_name: str }
 @derive(Eq, Hash, Show)
 pub struct ImportDecl { pub alias: str, pub app: str, pub moves: Vec<ImportedMove> }
 
+/// Which record of this automaton hears of a move of another's record: the one with that record's id, or always
+/// the same one.
+@derive(Eq, Hash, Show)
+pub enum HearingId { SameId, FixedId(str) }
+
+/// Moves of the records `record` of the automaton `app` that this one listens to, and the move `to_move` of its
+/// own `to_record` that each of them makes. Without `moves` it is every move. That automaton's source says nothing
+/// of this: its policy has to let an automaton read the record.
+///
+/// The move takes what it likes of the event by the names of its inputs: `FROM_ID`, `FROM_MOVE`, `FROM_STATUS`
+/// and `FROM_SEQ`, and any other input is the field of that name as the move left it.
+@derive(Eq, Hash, Show)
+pub struct SubscribeDecl { pub app: str, pub record: str, pub moves: Vec<str>, pub to_record: str, pub to_move: str, pub to_id: HearingId }
+
+/// The inputs that say which event a subscription's move hears of: the record's id, the move that was made, the
+/// status it left and its number among the record's events, from 1.
+pub const FROM_ID: str = "from_id"
+pub const FROM_MOVE: str = "from_move"
+pub const FROM_STATUS: str = "from_status"
+pub const FROM_SEQ: str = "from_seq"
+
+/// The type of an input that says something of the event itself, or `.None` for one that names a field.
+pub fn event_input(name: str) -> Option<FieldType> {
+    if name == FROM_ID || name == FROM_MOVE || name == FROM_STATUS { return .Some(.TStr) }
+    if name == FROM_SEQ { .Some(.TInt) } else { .None }
+}
+
+/// How many automatons a move may be heard through, one after the other. A move that came about further down
+/// such a line than this is told to nobody, so automatons that listen to each other come to rest. Where one
+/// transaction tells many, the later ones count as further down the line.
+pub const MAX_HOPS: u64 = 8
+
+/// How many subscriptions there may be to one type of record, of all automatons together.
+pub const MAX_SUBSCRIPTIONS: u64 = 16
+
 // ---- Policy
 
 @derive(Copy, Eq, Hash, Show)
@@ -515,6 +550,8 @@ pub struct AppIr {
     pub exprs: ExprPool,
     /// Whether it is there only for those its policy has a permit for.
     pub is_private: bool = false,
+    /// The moves of other automatons that this one listens to.
+    pub subscriptions: Vec<SubscribeDecl> = [],
 }
 
 /// An automaton with nothing declared yet.

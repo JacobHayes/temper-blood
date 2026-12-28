@@ -216,4 +216,6 @@ pub struct Ctx {
     pub sender: str = "",
     /// What the ids of the records this move makes are made from: no other move of the app has the same.
     pub mint: str = "",
+    /// Through how many automatons' subscriptions this move came about. A caller's own move is 0.
+    pub hops: u64 = 0,
 }

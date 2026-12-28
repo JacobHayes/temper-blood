@@ -133,6 +133,7 @@ struct SimSeen {
     events: u64 = 0,
     timers_fired: u64 = 0,
     messages_heard: u64 = 0,
+    moves_overheard: u64 = 0,
     egress_calls: u64 = 0,
     egress_calls_again: u64 = 0,
     evolved: u64 = 0,
@@ -727,6 +728,7 @@ fn Sim.check_end(mut m: Sim) needs { std.sys.Fs } {
             m.book.must(sum == j.count(all), "$key $all ${j.count(all)} times, and heard back $sum times")
         }
         m.book.must(j.count("counted") == j.count("sent"), "$key sent ${j.count("sent")} times, and counted ${j.count("counted")}")
+        m.book.must(j.count("overheard") >= j.owed, "$key heard of ${j.count("overheard")} payments of the other desk, and ${j.owed} were made while it was there")
         m.book.must(j.due_ms.is_none(), "the timer of $key was due at ${std.text.show(j.due_ms)} and never fired")
         let log = m.server.rows("SELECT seq, event_hash FROM \"app_${key.split(":")[0]}.__events\" WHERE record_id = '${key.split(":")[1]}' AND record = 'Job' ORDER BY seq")
         m.book.must(log == [["${i + 1}", j.hashes[i].clone()] for i in 0..j.hashes.len()], "the log of $key is not what was kept")
@@ -840,7 +842,7 @@ priv fn simulate(seed: u64) -> SimResult needs { std.tasks.Tasks, std.sys.Fs } f
     seen.effects_claimed = book.claimed
     seen.claims_run_out = book.reclaims
     seen.simulated_ms = now_ns / MS
-    for (_, j) in book.jobs.entries() { seen.timers_fired += j.count("fired").to_u64(); seen.messages_heard += j.count("heard").to_u64() }
+    for (_, j) in book.jobs.entries() { seen.timers_fired += j.count("fired").to_u64(); seen.messages_heard += j.count("heard").to_u64(); seen.moves_overheard += j.count("overheard").to_u64() }
     let wrong = book.wrong.clone()
     for b in server.broken { wrong.push("the simulation can't go on: $b") }
     let served = server.counts

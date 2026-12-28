@@ -177,6 +177,31 @@ pub fn SqliteAppStore.told(mut s: SqliteAppStore, notice: Notice, again_ms: Opti
     file_run<()>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_told<StoreError>(here, notice, again_ms, { q => ask_file(mut db, q)? }) })?
 }
 
+/// Every subscription of another automaton to this one's moves.
+pub fn SqliteAppStore.subscribers(mut s: SqliteAppStore) -> Vec<Subscriber> needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    file_run<Vec<Subscriber>>(mut s.db, "BEGIN", { mut db => try run_subscribers<StoreError>(here, { q => ask_file(mut db, q)? }) })?
+}
+
+/// Put `wanted` in place of the subscriptions that the automaton `listener` has. False if there would be too many.
+pub fn SqliteAppStore.subscribe(mut s: SqliteAppStore, listener: str, wanted: Vec<Subscriber>) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    file_run<bool>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_subscribe<StoreError>(here, listener, wanted, { q => ask_file(mut db, q)? }) })?
+}
+
+/// What each subscription to this one's moves has missed.
+pub fn SqliteAppStore.missed(mut s: SqliteAppStore) -> Vec<Missed> needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    file_run<Vec<Missed>>(mut s.db, "BEGIN", { mut db => try run_missed<StoreError>(here, { q => ask_file(mut db, q)? }) })?
+}
+
+/// Give up what `effect` was to tell a listener, and count it among what its subscription missed, which is the
+/// answer. `.None` if it had an answer before.
+pub fn SqliteAppStore.give_up(mut s: SqliteAppStore, effect: Effect) -> Option<Missed> needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    file_run<Option<Missed>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_give_up<StoreError>(here, effect, { q => ask_file(mut db, q)? }) })?
+}
+
 /// Whether `ctx` may make all of these changes of the automaton now, by its policy and its live rules. With `evolves`
 /// a new version is about to stand in place of this one, and if it may, the log says so from now on.
 pub fn SqliteAppStore.may_change(mut s: SqliteAppStore, changes: Vec<temper_ir.AppChangeKind>, ctx: temper_ir.Ctx, evolves: bool = false) -> temper_policy.Decision needs { std.sys.Fs } fails { StoreError } {

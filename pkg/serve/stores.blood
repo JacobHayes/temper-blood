@@ -361,6 +361,26 @@ pub fn Stores.drop_webhook(mut s: Stores, a: temper_admit.AdmittedApp, id: str) 
     match s.turn(a)? { .Some(i) => s.files[i].store.drop_webhook(id)?, .None => s.lines[0].drop_webhook(id)? }
 }
 
+/// The subscriptions of other automatons to the moves of this one.
+pub fn Stores.subscribers(mut s: Stores, a: temper_admit.AdmittedApp) -> Vec<temper_sqldb.Subscriber> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.subscribers()?, .None => s.lines[0].subscribers()? }
+}
+
+/// Put `wanted` in place of the subscriptions that the automaton `listener` has to this one. False if there would be too many.
+pub fn Stores.subscribe(mut s: Stores, a: temper_admit.AdmittedApp, listener: str, wanted: Vec<temper_sqldb.Subscriber>) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.subscribe(listener, wanted)?, .None => s.lines[0].subscribe(listener, wanted)? }
+}
+
+/// What each subscription to this one's moves has missed.
+pub fn Stores.missed(mut s: Stores, a: temper_admit.AdmittedApp) -> Vec<temper_sqldb.Missed> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.missed()?, .None => s.lines[0].missed()? }
+}
+
+/// Give up what `e` was to tell a listener. `.None` if it had an answer before.
+pub fn Stores.give_up(mut s: Stores, a: temper_admit.AdmittedApp, e: temper_sqldb.Effect) -> Option<temper_sqldb.Missed> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(a)? { .Some(i) => s.files[i].store.give_up(e)?, .None => s.lines[0].give_up(e)? }
+}
+
 /// Whether `ctx` may make all of these changes of the automaton now. With `evolves` a new version is about to be
 /// deployed, and the automaton's log says so from now on.
 pub fn Stores.may_change(mut s: Stores, a: temper_admit.AdmittedApp, changes: Vec<temper_ir.AppChangeKind>, ctx: temper_ir.Ctx, evolves: bool) -> temper_policy.Decision needs { Outside } fails { temper_sqldb.StoreError } {

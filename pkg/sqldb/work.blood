@@ -14,6 +14,8 @@ pub enum EffectKind {
     /// The same, for a record that is to be made if there is none.
     MakeIfMissing,
     SendToApp,
+    /// What an automaton that listens is told of a move.
+    TellApp,
     CallEgress,
     RunModule,
 }
@@ -24,6 +26,7 @@ fn EffectKind.word(k: EffectKind) -> str {
         .SendToRecord => "send_to_record",
         .MakeIfMissing => "make_if_missing",
         .SendToApp => "send_to_app",
+        .TellApp => "tell_app",
         // DB wire string kept as "call_outside" for rolling-upgrade compatibility with existing __outbox rows.
         .CallEgress => "call_outside",
         .RunModule => "run_module",
@@ -32,7 +35,7 @@ fn EffectKind.word(k: EffectKind) -> str {
 
 priv fn kind_of(word: str) -> EffectKind fails { StoreError } {
     if word is "call_egress" | "call_outside" { return .CallEgress }
-    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.RunModule] { if k.word() == word { return k } }
+    for k in [EffectKind.Intent, EffectKind.SendToRecord, EffectKind.MakeIfMissing, EffectKind.SendToApp, EffectKind.TellApp, EffectKind.RunModule] { if k.word() == word { return k } }
     fail .Corrupt { what: "an effect's kind" }
 }
 
@@ -56,6 +59,10 @@ pub struct Effect {
     pub again: bool,
     /// When it was claimed, which is what tells this claim from a later one.
     pub claimed_ms: i64,
+    /// Through how many subscriptions the move came about that asked for it.
+    pub hops: u64 = 0,
+    /// When the move was made that asked for it.
+    pub created_ms: i64 = 0,
 }
 
 /// A timer that is armed. A record's own timers and the ones its status armed may share a name.
@@ -153,11 +160,19 @@ priv fn stored_inputs(rec: temper_ir.RecordIr, called: str, text: str) -> Vec<te
     inputs
 }
 
+/// What `caller_json` wrote, or `.None` for its NULL.
+priv fn read_caller(caller: SqlParam) -> Option<Caller> fails { StoreError } {
+    let text = match caller { .Null => return .None, .Text(s) | .Json(s) => s.clone(), _ => fail .Corrupt { what: "a caller" } }
+    .Some(std.json.decode<Caller>(text) catch { std.json.Bad { .. } => fail StoreError.Corrupt { what: "a caller" } })
+}
+
 /// Whoever armed the timer or asked for the effect, as `caller_json` wrote them, or else the automaton.
 fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cause, id: str) -> temper_ir.Ctx fails { StoreError } {
     let ctx = app_ctx(here.app, now_ms, cause, id)
-    let text = match caller { .Null => return ctx, .Text(s) | .Json(s) => s.clone(), _ => fail .Corrupt { what: "a caller" } }
-    let c: Caller = std.json.decode(text) catch { std.json.Bad { .. } => fail .Corrupt { what: "a caller" } }
+    let .Some(c) = read_caller(caller)? else { return ctx }
+    ctx.hops = c.hops
+    // An automaton, a hook or nobody, whose move a subscription led to.
+    if c.person.is_none() && c.agent.is_none() { return ctx }
     let person = c.person ?? ""
     ctx.principal = if c.agent is .Some(actor) { .Agent { actor: actor.clone(), acting_for: person, kind: c.agent_kind ?? "" } } else { .Person(person) }
     ctx.roles = c.roles.clone()
@@ -196,7 +211,7 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
         record: t.record.clone(), id: t.id.clone(), moves: [(fires, stored_inputs(rec, fires, cell_text(rows[0], 1)?))],
         ctx: here.going_on(rows[0][2], now_ms, .ByTimer, t.id)?, timer_taken: true,
     }
-    let ran = run_all<E>(here, live_statements(standing)?, false, work, move stored, { q => ask(q)? })?
+    let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, work, move stored, { q => ask(q)? })?
     .Some(work.worked(ran))
 }
 
@@ -210,34 +225,69 @@ fn Work.worked(w: Work, ran: Ran) -> Worked {
 
 /// Take up to `top` effects of these kinds that nobody carries out now, so that no one else gets them for
 /// `hold_ms`. Whoever takes one and then dies leaves it to the next to ask after that.
+///
+/// What a listener is told of a record's moves is taken in their order: of one move at a time, and of none while
+/// it has yet to hear of one before it.
 priv fn run_claim<E>(here: Here, kinds: Vec<EffectKind>, top: u64, now_ms: i64, hold_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<Effect> fails { StoreError, E } {
     let out: Vec<Effect> = []
     if kinds.is_empty() || top == 0 { return out }
     here.check_version(ask(here.version())?)?
-    let w = Writer { dialect: here.dialect }
-    w.push("SELECT \"record\", \"record_id\", \"seq\", \"n\", \"kind\", \"target\", \"target_record\", \"target_id\", \"move_name\", \"inputs\", \"paths\", \"claimed_ms\" FROM ${here.table("__outbox")} WHERE \"state\" = 'pending' AND \"kind\" IN (")
-    for i in 0..kinds.len() {
-        if i > 0 { w.push(", ") }
-        w.bind(.Text(kinds[i].word()))
-    }
-    w.push(") AND (\"claimed_ms\" = 0 OR \"claimed_ms\" <= ")
-    w.bind(.Int(std.i64.saturating_sub(now_ms, hold_ms)))
-    w.push(") ORDER BY \"created_ms\" ASC, \"record\" ASC, \"record_id\" ASC, \"seq\" ASC, \"n\" ASC LIMIT ")
-    w.bind(limit(top))
-    if here.dialect is .Postgres { w.push(" FOR UPDATE SKIP LOCKED") }
-    for c in ask(w.done())? {
-        let paths = read_paths(cell_text(c, 10)?) ?? fail StoreError.Corrupt { what: "an effect's paths" }
-        let e = Effect {
-            record: cell_text(c, 0)?, id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), n: cell_int(c, 3)?.to_u64(), kind: kind_of(cell_text(c, 4)?)?, target: cell_text(c, 5)?,
-            target_record: cell_text(c, 6)?, target_id: cell_text(c, 7)?, move_name: cell_text(c, 8)?, inputs: cell_text(c, 9)?, paths, again: cell_int(c, 11)? != 0, claimed_ms: now_ms,
+    let outbox = here.table("__outbox")
+    let free = std.i64.saturating_sub(now_ms, hold_ms)
+    let others = [k for k in kinds if !(k is .TellApp)]
+    if !others.is_empty() {
+        let w = here.unclaimed(free)
+        w.push(" AND \"kind\" IN (")
+        for i in 0..others.len() {
+            if i > 0 { w.push(", ") }
+            w.bind(.Text(others[i].word()))
         }
-        let taken = Writer { dialect: here.dialect }
-        taken.push("UPDATE ${here.table("__outbox")} SET \"claimed_ms\" = ")
-        taken.bind(.Int(now_ms))
-        let _ = ask(here.this_effect(move taken, e))?
-        out.push(e)
+        w.push(") ORDER BY \"created_ms\" ASC, \"record\" ASC, \"record_id\" ASC, \"seq\" ASC, \"n\" ASC LIMIT ")
+        w.bind(limit(top))
+        if here.dialect is .Postgres { w.push(" FOR UPDATE SKIP LOCKED") }
+        for c in ask(w.done())? { out.push(here.claim_one<E>(c, now_ms, { q => ask(q)? })?) }
+    }
+    if !kinds.contains(.TellApp) { return out }
+    let told = "\"kind\" = '${EffectKind.TellApp.word()}'"
+    let firsts = bare("SELECT \"record\", \"record_id\", \"target\", MIN(\"seq\") FROM $outbox WHERE \"state\" = 'pending' AND $told GROUP BY \"record\", \"record_id\", \"target\" ORDER BY 4 ASC, 1 ASC, 2 ASC, 3 ASC")
+    for first in ask(firsts)? {
+        if out.len() >= top { break }
+        let w = here.unclaimed(free)
+        w.push(" AND $told")
+        let columns = ["record", "record_id", "target", "seq"]
+        for i in 0..columns.len() {
+            w.push(" AND \"${columns[i]}\" = ")
+            w.bind(first[i].clone())
+        }
+        w.push(" ORDER BY \"n\" ASC")
+        if here.dialect is .Postgres { w.push(" FOR UPDATE SKIP LOCKED") }
+        for c in ask(w.done())? { out.push(here.claim_one<E>(c, now_ms, { q => ask(q)? })?) }
     }
     out
+}
+
+/// The start of a statement that asks for the effects that wait and that nobody has taken since `free`.
+fn Here.unclaimed(here: Here, free: i64) -> Writer {
+    let w = Writer { dialect: here.dialect }
+    w.push("SELECT \"record\", \"record_id\", \"seq\", \"n\", \"kind\", \"target\", \"target_record\", \"target_id\", \"move_name\", \"inputs\", \"paths\", \"claimed_ms\", \"caller\", \"created_ms\" FROM ${here.table("__outbox")} WHERE \"state\" = 'pending' AND (\"claimed_ms\" = 0 OR \"claimed_ms\" <= ")
+    w.bind(.Int(free))
+    w.push(")")
+    w
+}
+
+/// Take the effect in a row that `Here.unclaimed` asked for.
+fn Here.claim_one<E>(here: Here, c: Vec<SqlParam>, now_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Effect fails { StoreError, E } {
+    let paths = read_paths(cell_text(c, 10)?) ?? fail StoreError.Corrupt { what: "an effect's paths" }
+    let e = Effect {
+        record: cell_text(c, 0)?, id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), n: cell_int(c, 3)?.to_u64(), kind: kind_of(cell_text(c, 4)?)?, target: cell_text(c, 5)?,
+        target_record: cell_text(c, 6)?, target_id: cell_text(c, 7)?, move_name: cell_text(c, 8)?, inputs: cell_text(c, 9)?, paths, again: cell_int(c, 11)? != 0, claimed_ms: now_ms,
+        hops: if read_caller(c[12])? is .Some(by) { by.hops } else { 0 }, created_ms: cell_int(c, 13)?,
+    }
+    let taken = Writer { dialect: here.dialect }
+    taken.push("UPDATE ${here.table("__outbox")} SET \"claimed_ms\" = ")
+    taken.bind(.Int(now_ms))
+    let _ = ask(here.this_effect(move taken, e))?
+    e
 }
 
 /// The end of a statement about one effect.
@@ -296,6 +346,6 @@ priv fn run_effect<E>(here: Here, e: Effect, moves: Option<Vec<(str, Vec<temper_
         })
         stored = read_first(to, ask(here.load(to, e.target_id, true))?)?
     }
-    let ran = run_all<E>(here, live_statements(standing)?, false, work, move stored, { q => ask(q)? })?
+    let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, work, move stored, { q => ask(q)? })?
     .Some(work.worked(ran))
 }

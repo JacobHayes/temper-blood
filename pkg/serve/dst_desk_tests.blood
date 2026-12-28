@@ -1,7 +1,7 @@
 /// What the simulation in `dst_tests.blood` runs, and what must hold of it.
 ///
-/// Two automatons of one tenant have the same records under the same ids and write to each other. Everything a move can
-/// set off counts something in its record. `Book` reads each transaction that was kept, works out by itself what the
+/// Two automatons of one tenant have the same records under the same ids, write to each other and listen to each
+/// other's payments. Everything a move can set off counts something in its record. `Book` reads each transaction that was kept, works out by itself what the
 /// next row has to be, and says what is wrong with the one it finds.
 namespace temper_serve
 
@@ -14,6 +14,7 @@ priv const PAY_RULE: str = "forbid person on Job move [pay] when temporal count(
 priv const DESK: str = r#"
 @temper.automaton(name: "@NAME@", roles: ["owner"])
 @temper.import(alias: "other", automaton: "@OTHER@", moves: ["Job.hear"])
+@temper.subscribe(automaton: "@OTHER@", record: "Job", moves: ["pay"], to: "Job.overhear")
 @temper.egress(
     name: "bank",
     scheme: "http",
@@ -37,7 +38,8 @@ priv const DESK: str = r#"
 @temper.statement("permit role(owner) on automaton deploy")
 @temper.statement("permit role(owner) on Job moves [open, add, arm, tell, write, ask_bank, send_mail, pay, shut]")
 @temper.statement("permit role(owner) on Job read *")
-@temper.statement("permit automaton on Job moves [fire, count, hear, told_it, not_told, bank_yes, bank_no, bank_unsure, mail_out, mail_lost]")
+@temper.statement("permit automaton on Job read [phase]")
+@temper.statement("permit automaton on Job moves [fire, count, hear, overhear, told_it, not_told, bank_yes, bank_no, bank_unsure, mail_out, mail_lost]")
 
 pub enum JobPhase {
     Open,
@@ -66,7 +68,9 @@ pub struct Job {
     pub mailed: i64,
     pub delivered: i64,
     pub lost: i64,
-    pub paid: i64,@FIELDS@
+    pub paid: i64,
+    pub overheard: i64,
+    pub over_seq: i64,@FIELDS@
 }
 
 @derive(temper.Transitions)
@@ -93,7 +97,9 @@ impl Job {
             mailed: 0,
             delivered: 0,
             lost: 0,
-            paid: 0,@VALUES@
+            paid: 0,
+            overheard: 0,
+            over_seq: 0,@VALUES@
         }
     }
 
@@ -152,6 +158,14 @@ impl Job {
         if self.phase != JobPhase.Open { fail "invalid status" }
         if !ctx.by_message() { fail "Another job says it." }
         self.heard = self.heard + 1
+    }
+
+    @temper.action
+    pub fn overhear(mut self, from_seq: i64, ctx: temper.Context) {
+        if self.phase != JobPhase.Open && self.phase != JobPhase.Shut { fail "invalid status" }
+        if !ctx.by_message() { fail "The other desk's job says it." }
+        self.overheard = self.overheard + 1
+        self.over_seq = from_seq
     }
 
     @temper.action

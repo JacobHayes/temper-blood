@@ -69,6 +69,9 @@ pub linear struct Engine {
     priv tellings: Vec<Telling>,
     priv unsettled: Vec<Unsettled>,
     priv settle_ms: u64,
+    /// Automatons whose subscriptions to another may not be what that one holds of them, and when to see to it.
+    priv to_sync: Vec<Listening> = [],
+    priv sync_ms: u64 = 0,
     /// Automatons that this node moved a record of since `take_moved`.
     priv moved: Vec<str>,
     priv watched: Vec<Watched>,
@@ -186,6 +189,13 @@ pub fn Engine.not_of(mut e: Engine, tenant: str, app: str) -> Option<Answer> nee
 
 priv fn belongs(row: Option<temper_sqldb.Automaton>, tenant: str) -> bool { row is .Some(a) && a.tenant == tenant }
 
+/// Where this node has the automaton `name` of `tenant`, as `load` says it. One of another tenant is not there,
+/// whatever it is, and is not loaded for the asking.
+fn Engine.load_of(mut e: Engine, tenant: str, name: str) -> u64 needs { Outside } fails { Turned } {
+    if e.not_of(tenant, name) is .Some(answer) { fail Turned { answer } }
+    e.load(name)?
+}
+
 /// Run this version from now on. `row` is what the registry has of it.
 fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sqldb.Automaton) -> u64 needs { std.sys.Fs } {
     let modules = modules_of(row)
@@ -198,6 +208,7 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
     let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.spec_source, modules)) } else { row.digest.clone() }
     let next = Loaded { admitted: admitted.clone(), digest, tenant: row.tenant.clone(), held: row.held }
     e.broken.retain { b => b.row.name != admitted.app.name }
+    e.owes_listening(admitted.app)
     if e.place_of(admitted.app.name) is .Some(i) { e.loaded[i] = next; return i }
     e.loaded.push(next)
     e.loaded.len() - 1
@@ -251,9 +262,12 @@ pub fn Engine.status(mut e: Engine, caller: Caller = Caller {}) -> Answer needs 
 /// What was proved of an automaton, for people to read: as text, or with `lines` as JSON.
 pub fn Engine.sheet(mut e: Engine, app: str, lines: bool = false) -> Answer needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return answer }
-    let its = e.loaded[i].admitted
+    let its = e.loaded[i].admitted.clone()
     let text = temper_admit.format_admit_sheet(its)
     let bundle: str = e.loaded[i].digest.clone()
+    let missed = e.missed_by(its.app, e.loaded[i].tenant.clone())
+    if !missed.is_empty() { text.push("\nMoves it was not told of\n") }
+    for line in missed { text.push("  $line\n") }
     if !lines { return Answer { status: 200, body: text, plain: true, bundle } }
     Answer { status: 200, body: sheet_json(its, text, e.edges.prover.is_some()), bundle }
 }
@@ -312,8 +326,8 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             e.make_move(i, place, ctx, move_name, inputs, false, client_key(req_id))?
         },
         // Another automaton comes as itself, with none of this one's roles.
-        .Arrive { from_app, sender, key, move_name, inputs } => {
-            let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), ..(Caller {}).ctx(now, place.id) }
+        .Arrive { from_app, sender, key, move_name, inputs, hops } => {
+            let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), hops, ..(Caller {}).ctx(now, place.id) }
             e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
         },
         .Read { caller, brief } => e.read(i, place, e.stores.granted(e.loaded[i].admitted, caller, now)?, now, brief)?,
@@ -663,7 +677,7 @@ priv fn readable_of(app: temper_ir.AppIr, h: temper_sqldb.Happened, caller: Call
 // ---- Work that nobody asks for
 
 /// Whether `tick` has something to do now.
-pub fn Engine.has_work(e: Engine) -> bool { e.ask_ms == 0 || e.loaded.any { l => l.look_ms <= e.clock } }
+pub fn Engine.has_work(e: Engine) -> bool { e.ask_ms == 0 || e.loaded.any { l => l.look_ms <= e.clock } || (!e.to_sync.is_empty() && e.sync_ms <= e.clock) }
 
 /// Fire the timers that are due, deliver the messages between automatons, and take as many calls and modules out of
 /// the outboxes as there is room for. `take_calls` and `take_runs` have those then.
@@ -671,6 +685,7 @@ pub fn Engine.tick(mut e: Engine, room: Room) needs { Outside } {
     let now = e.now()
     if !e.unsettled.is_empty() && now >= e.settle_ms { e.settle_all() }
     e.find_automatons(now)
+    if now >= e.sync_ms { e.sync_listening() }
     let left = room
     let until = elapsed_ms() + TICK_WORK_MS
     for _ in 0..e.loaded.len() {
@@ -723,11 +738,11 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
         if e.stores.fire_timer(its, t, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         did = true
     }
-    let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp]
+    let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp | .TellApp]
     if !sends.is_empty() {
         for x in e.stores.claim(its, sends, BATCH, now.to_i64(), SEND_HOLD_MS)? {
             did = true
-            if x.kind is .SendToApp { e.send_to(its.app.name, tenant, x); continue }
+            if x.kind is .SendToApp | .TellApp { e.send_to(its.app.name, tenant, x); continue }
             if e.stores.carry_out(its, x, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
         }
     }
@@ -754,16 +769,22 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
     if did { e.has_moved(at) } else if e.loaded[at].look_ms > 0 { e.loaded[at].look_ms = next }
 }
 
-/// Take a message to another automaton, once however often it is sent. `tenant` is the sender's, and an automaton that
-/// is not that tenant's is not there for it, as under a tenant's path: nothing is asked of it.
+/// Take a message to another automaton, or what it is told of a move, once however often it is sent. `tenant` is the
+/// sender's, and an automaton that is not that tenant's is not there for it, as under a tenant's path: nothing is asked of it.
 priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Effect) needs { Outside } {
     let place = Place { app: x.target.clone(), record: x.target_record.clone(), id: x.target_id.clone() }
     let name = effect_name(app, x)
+    let told = x.kind is .TellApp
+    // Its automaton listens no more, and what `app` holds of it is put right.
+    if told && !e.listens(app, tenant, x) { e.settle(app, x, .Refused, "{}"); return }
     let answer = if e.not_of(tenant, x.target) is .Some(apart) { apart } else {
-        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone() })
+        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 } })
     }
-    // Nobody can say yet. The claim runs out, and then it is sent again.
-    if answer.status == 503 { return }
+    // Nobody can say yet. The claim runs out, and then it is sent again, but not for ever to an automaton that listens.
+    if answer.status == 503 {
+        if told && e.now().to_i64() >= x.created_ms + GIVE_UP_MS.to_i64() { e.give_up(app, x) }
+        return
+    }
     if answer.status != 200 { e.troubles.push("$name: its message to ${place.name()} was refused: ${answer.body}") }
     e.settle(app, x, if answer.status == 200 { .Applied } else { .Refused }, "{}")
 }

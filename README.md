@@ -131,6 +131,26 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 
   `--blood-bin <path>` or `BLOOD_BIN` names the `blood` that builds it into `--wasm-dir`, before the automaton is deployed. A source that does not compile, or that asks for files, the network or a clock, is a 422 with the compiler's words. Another node builds it when it first runs it. Building needs a `clang` and a `wasm-ld` that know wasm32, which `BLOOD_CC` and `BLOOD_WASM_LD` can name. A node without `--blood-bin` keeps the source and does not build it.
 
+### Listening to another automaton
+
+An automaton can make a move of its own whenever a record of another automaton moves. The other one's source says nothing of it:
+
+```blood
+@temper.subscribe(automaton: "chores", record: "Chore", moves: ["finish"], to: "Board.count", id: "all")
+@temper.subscribe(automaton: "chores", record: "Chore", to: "Card.hear")
+```
+
+- Without `moves` it is every move of that record type. With `id` it is always that record that hears, and without it the record with the same id as the one that moved. A move declared with `opening` makes the record if it is not there.
+- The move takes what it wants of the event by the names of its inputs: `from_id: String`, `from_move: String`, `from_status: String`, `from_seq: i64`, and any other input is the field of that name as the move left it. An input may be an `Option`.
+- The other automaton consents in its policy, with `permit automaton on Chore read [phase, title]`. A listener is told what that lets an automaton read of the record that moved and no more: a field it may not read is left out, and of a record it may read nothing of it hears nothing. The move that hears is made by the listening automaton, so its own policy needs `permit automaton on Card moves [hear]`.
+- Where the other automaton is deployed, a subscription is checked against it when the listener is deployed: 422 `PolicyIssues` for a record type, a move or a field it does not have, an input of another type, and a record or a needed field that no automaton may read there. One deployed before the automaton it listens to is taken as it is, and hears once that one is there.
+- An automaton listens to the automatons of its own tenant, and one of no tenant to the others of none. One of another tenant is the same as one that is not deployed, whatever it is: the listener is taken as it is, the other automaton holds nothing of it and tells it nothing, and no answer or sheet says that it is there.
+- A subscription starts and ends with the listener's versions and its retiring. The other automaton is not deployed again.
+- A version of the other automaton after its first is checked against the automatons of its tenant that listen to it, as an import is. One that takes away the record type or a move they listen to, a field they take or its type, or what its policy lets an automaton read of them, is a 422 with the code `BrokenSubscriptions`, and its `issues` name each listener and what it would miss. `"break_imports": true` deploys it all the same, and the answer names them in `broken_imports`, each with the code `BrokenSubscription`. If an import breaks too, the code is `BrokenImports` and the `issues` have both. What a listener lacked before that version holds nothing up, and is in `advisories`. Going back to a version is judged the same way, and retiring the automaton names its listeners in `listened_by`.
+- What a listener is told is saved with the move, like an effect, and leaves after the commit. A listener hears of each move once, and of the moves of one record in their order. A move that the listener refuses is not tried again, and one it can't take now (503) is, every 5 seconds, with every later move of that record waiting behind it. Nothing is said about the order of moves of different records.
+- A listener that can't take a move for a day is not told of it. The record's later moves are told then, each given up in its turn once it is a day old. Other listeners and the automaton that moves wait for none of this. The node says each time which move it was, and the listener's sheet has a line for each subscription that missed something, under "Moves it was not told of": how many, and when the first of them was made. That line stays for as long as the subscription does.
+- Nothing is told again later. A listener that has missed moves reads the other automaton's list, with `$filter=updated ge <that time>`, or `tdata/$events`, as a caller that may read there, and makes its own moves from what it finds. An automaton that is retired, or whose next version listens no more, is told nothing from then on, and what waited for it is dropped and not counted.
+
 ## Collections, times and types
 
 `fixtures/dispatch_queue.blood` uses all of this: a job queue with a `Vec<String>` of waiting jobs, a `Set<String>` of workers, a `Map<String, i64>` of their load, and a lease that runs out after 30 seconds.
@@ -258,7 +278,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
 | `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name, or 403 from a caller who is none of the node's `--creators` |
-| `POST /automatons/<name>/evolve` | `{"base_version","source","modules","break_imports"}`. A module's source that is not sent again stays. 200, 409 for a stale base, 422, or 403 unless the caller may both propose and deploy. `break_imports` may be left out, and with `true` a move that another automaton imports may go |
+| `POST /automatons/<name>/evolve` | `{"base_version","source","modules","break_imports"}`. A module's source that is not sent again stays. 200, 409 for a stale base, 422, or 403 unless the caller may both propose and deploy. `break_imports` may be left out, and with `true` a move that another automaton imports, or what one listens to, may go |
 | `GET /automatons/<name>/sheet` or `/$sheet` | The policy and proof sheet as text, with a state diagram for each record type. `/$sheet` with `Accept: application/json` gives `{"lines":[..]}` |
 | `GET /automatons/<name>/openapi.json` | The automaton as OpenAPI 3.1: its records, its moves with their inputs, and which egresses and ingresses read which secrets |
 | `GET /automatons/<name>/stream` | The automaton's moves as server-sent events, for as long as the connection stands |
@@ -280,7 +300,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /automatons/<name>/vault` | `{"ok","keys":[{"handle","version","updated_at"}]}`, and never what a key is |
 | `POST /automatons/<name>/vault/<key>` and `DELETE` | The key as it is, with `x-temper-vault-version`. 200 with its new `version`, 403, or 409 with the `current` version |
 | `POST /api/authorize` | `{"app","moves":[{"set","id","action","input"}]}`. What would come of each move, and none is made |
-| `DELETE /automatons/<name>` or `/tenants/<tenant>/automatons/<name>` | Retire the automaton for good. 403 unless the caller may delete it. After it, every request for the automaton is a 410. `imported_by` in the answer names the automatons of its tenant that import it, whose messages to it fail from then on |
+| `DELETE /automatons/<name>` or `/tenants/<tenant>/automatons/<name>` | Retire the automaton for good. 403 unless the caller may delete it. After it, every request for the automaton is a 410. `imported_by` in the answer names the automatons of its tenant that import it, whose messages to it fail from then on, and `listened_by` those that listen to it, which hear of nothing more |
 | `POST /automatons/<name>/<record>/<id>/<move>` | The move's inputs, with an optional `req_id`. 200, 409 for a record in another status, 422 with the automaton's own refusal, 400, 403, 404, or 503 while the database can't be reached |
 | `GET /automatons/<name>/<record>/<id>` | The fields this caller may read |
 | `GET /automatons/<name>/<record>/<id>/events` | The log, and whether its hash chain holds |
@@ -450,6 +470,7 @@ A browser opens `ws://<gateway>/apps/<name>/ws/<Record>/<id>?token=<jwt>` with a
 
 - A move is one transaction. It locks the record's row, checks the move, and writes the row, the event, the timers, the effects and the `req_id`. The answer leaves after the commit. Two nodes that move one record wait for each other in the database, so no node owns a record and any node can answer.
 - Outbound egress calls, messages to other records and intents are saved with the move that asks for them. They leave after the commit, and what the answer does is a move too. A node takes a due timer or an effect for itself in the database (`FOR UPDATE SKIP LOCKED` in Postgres), so no two nodes do the same one. If the node dies its claim runs out, and another node takes it over. From then on only what that one makes of it counts.
+- Who listens to an automaton is kept in its own tables, not in its source. Each move reads it in its transaction and writes what each listener is told beside its other effects, so a subscription counts from the first move after it is written there. A node writes it when a listener is deployed or retired, and tries again until it is written.
 - The registry holds each automaton's version, its Blood source text and whether it is retired. Each request asks it, so a version deployed on one node is the one every node answers with. A node that still had the version before finds out inside its transaction and starts again.
 - What was proved of an automaton is kept beside its source in the registry (`admitted_json`). Another node checks that the source is the one that was proved, and its policy and types, and does not take the walk again. A row from before that has it proved once more, by the first node that needs it.
 - Admission and building modules run on workers, two at a time, and the node answers other requests meanwhile. A client that hangs up before its automaton is judged gets nothing deployed.
@@ -462,7 +483,7 @@ A browser opens `ws://<gateway>/apps/<name>/ws/<Record>/<id>?token=<jwt>` with a
 
 ### Under faults
 
-`pkg/serve/dst_tests.blood` runs two or three whole nodes in one process, in simulated time. Their clock, network, poller and random bytes are handlers of Blood's effects, and the rest is the code that serves requests, Postgres client included. From a seed it kills nodes, cuts and stalls connections, has transactions fail, sets clocks wrong, loses notifications and deploys versions meanwhile. A second account of what each transaction may do checks every one that is kept, and at the end everything asked for has to be done.
+`pkg/serve/dst_tests.blood` runs two or three whole nodes in one process, in simulated time. Their clock, network, poller and random bytes are handlers of Blood's effects, and the rest is the code that serves requests, Postgres client included. From a seed it kills nodes, cuts and stalls connections, has transactions fail, sets clocks wrong, loses notifications and deploys versions meanwhile. The two automatons write to each other and listen to each other's moves. A second account of what each transaction may do checks every one that is kept, and at the end everything asked for has to be done.
 
 ```sh
 # 160 seeds in a minute and a half, and what they reached. Without the variable it is 10
@@ -540,6 +561,10 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - The walk tries small collections as inputs: none, one item and two. A record type with many inputs or states is walked in part, and the sheet then says `Bounded`: its rules held on what was reached, which is no proof for the rest.
 - An egress may be called more than once for one effect, with the same `Idempotency-Key` each time if it is `idempotent`. An egress with `at_most_once` is not called again: the outcome is unknown.
 - An answer that comes late can be taken by a later check that waits for the same move. The automaton has to tell them apart if that matters.
+- A move that came about through 8 subscriptions, one after another, is told to nobody, and the node's log says so. Automatons may listen to each other, and this is what ends it. Messages to another automaton carry the count on and do not add to it.
+- A record type has at most 16 subscriptions, from all automatons together. Deploying one more is a 409 `too_many_subscriptions`.
+- A subscription without `id` to records whose ids hold a `~` can make no record of that id. `openapi.json` does not show subscriptions, and no route lists who listens to an automaton: the listener's sheet does, under "Listens to other automatons".
+- A new version of an automaton is checked against those of its tenant that listen to it, and no others do. Where it is deployed all the same with `break_imports`, a field they take that it no longer has is left out of what they are told, and a move that needs it is refused.
 - Events and `req_id`s are kept for ever, and reading a log reads all of it.
 - Files go through the serving thread too, which is why they are small.
 - **Going back to an older version hides the fields that it does not have.** What records hold in them stays in the database, in a column named `<field>~<version>`, but nothing reads it: going forward again gives those fields their initial value and not the old one. It is judged like any new version: if one since then added a status or a type of record, or changed a field's type, it is a 422.

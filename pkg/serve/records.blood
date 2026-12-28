@@ -74,8 +74,9 @@ pub enum Command {
     Upload { caller: Caller, req_id: Option<str>, body: Vec<u8>, inputs: str = "{}" },
     /// Make the move that the `IngressDecl` `route` leads to, for a request whose signature held.
     Hook { route: str, move_name: str, req_id: Option<str>, inputs: str },
-    /// Make the move that record `sender` of the automaton `from_app` asks for. `key` is the message's own.
-    Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str },
+    /// Make the move that record `sender` of the automaton `from_app` asks for, or is heard to have made. `key` is
+    /// the message's own, and `hops` is through how many subscriptions it came about.
+    Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str, hops: u64 = 0 },
     /// With `brief`, what the record waits for is left out.
     Read { caller: Caller, brief: bool = false },
     /// The whole log, oldest first.

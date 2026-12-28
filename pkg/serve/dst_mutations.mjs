@@ -27,7 +27,12 @@ const MUTATIONS = [
   {
     name: 'forget_the_claim',
     what: 'an effect that another node carries out is taken as well',
-    edits: [['pkg/sqldb/work.blood', 'w.push(") AND (\\"claimed_ms\\" = 0 OR \\"claimed_ms\\" <= ")', 'w.push(") AND (\\"claimed_ms\\" >= 0 OR \\"claimed_ms\\" <= ")']],
+    edits: [['pkg/sqldb/work.blood', 'AND (\\"claimed_ms\\" = 0 OR \\"claimed_ms\\" <= ")', 'AND (\\"claimed_ms\\" >= 0 OR \\"claimed_ms\\" <= ")']],
+  },
+  {
+    name: 'give_up_at_once',
+    what: 'a listener that can not be told of a move now is never told of it',
+    edits: [['pkg/serve/engine.blood', 'x.created_ms + GIVE_UP_MS.to_i64()', 'x.created_ms']],
   },
   {
     name: 'fire_a_timer_unasked',

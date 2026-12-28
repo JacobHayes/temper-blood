@@ -327,7 +327,7 @@ test "a move locks its record, and keeps the row, the event and the answer in on
         assert only_sql(said) == [
             "BEGIN",
             "SELECT $WAVE FROM \"app_blood_temper\".\"Wave\" WHERE \"id\" = $$1 FOR UPDATE",
-            "SELECT m.\"key\", m.\"value\", i.\"asked\", i.\"receipt\" FROM \"app_blood_temper\".\"__meta\" m LEFT JOIN \"app_blood_temper\".\"__idempotency\" i ON i.\"record\" = $$1 AND i.\"record_id\" = $$2 AND i.\"key\" = $$3 WHERE m.\"key\" IN ('bundle', 'rules', 'version')",
+            "SELECT m.\"key\", m.\"value\", i.\"asked\", i.\"receipt\" FROM \"app_blood_temper\".\"__meta\" m LEFT JOIN \"app_blood_temper\".\"__idempotency\" i ON i.\"record\" = $$1 AND i.\"record_id\" = $$2 AND i.\"key\" = $$3 WHERE m.\"key\" IN ('bundle', 'rules', 'subscribers', 'version')",
             "INSERT INTO \"app_blood_temper\".\"Wave\" ($WAVE) VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12, $$13, $$14, $$15)",
             "INSERT INTO \"app_blood_temper\".\"__events\" (\"record\", \"record_id\", \"seq\", \"prev_hash\", \"event_hash\", \"move_name\", \"from_status\", \"to_status\", \"principal\", \"cause\", \"now_ms\", \"row\") VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12)",
             "SELECT pg_notify($$1, $$2)",

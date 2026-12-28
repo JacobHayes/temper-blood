@@ -95,6 +95,63 @@ test "a message left for later is carried out, and its sender goes on" {
     }
 }
 
+/// One subscription of `app` to a probe's moves, which takes everything of the event and two fields.
+priv fn hears(app: str, move moves: Vec<str>, to_id: Option<str> = .None) -> Subscriber {
+    Subscriber { app: app.clone(), record: "Probe", moves, to_record: "Card", to_move: "hear", to_id: to_id.clone(), takes: [temper_ir.FROM_ID, temper_ir.FROM_MOVE, temper_ir.FROM_STATUS, temper_ir.FROM_SEQ, "title", "budget"] }
+}
+
+priv fn word_in(doc: std.json.DocNode, name: str) -> str { if doc.get(name) is .Some(n) { n.as_str() ?? "" } else { "" } }
+
+priv fn tell_of(e: Effect) -> str { "${e.record} ${e.id} ${e.seq} to ${e.target} ${e.target_record} ${e.target_id} ${e.move_name} hops=${e.hops}" }
+
+test "a move tells each automaton that listens what it may read, with the move itself, and each one hears of a record in order" {
+    provide { std.sys.Host } {
+        let app = parsed(edited(source("fixtures/watchloop.blood")?, "@temper.statement(\"permit person on Probe read *\")", "@temper.statement(\"permit person on Probe read *\")\n@temper.statement(\"permit automaton on Probe read [phase, title]\")"))
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let s = SqliteAppStore.open(dir.path(), app)?
+        defer s.close()
+        let other = SqliteAppStore.open(dir.path(), app)?
+        defer other.close()
+        let _ = s.apply_move("Probe", "p0", "create", create_probe(), owner(1_000), .None)?
+        assert s.subscribers()?.is_empty() && look(mut s, "SELECT COUNT(*) FROM __outbox")? == ["0"]
+
+        // Who listens is found by the next move of any store, and stays as it is where one more would be too many.
+        assert s.subscribe("board", [hears("board", [], .Some("all"))])?
+        assert s.subscribe("cards", [hears("cards", ["halt"])])?
+        assert !s.subscribe("crowd", [hears("crowd", []) for _ in 0..temper_ir.MAX_SUBSCRIPTIONS])?
+        assert other.subscribers()? == [hears("board", [], .Some("all")), hears("cards", ["halt"])]
+        let _ = other.apply_move("Probe", "p1", "create", create_probe(), owner(2_000), .None)?
+        let _ = other.apply_move("Probe", "p1", "halt", [], owner(3_000), .None)?
+        let _ = other.apply_move("Probe", "p2", "create", create_probe(), owner(4_000), .None)?
+        // One that came about through as many subscriptions as there may be is told to nobody.
+        let _ = other.apply_move("Probe", "p2", "halt", [], temper_ir.Ctx { hops: temper_ir.MAX_HOPS, ..owner(5_000) }, .None)?
+
+        assert s.claim_outbox([.SendToApp, .CallEgress], 9, 6_000, 500)?.is_empty()
+        let first = s.claim_outbox([.TellApp], 9, 6_000, 500)?
+        assert [tell_of(e) for e in first] == ["Probe p1 1 to board Card all hear hops=0", "Probe p2 1 to board Card all hear hops=0", "Probe p1 2 to cards Card p1 hear hops=1"]
+        let told = std.json.Doc.parse(first[0].inputs)?
+        let event = told.root()
+        assert word_in(event, "from_id") == "p1" && word_in(event, "from_move") == "create" && word_in(event, "from_status") == "Idle" && word_in(event, "title") == "disk"
+        assert event.get("from_seq") is .Some(n) && n.as_i64() == .Some(1)
+        assert event.get("budget").is_none()
+
+        // The board hears of the second move of `p1` once it has heard of the first, and not before.
+        assert other.claim_outbox([.TellApp], 9, 6_100, 500)?.is_empty()
+        assert came(s.complete_outbox(first[0], [], 6_200)?) == "not made"
+        let next = other.claim_outbox([.TellApp], 9, 6_300, 500)?
+        assert [tell_of(e) for e in next] == ["Probe p1 2 to board Card all hear hops=0"]
+        for e in [first[1].clone(), first[2].clone()] { let _ = s.complete_outbox(e, [], 6_400)? }
+        let _ = other.complete_outbox(next[0], [], 6_400)?
+        assert look(mut s, "SELECT COUNT(*) FROM __outbox WHERE kind = 'tell_app'")? == ["0"]
+
+        // One that stops listening hears of no later move.
+        assert s.subscribe("board", [])?
+        let _ = other.apply_move("Probe", "p1", "resume", [], owner(7_000), .None)?
+        assert other.claim_outbox([.TellApp], 9, 7_000, 500)?.is_empty()
+    }
+}
+
 // ---- The registry
 
 priv fn automaton(name: str, version: u64, deleted: bool = false) -> Automaton { Automaton { name: name.clone(), version, bundle_hash: "b$version", spec_source: "module $name { 'é' }", admitted_at: 10, deleted } }
@@ -268,4 +325,38 @@ test "outbox kind_of accepts both call_egress and legacy call_outside" {
     assert kind_of("call_egress")? == .CallEgress
     assert kind_of("call_outside")? == .CallEgress
     assert EffectKind.CallEgress.word() == "call_outside"
+}
+
+test "what a listener is told can be given up: it is counted once, and the record's next move is told" {
+    provide { std.sys.Host } {
+        let app = parsed(edited(source("fixtures/watchloop.blood")?, "@temper.statement(\"permit person on Probe read *\")", "@temper.statement(\"permit person on Probe read *\")\n@temper.statement(\"permit automaton on Probe read [phase, title]\")"))
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let s = SqliteAppStore.open(dir.path(), app)?
+        defer s.close()
+        let other = SqliteAppStore.open(dir.path(), app)?
+        defer other.close()
+        assert s.subscribe("board", [hears("board", [], .Some("all"))])? && s.subscribe("cards", [hears("cards", [])])?
+        let _ = s.apply_move("Probe", "p1", "create", create_probe(), owner(1_000), .None)?
+        let _ = s.apply_move("Probe", "p1", "halt", [], owner(2_000), .None)?
+        assert s.missed()?.is_empty()
+
+        let first = s.claim_outbox([.TellApp], 9, 3_000, 500)?
+        assert [tell_of(e) for e in first] == ["Probe p1 1 to board Card all hear hops=0", "Probe p1 1 to cards Card p1 hear hops=1"] && first[0].created_ms == 1_000
+        // A store whose claim ran out gives up nothing, and the one that has it now gives it up once.
+        let again = other.claim_outbox([.TellApp], 9, 4_000, 500)?
+        assert s.give_up(first[0])?.is_none() && other.missed()?.is_empty()
+        let gone = other.give_up(again[0])?
+        assert gone == .Some(Missed { app: "board", record: "Probe", to_record: "Card", to_move: "hear", count: 1, since_ms: 1_000, since_id: "p1", since_seq: 1 })
+        assert other.give_up(again[0])?.is_none()
+        // The board is told of the next move, and the cards, which nobody gave up on, of the first again.
+        let next = s.claim_outbox([.TellApp], 9, 5_000, 500)?
+        assert [tell_of(e) for e in next] == ["Probe p1 1 to cards Card p1 hear hops=1", "Probe p1 2 to board Card all hear hops=0"]
+        let more = s.give_up(next[1])?
+        assert more is .Some(m) && m.count == 2 && m.since_seq == 1 && s.missed()? == [m.clone()]
+
+        // What a subscription missed goes when its automaton listens no more, and not with another's.
+        assert s.subscribe("cards", [])? && s.missed()?.len() == 1
+        assert s.subscribe("board", [])? && other.missed()?.is_empty()
+    }
 }

@@ -96,11 +96,13 @@ priv struct Caller {
     roles: Vec<str>,
     groups: Vec<str>,
     only_roles: Option<Vec<str>> = .None,
+    /// Through how many subscriptions the move came about that set this off.
+    hops: u64 = 0,
 }
 
-/// The caller as JSON, or NULL if it was an automaton, a hook or nobody.
+/// The caller as JSON, or NULL if it was an automaton, a hook or nobody, and no subscription led to it.
 priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
-    let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone() }
+    let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone(), hops: ctx.hops }
     match ctx.principal {
         .Person(name) => { c.person = .Some(name.clone()) },
         .Agent { actor, acting_for, kind } => {
@@ -108,7 +110,7 @@ priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
             c.agent = .Some(actor.clone())
             c.agent_kind = .Some(kind.clone())
         },
-        .App(_) | .Platform | .Hook(_) | .Anonymous => return .Null,
+        .App(_) | .Platform | .Hook(_) | .Anonymous => if ctx.hops == 0 { return .Null },
     }
     .Json(std.json.encode(c))
 }
@@ -128,7 +130,7 @@ priv fn app_ctx(app: temper_ir.AppIr, now_ms: i64, cause: temper_ir.Cause, id: s
 
 /// The caller of a move that `by`'s move set off on record `id`: the same person or agent, or else the automaton.
 priv fn set_off(app: temper_ir.AppIr, by: temper_ir.Ctx, cause: temper_ir.Cause, id: str) -> temper_ir.Ctx {
-    if !(by.principal is .Person(_) | .Agent { .. }) { return app_ctx(app, by.now_ms, cause, id) }
+    if !(by.principal is .Person(_) | .Agent { .. }) { return temper_ir.Ctx { hops: by.hops, ..app_ctx(app, by.now_ms, cause, id) } }
     temper_ir.Ctx { cause, own_id: id.clone(), sender: "", ..by.clone() }
 }
 
@@ -253,7 +255,7 @@ priv fn step_refusal(rec: temper_ir.RecordIr, move_name: str, why: temper_step.S
 // ---- Reading a stored record
 
 /// The automaton that the database is for now, and the rules put on it while it runs.
-fn Here.version(here: Here) -> SqlQuery { bare("SELECT \"key\", \"value\" FROM ${here.table("__meta")} WHERE \"key\" IN ('bundle', 'rules', 'version')") }
+fn Here.version(here: Here) -> SqlQuery { bare("SELECT \"key\", \"value\" FROM ${here.table("__meta")} WHERE \"key\" IN ('bundle', 'rules', 'subscribers', 'version')") }
 
 /// Refuse to go on if another version was deployed since the store was opened: its policy may say
 /// something else, and its columns may have other names.
@@ -563,7 +565,7 @@ fn Here.standing(here: Here, call: Call) -> SqlQuery {
     w.bind(.Text(call.id.clone()))
     w.push(" AND i.\"key\" = ")
     w.bind(if call.key is .Some(key) { .Text(key.clone()) } else { .Null })
-    w.push(" WHERE m.\"key\" IN ('bundle', 'rules', 'version')")
+    w.push(" WHERE m.\"key\" IN ('bundle', 'rules', 'subscribers', 'version')")
     w.done()
 }
 
@@ -597,7 +599,7 @@ priv fn run_move<E>(here: Here, call: Call, ask: |SqlQuery| -> Vec<Vec<SqlParam>
     let stored = locked.self_stored.clone()
     if check_call(rec, call, stored.is_none()) is .Some(why) { fail StoreError.Refused(why.clone()) }
     let work = Work { record: call.record.clone(), id: call.id.clone(), moves: [(call.move_name.clone(), call.inputs.clone())], ctx }
-    let ran = run_all<E>(here, live_statements(standing)?, in_turn, work, move stored, { q => ask(q)? }, move locked.params)?
+    let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, in_turn, work, move stored, { q => ask(q)? }, move locked.params)?
     if ran.refused is .Some(why) { fail StoreError.Refused(why.clone()) }
     let .Some(made) = ran.made else { fail StoreError.Corrupt { what: "a move that left nothing" } }
     let done = receipt_of(here.app, rec, call, made)
@@ -655,7 +657,7 @@ priv fn check_call(rec: temper_ir.RecordIr, call: Call, is_new: bool) -> Option<
 ///
 /// Each move is decided by what was done up to then, the moves before it in this transaction included.
 priv fn run_all<E>(
-    here: Here, live: Vec<temper_ir.PolicyStmt>, had_turn: bool, first: Work, move held: Option<Stored>,
+    here: Here, live: Vec<temper_ir.PolicyStmt>, subscribers: Vec<Subscriber>, had_turn: bool, first: Work, move held: Option<Stored>,
     ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E,
     move first_params: Vec<LockedParam> = [],
 ) -> Ran fails { StoreError, E } {
@@ -663,6 +665,7 @@ priv fn run_all<E>(
     let ran = Ran {}
     let hooks: Option<Vec<(str, Vec<str>)>> = .None
     let moved: Vec<(str, str)> = []
+    let told: u64 = 0
     let in_turn = had_turn
     let at: u64 = 0
     while at < queue.len() {
@@ -709,11 +712,13 @@ priv fn run_all<E>(
         let mail: Vec<Letter> = []
         if made is .Some(m) {
             for q in here.write(rec, work, m, stored.is_none(), mut mail) { let _ = ask(q)? }
+            for q in here.tell(subscribers, rec, m, work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
             moved.push((rec.name.clone(), work.id.clone()))
             if hooks.is_none() { hooks = .Some(read_hooks(ask(here.hooks())?)?) }
             for c in children {
                 let under = here.record(c.made.entry.record)?
                 for q in here.write(under, c.work, c.made, c.is_new, mut mail) { let _ = ask(q)? }
+                for q in here.tell(subscribers, under, c.made, c.work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
                 moved.push((under.name.clone(), c.work.id.clone()))
             }
             for (hook, records) in hooks ?? [] {
