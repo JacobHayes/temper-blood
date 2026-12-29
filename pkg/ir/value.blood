@@ -227,6 +227,8 @@ pub struct Ctx {
     pub outside: bool = false,
     /// The tenant of the other automaton whose message this is, or "" if it has none.
     pub sender_tenant: str = "",
+    /// The tenant that the caller's token is of, or "" for an automaton and for somebody who brings none.
+    pub caller_tenant: str = "",
     pub now_ms: i64,
     pub cause: Cause,
     pub own_id: str,

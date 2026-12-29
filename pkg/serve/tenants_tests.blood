@@ -356,3 +356,108 @@ test "a record of a system automaton says who somebody is in every tenant, and o
         }
     }
 }
+
+// ---- Which tenant a caller is of
+
+/// A system automaton with records of every tenant: a room has its tenant's name for its id, and a slip says whose it is.
+/// Agents are held to those of the tenant that their token is of.
+priv const ROOMS: str = r#"
+@temper.automaton(name: "rooms", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit person on Room moves [open]")
+@temper.statement("permit person on Room read * when is_in")
+@temper.statement("permit agent on Room read * when is_in")
+@temper.statement("forbid agent on Room read * when is_elsewhere")
+@temper.statement("permit person on Slip moves [write]")
+@temper.statement("permit agent on Slip read *")
+@temper.statement("permit agent on Slip moves [wind, tick]")
+@temper.statement("forbid agent on Slip read * when is_elsewhere")
+@temper.statement("forbid agent on Slip moves [wind, tick] when is_elsewhere")
+
+pub enum RoomStatus { Open }
+
+@derive(temper.Entity)
+pub struct Room { pub status: RoomStatus, pub title: String, pub who: Set<User> }
+
+@derive(temper.Transitions)
+impl Room {
+    @temper.predicate
+    pub fn is_in(self, ctx: temper.Context) -> bool {
+        match ctx.acting_for() { Some(u) => self.who.contains(u), None => false }
+    }
+
+    @temper.predicate
+    pub fn is_elsewhere(self, ctx: temper.Context) -> bool { as_text(ctx.own_id()) != ctx.caller_tenant() }
+
+    @temper.action
+    pub fn open(title: String, ctx: temper.Context) -> Room { Room { status: RoomStatus.Open, title: title, who: Set(ctx.user()) } }
+}
+
+pub enum SlipStatus { Open }
+
+@derive(temper.Entity)
+@temper.timer(name: "tick", action: "tick")
+pub struct Slip { pub status: SlipStatus, pub of: String, pub text: String, pub ticks: i64 }
+
+@derive(temper.Transitions)
+impl Slip {
+    @temper.predicate
+    pub fn is_elsewhere(self, ctx: temper.Context) -> bool { self.of != ctx.caller_tenant() }
+
+    @temper.action
+    pub fn write(of: String, text: String) -> Slip { Slip { status: SlipStatus.Open, of: of, text: text, ticks: 0 } }
+
+    @temper.action
+    pub fn wind(mut self) {
+        if self.ticks > 1 { fail "It was wound." }
+        temper.arm_timer("tick", seconds(1))
+    }
+
+    @temper.action
+    pub fn tick(mut self) {
+        if self.ticks > 1 { fail "It has ticked." }
+        self.ticks = self.ticks + 1
+    }
+}
+"#
+
+test "an agent with a token of one tenant has nothing of its person's others from an automaton that keeps something of each" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { jwt_secret: .Some("k") }
+        let came = a.admit("system", ROOMS)
+        std.test.assert_eq(came.body, came.status, 200)
+        let at: str = "/tenants/system/automatons/rooms"
+        let rita: str = token_for("system")
+        for tenant in ["t1", "t2"] {
+            assert went(web(mut a, gate, sent("POST $at/Room/$tenant/open", rita, "{\"title\":\"the room of $tenant\"}")))
+            assert went(web(mut a, gate, sent("POST $at/Slip/of-$tenant/write", rita, "{\"of\":\"$tenant\",\"text\":\"a slip of $tenant\"}")))
+        }
+        for (mine, other) in [("t1", "t2"), ("t2", "t1")] {
+            let bot: str = token_for(mine, ",\"agent\":\"bot\"")
+            for (kind, own, theirs) in [("Room", mine.clone(), other.clone()), ("Slip", "of-$mine", "of-$other")] {
+                assert web(mut a, gate, sent("GET $at/$kind/$own", bot, "")).body.contains("of $mine")
+                let refused = web(mut a, gate, sent("GET $at/$kind/$theirs", bot, ""))
+                assert refused.status != 200 && !refused.body.contains("of $other")
+                // The same is so of the list, whether the database can tell the tenant or not, and of what changed.
+                for line in ["GET $at/$kind", "GET $at/tdata/$$events?set=$kind&after=0&timeout_ms=0"] {
+                    let all = web(mut a, gate, sent(line, bot, "")).body
+                    assert !all.contains("of $other")
+                }
+                assert web(mut a, gate, sent("GET $at/$kind", bot, "")).body.contains("of $mine")
+            }
+            let found = web(mut a, gate, sent("GET /tenants/system/search?q=of", bot, "")).body
+            assert found.contains("of $mine") && !found.contains("of $other")
+            assert web(mut a, gate, sent("POST $at/Slip/of-$other/wind", bot, "{}")).status == 403
+            // What the agent's move sets going goes on as an agent of the same tenant.
+            assert went(web(mut a, gate, sent("POST $at/Slip/of-$mine/wind", bot, "{}")))
+            pass(mut a, 2_000)
+            assert web(mut a, gate, sent("GET $at/Slip/of-$mine", bot, "")).body.contains("\"ticks\":1")
+        }
+        // Their person, who came for the whole install, has both.
+        for tenant in ["t1", "t2"] { assert web(mut a, gate, sent("GET $at/Room/$tenant", rita, "")).body.contains("of $tenant") }
+    }
+}

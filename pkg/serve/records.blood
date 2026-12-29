@@ -114,7 +114,7 @@ pub fn Caller.principal(c: Caller) -> temper_ir.Principal {
 }
 
 pub fn Caller.ctx(c: Caller, now_ms: u64, id: str) -> temper_ir.Ctx {
-    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), only_moves: c.only_moves.clone(), outside: c.outside, now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone(), said: c.came_as.clone() }
+    temper_ir.Ctx { principal: c.principal(), roles: c.roles.clone(), groups: c.groups.clone(), only_roles: c.only_roles.clone(), only_moves: c.only_moves.clone(), outside: c.outside, caller_tenant: c.tenant.clone(), now_ms: now_ms.to_i64(), cause: .ByRequest, own_id: id.clone(), said: c.came_as.clone() }
 }
 
 // ---- Requests and answers

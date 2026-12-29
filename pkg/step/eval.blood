@@ -420,6 +420,7 @@ priv fn read(n: temper_ir.ExprNode, env: EvalEnv) -> temper_ir.Value fails { Eva
             _ => .VStr(""),
         },
         .CtxSenderTenant => .VStr(ctx_of(env)?.sender_tenant.clone()),
+        .CtxCallerTenant => .VStr(ctx_of(env)?.caller_tenant.clone()),
         .CtxAgentName => match ctx_of(env)?.principal { .Agent { actor, .. } => .VStr(actor.clone()), _ => .VStr("") },
         .CtxOrigin(part) => {
             let by = ctx_of(env)?.began()

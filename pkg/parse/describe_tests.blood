@@ -137,6 +137,7 @@ priv fn expr_text(app: temper_ir.AppIr, id: temper_ir.ExprId) -> str {
         .CtxSender => "sender",
         .CtxSenderApp => "sender_automaton",
         .CtxSenderTenant => "sender_tenant",
+        .CtxCallerTenant => "caller_tenant",
         .CtxAgentName => "agent_name",
         .CtxOrigin(part) => "origin($part)",
         .CtxMintedId => "minted_id",

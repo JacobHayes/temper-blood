@@ -850,6 +850,7 @@ priv fn encode_node(
             Term { ok: both(t.ok, t.some), ..plain(sort, t.val) }
         },
         .CtxSender | .CtxSenderApp | .CtxSenderTenant => fail .Unsupported("the sender of a message"),
+        .CtxCallerTenant => fail .Unsupported("the tenant of a caller"),
         .CtxAgentName => fail .Unsupported("the name of an agent"),
         .CtxOrigin(_) => fail .Unsupported("who began what led to a move"),
         .CtxMintedId => fail .Unsupported("an id the kernel makes up"),

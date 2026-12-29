@@ -30,6 +30,8 @@ priv struct Reads {
     priv sender: bool,
     /// Whether it asks which automaton sent the message.
     priv sender_app: bool,
+    /// Whether it asks which tenant the caller is of.
+    priv caller_tenant: bool,
     priv clock: bool,
 }
 
@@ -46,6 +48,7 @@ priv fn no_reads() -> Reads {
         caller_person: false,
         sender: false,
         sender_app: false,
+        caller_tenant: false,
         clock: false,
     }
 }
@@ -66,6 +69,7 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .CtxActingFor | .CtxUser => { reads.caller_person = true },
             .CtxSender => { reads.sender = true },
             .CtxSenderApp | .CtxSenderTenant => { reads.sender = true; reads.sender_app = true },
+            .CtxCallerTenant => { reads.caller_tenant = true },
             .CtxNow => { reads.clock = true },
             .CtxCauseIs(cause) => reads.causes.push(cause),
             .CtxIsPerson | .CtxIsAgent | .CtxAgentName => { reads.caller_type = true },
@@ -350,6 +354,9 @@ priv fn callers_for(reads: Reads, rules: Reads, times: Vec<i64>, texts: Vec<str>
     if reads.sender { senders.append_cloned(texts) }
     let users: Vec<str> = ["u1"]
     if by_person { users.push("u2") }
+    // A tenant's name is a text like any other, so those that are compared with say which to try.
+    let tenants: Vec<str> = [""]
+    if reads.caller_tenant || rules.caller_tenant { tenants.push("id1"); tenants.append_cloned(texts) }
     let clocks: Vec<i64> = if reads.clock || rules.clock { times.clone() } else { [NOW_MS] }
     let out: Vec<temper_ir.Ctx> = []
     let tried_unnamed = false
@@ -369,9 +376,11 @@ priv fn callers_for(reads: Reads, rules: Reads, times: Vec<i64>, texts: Vec<str>
         if by_type && !(cause is .ByRequest) { principals.push(.Platform) }
         for now_ms in clocks {
             for p in principals {
-                let ctx = temper_ir.Ctx { principal: p.clone(), roles: [], groups: [], now_ms, cause, own_id: "id1" }
-                if !(cause is .ByMessage) { out.push(ctx); continue }
-                for sender in senders { out.push(temper_ir.Ctx { sender: sender.clone(), ..ctx.clone() }) }
+                for tenant in tenants {
+                    let ctx = temper_ir.Ctx { principal: p.clone(), roles: [], groups: [], now_ms, cause, own_id: "id1", caller_tenant: tenant.clone() }
+                    if !(cause is .ByMessage) { out.push(ctx); continue }
+                    for sender in senders { out.push(temper_ir.Ctx { sender: sender.clone(), ..ctx.clone() }) }
+                }
             }
         }
     }

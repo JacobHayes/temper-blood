@@ -182,6 +182,7 @@ priv fn Asked.side(mut a: Asked, id: temper_ir.ExprId) -> Side {
         .RowField(name) => .Field(name.clone()),
         .RowStatus => .Field(a.rec.status_field.clone()),
         .CtxNow => .Known(.VTime(a.ctx.now_ms)),
+        .CtxCallerTenant => .Known(.VStr(a.ctx.caller_tenant.clone())),
         .CtxActingFor => .Known(if a.ctx.principal.acting_for() is .Some(user) { .VSome(.VUser(user.clone())) } else { .VNone }),
         .CtxUser => if a.ctx.principal.acting_for() is .Some(user) { .Known(.VUser(user.clone())) } else { .Unclear },
         .Once { expr, .. } => a.side(expr),

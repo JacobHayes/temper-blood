@@ -77,6 +77,7 @@ priv fn node_digest(n: ExprNode, exprs: Vec<str>) -> str {
         .CtxSender => put_str(mut c, "sender"),
         .CtxSenderApp => put_str(mut c, "sender_automaton"),
         .CtxSenderTenant => put_str(mut c, "sender_tenant"),
+        .CtxCallerTenant => put_str(mut c, "caller_tenant"),
         .CtxAgentName => put_str(mut c, "agent_name"),
         .CtxOrigin(part) => put_str(mut c, match part { .Person => "origin_user", .Agent => "origin_agent", .Kind => "origin_agent_kind" }),
         .CtxMintedId => put_str(mut c, "minted_id"),

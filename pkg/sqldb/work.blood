@@ -205,6 +205,7 @@ fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cau
     ctx.roles = c.roles.clone()
     ctx.groups = c.groups.clone()
     ctx.only_roles = c.only_roles.clone()
+    ctx.caller_tenant = c.tenant.clone()
     ctx.said = c.said.clone()
     if stands is .Some(now) {
         ctx.roles = now.roles.clone()

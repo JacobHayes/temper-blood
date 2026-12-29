@@ -4362,6 +4362,7 @@ priv fn bl_lower_call(
                 "sender" => return l.push(.CtxSender, pos)?,
                 "sender_automaton" => return l.push(.CtxSenderApp, pos)?,
                 "sender_tenant" => return l.push(.CtxSenderTenant, pos)?,
+                "caller_tenant" => return l.push(.CtxCallerTenant, pos)?,
                 "agent_name" => return l.push(.CtxAgentName, pos)?,
                 "origin_user" => return l.push(.CtxOrigin(.Person), pos)?,
                 "origin_agent" => return l.push(.CtxOrigin(.Agent), pos)?,

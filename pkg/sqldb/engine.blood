@@ -97,6 +97,8 @@ priv struct Caller {
     roles: Vec<str>,
     groups: Vec<str>,
     only_roles: Option<Vec<str>> = .None,
+    /// `Ctx.caller_tenant` of the move that set this off.
+    tenant: str = "",
     /// Through how many subscriptions the move came about that set this off.
     hops: u64 = 0,
     /// `Ctx.said` of the move that set this off.
@@ -115,7 +117,7 @@ fn first_of(c: Caller) -> temper_ir.Origin {
 
 /// The caller as JSON, or NULL if it was an automaton, a hook or nobody, and no subscription or person's move led to it.
 priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
-    let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone(), hops: ctx.hops, said: ctx.said.clone() }
+    let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone(), tenant: ctx.caller_tenant.clone(), hops: ctx.hops, said: ctx.said.clone() }
     match ctx.principal {
         .Person(name) => { c.person = .Some(name.clone()) },
         .Agent { actor, acting_for, kind } => {
