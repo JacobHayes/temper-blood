@@ -27,9 +27,8 @@ fn Here.turn(here: Here) -> SqlQuery { bare("SELECT \"value\" FROM ${here.table(
 
 /// The moves that `q` asks for. In SQLite a row's own number is its place among all, and nothing leaves the log.
 fn Here.past(here: Here, q: temper_policy.PastQuery) -> SqlQuery {
-    let place = if here.dialect is .Sqlite { "rowid" } else { "\"place\"" }
     let w = Writer { dialect: here.dialect }
-    w.push("SELECT $place, \"record\", \"record_id\", \"move_name\", \"principal\", \"now_ms\" FROM ${here.table("__events")}")
+    w.push("SELECT ${here.place()}, \"record\", \"record_id\", \"move_name\", \"principal\", \"now_ms\" FROM ${here.table("__events")}")
     let joint: str = " WHERE "
     for (name, wanted) in [("move_name", q.move_name.clone()), ("record", q.record.clone()), ("record_id", q.record_id.clone()), ("principal", q.caller_id.clone())] {
         let .Some(text) = wanted else { continue }
@@ -41,7 +40,7 @@ fn Here.past(here: Here, q: temper_policy.PastQuery) -> SqlQuery {
         w.push("$joint\"now_ms\" >= ")
         w.bind(.Int(from))
     }
-    if q.newest { w.push(" ORDER BY $place DESC") }
+    if q.newest { w.push(" ORDER BY ${here.place()} DESC") }
     w.push(" LIMIT ")
     w.bind(limit(q.top))
     w.done()

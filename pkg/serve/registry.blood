@@ -152,7 +152,8 @@ priv fn evolve_error_text(e: temper_ir.EvolveError) -> str {
         .RemovedRecord { record } => "the record type $record can't be removed",
         .RemovedStatus { record, status } => "$record can't lose its status $status",
         .IncompatibleFieldType { record, field, was, now } => "`$field` of $record is ${type_words(was)} in stored records, and can't become ${type_words(now)}",
-        .MissingInitialForAddedField { record, field } => "stored records would have no value for the new field `$field` of $record. Give it one in `initial`",
+        .NameTaken { record, was, now } => if record == now { "the record type `$was` can't become `$now`: the version before has both" } else { "`$was` of $record can't become `$now`: the version before has both" },
+        .MissingInitialForAddedField { record, field } => "stored records would have no value for the new field `$field` of $record. Give it one in `initial`, or say what it was called with `@temper.was`",
         .WrongInitialForAddedField { record, field, ty } => "the value `initial` gives `$field` of $record should be ${type_words(ty)}",
     }
 }
@@ -491,6 +492,7 @@ priv fn Engine.crossed(mut e: Engine, c: Candidate) -> Crossed needs { Outside }
     if e.stores.standing(app)? is .Some(row) && c.was == .Some(row.version) { old = e.other(row) }
     let bounds = e.bounds_for(app.tenant)
     let crossed = Crossed { notes: out_of_bounds(next, e.edges.overrides, bounds) }
+    if old is .Some(was) { crossed.notes.append_move(renamed_notes(was, next)) }
     let wrong: Vec<Issue> = []
     let seen: Vec<str> = []
     for i in next.imports {
@@ -550,6 +552,17 @@ priv fn Engine.crossed(mut e: Engine, c: Candidate) -> Crossed needs { Outside }
         fail Turned { answer: c.came.told(Answer { status: 422, body: std.json.encode(NotAdmitted { code, error, issues: crossed.broken }) }) }
     }
     crossed
+}
+
+/// What this version calls something else than the one before it, whose records keep it.
+priv fn renamed_notes(was: temper_ir.AppIr, next: temper_ir.AppIr) -> Vec<str> {
+    let (_, taken, _) = was.carried(next)
+    let out = [if r.record.is_empty() { "The records of `${r.was}` are of `${r.now}` now." } else { "`${r.was}` of ${r.record} is `${r.now}` now, in the records there are too." } for r in taken]
+    for r in next.renames {
+        let record = temper_ir.was_called(taken, .ItsRecord, "", r.record)
+        if r.kind is .ItsMove && was.find_record(record) is .Some(its) && its.find_move(r.was).is_some() { out.push("The move `${r.was}` of ${r.record} is `${r.now}` now, in its log and for what still waits to make it too.") }
+    }
+    out
 }
 
 /// Why an automaton that is admitted can't have tables.

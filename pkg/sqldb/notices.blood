@@ -108,7 +108,7 @@ priv fn run_claim_notices<E>(here: Here, now_ms: i64, hold_ms: i64, ask: |SqlQue
         next.push(" ORDER BY \"due_ms\" ASC, \"record\" ASC, \"record_id\" ASC, \"seq\" ASC LIMIT 1")
         for n in ask(next.done())? {
             let (record, id) = (cell_text(n, 0)?, cell_text(n, 1)?)
-            let event = here.about("SELECT $HAPPENED_COLUMNS FROM ${here.table("__events")}", record, id)
+            let event = here.about("SELECT ${here.happened_columns()} FROM ${here.table("__events")}", record, id)
             event.push(" AND \"seq\" = ")
             event.bind(n[2].clone())
             let found = ask(event.done())?
@@ -119,7 +119,7 @@ priv fn run_claim_notices<E>(here: Here, now_ms: i64, hold_ms: i64, ask: |SqlQue
             taken.push(" WHERE \"id\" = ")
             taken.bind(.Text(hook.id.clone()))
             let _ = ask(taken.done())?
-            out.push(Notice { hook: hook.clone(), about: read_happened(here, found[0])?, tries: cell_int(n, 3)?.to_u64(), since_ms: cell_int(n, 4)?, claimed_ms: now_ms })
+            out.push(Notice { hook: hook.clone(), about: read_happened(here, read_renames<E>(here, { q => ask(q)? })?, found[0])?, tries: cell_int(n, 3)?.to_u64(), since_ms: cell_int(n, 4)?, claimed_ms: now_ms })
         }
     }
     out

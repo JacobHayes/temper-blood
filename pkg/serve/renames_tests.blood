@@ -1,0 +1,150 @@
+/// A version that gives things other names, with records, a log and timers from before it.
+namespace temper_serve
+
+priv const HALL: str = r#"
+@temper.automaton(name: "hall", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Booking moves [hold, extend]")
+@temper.statement("permit automaton on Booking moves [lapse, extend]")
+@temper.statement("permit role(owner) on Booking read *")
+@temper.statement("permit automaton on Booking read *")
+pub enum BookingStatus { Held, Lapsed }
+
+@derive(temper.Entity)
+pub struct Booking {
+    pub status: BookingStatus,
+    @temper.index
+    pub holder: User,
+    pub days: i64,
+    pub after: Option<temper.Id<Booking>>,
+}
+
+@derive(temper.Transitions)
+impl Booking {
+    @temper.action(timer_after_ms: 5000, timer_action: "lapse")
+    pub fn hold(ctx: temper.Context) -> Booking {
+        Booking { status: BookingStatus.Held, holder: ctx.user(), days: 1, after: None }
+    }
+    @temper.action
+    pub fn extend(mut self, days: i64) {
+        self.days = days
+    }
+    @temper.action
+    pub fn lapse(mut self) {
+        self.status = BookingStatus.Lapsed
+    }
+}
+"#
+
+/// `HALL` with another name for everything that can have one.
+priv fn renamed_hall() -> str needs { std.test.Asserts } {
+    let out = HALL.replace("Booking", "Stay").replace("holder", "guest").replace("Held", "Kept").replace("extend", "prolong").replace("lapse", "expire").replace("(mut self, days: i64)", "(mut self, @temper.was(\"days\") nights: i64)").replace("self.days = days", "self.days = nights")
+    out = edited(out, "pub struct Stay {", "@temper.was(\"Booking\")\npub struct Stay {")
+    out = edited(out, "    pub guest: User", "    @temper.was(\"holder\")\n    pub guest: User")
+    out = edited(out, "StayStatus { Kept", "StayStatus { @temper.was(\"Held\") Kept")
+    out = edited(out, "    pub fn prolong(", "    @temper.was(\"extend\")\n    pub fn prolong(")
+    edited(out, "    pub fn expire(", "    @temper.was(\"lapse\")\n    pub fn expire(")
+}
+
+/// Hears of each booking that is extended, and extends one itself.
+priv const HALL_DESK: str = r#"
+@temper.automaton(name: "front", roles: ["owner"])
+@temper.import(alias: "hall", automaton: "hall", moves: ["Booking.extend"])
+@temper.subscribe(automaton: "hall", record: "Booking", moves: ["extend"], to: "Front.hear")
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Front moves [open, ask]")
+@temper.statement("permit automaton on Front moves [hear]")
+@temper.statement("permit role(owner) on Front read *")
+pub enum FrontStatus { On }
+
+@derive(temper.Entity)
+pub struct Front { pub status: FrontStatus, pub heard: i64, pub who: Option<User> }
+
+@derive(temper.Transitions)
+impl Front {
+    @temper.action
+    pub fn open() -> Front { Front { status: FrontStatus.On, heard: 0, who: None } }
+    @temper.action
+    pub fn ask(mut self, of: temper.Id<Booking>, days: i64) { temper.send_app(hall, Booking, of, "extend", { days: days }) }
+    @temper.action
+    pub fn hear(mut self, holder: User) { self.heard = self.heard + 1; self.who = Some(holder) }
+}
+"#
+
+priv fn at_hall(record: str) -> Place { Place { app: t1("hall"), record: record.clone(), id: "h" } }
+
+priv fn front() -> Place { Place { app: t1("front"), record: "Front", id: "h" } }
+
+test "what a version says was called something else stays the same thing, in records, the log and timers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", HALL).status == 200
+        assert make(mut a, at_hall("Booking"), "hold", "", "{}").status == 200
+        assert make(mut a, at_hall("Booking"), "extend", "", "{\"days\":3}").status == 200
+        let evolved = a.evolve(t1("hall"), 1, renamed_hall(), owner())
+        assert evolved.status == 200 && has(member(evolved.body, "advisories"), ["Stay", "guest", "Kept", "prolong"])
+
+        assert has(look(mut a, at_hall("Stay")), ["\"guest\":\"rita\"", "\"days\":3", "\"status\":\"Kept\""])
+        assert a.ask(at_hall("Booking"), .Read { caller: owner(), brief: false }).status == 404
+        // The hashes are of the names the events were written with, and still hold.
+        let past = a.ask(at_hall("Stay"), .Events { caller: owner() })
+        assert has(past.body, ["\"chain_valid\":true", "\"prolong\""]) && !past.body.contains("extend")
+        assert has(a.ask(at_hall("Stay"), .History { caller: owner(), top: 10, before: .None }).body, ["\"guest\":\"rita\"", "\"days\":1"])
+        // A client has to say the name there is.
+        assert make(mut a, at_hall("Stay"), "extend", "", "{\"days\":4}").status == 404
+        // The same names again are no renames, and another version may leave them out.
+        assert a.evolve(t1("hall"), 2, renamed_hall().replace("days: 1", "days: 2"), owner()).status == 200
+        // The timer from before goes off as the move it is now.
+        pass(mut a, 6_000)
+        assert has(look(mut a, at_hall("Stay")), ["\"status\":\"Lapsed\"", "\"days\":3"])
+        assert has(a.ask(at_hall("Stay"), .Events { caller: owner() }).body, ["\"chain_valid\":true", "\"expire\"", "\"cause\":\"timer\""])
+        // And a second time.
+        let twice = edited(renamed_hall().replace("guest", "visitor"), "was(\"holder\")", "was(\"holder\", \"guest\")")
+        assert a.evolve(t1("hall"), 3, twice, owner()).status == 200
+        assert has(look(mut a, at_hall("Stay")), ["\"visitor\":\"rita\""])
+        assert has(a.ask(at_hall("Stay"), .Events { caller: owner() }).body, ["\"chain_valid\":true"])
+        assert has(a.ask(at_hall("Stay"), .History { caller: owner(), top: 10, before: .None }).body, ["\"visitor\":\"rita\",\"days\":1"])
+    }
+}
+
+test "an automaton that knows another by its old names still sends to it and hears of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", HALL).status == 200 && a.admit("t1", HALL_DESK).status == 200
+        assert make(mut a, at_hall("Booking"), "hold", "", "{}").status == 200 && make(mut a, front(), "open", "", "{}").status == 200
+        // Without saying so, it is something else that the other automaton does not know.
+        assert has(a.evolve(t1("hall"), 1, HALL.replace("extend", "prolong"), owner()).body, ["\"code\":\"BrokenImports\""])
+        assert a.evolve(t1("hall"), 1, renamed_hall(), owner()).status == 200
+        assert make(mut a, front(), "ask", "", "{\"of\":\"h\",\"days\":7}").status == 200
+        pass(mut a, 2_000)
+        assert has(look(mut a, at_hall("Stay")), ["\"days\":7"])
+        pass(mut a, 2_000)
+        assert has(look(mut a, front()), ["\"heard\":1", "\"who\":\"rita\""])
+        // It takes up the new names when it likes.
+        let next = HALL_DESK.replace("Booking.extend", "Stay.prolong").replace("record: \"Booking\", moves: [\"extend\"]", "record: \"Stay\", moves: [\"prolong\"]").replace("Id<Booking>", "Id<Stay>").replace("Booking, of, \"extend\", { days: days }", "Stay, of, \"prolong\", { nights: days }").replace("holder", "guest")
+        assert a.evolve(t1("front"), 1, next, owner()).status == 200
+        assert make(mut a, front(), "ask", "", "{\"of\":\"h\",\"days\":8}").status == 200
+        pass(mut a, 2_000)
+        pass(mut a, 2_000)
+        assert has(look(mut a, front()), ["\"heard\":2"]) && has(look(mut a, at_hall("Stay")), ["\"days\":8"])
+    }
+}
+
+test "a name that is there already can't be taken over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", HALL).status == 200
+        // `days` is there, and would be both.
+        let both = edited(edited(HALL, "    pub holder: User,\n", ""), "    pub days: i64", "    @temper.was(\"holder\")\n    pub days: i64").replace("holder: ctx.user(), ", "").replace("@temper.index\n", "")
+        assert has(a.evolve(t1("hall"), 1, both, owner()).body, ["holder", "days"])
+        assert version_of(mut a, "hall")? == 1
+    }
+}

@@ -32,6 +32,7 @@ pub fn bundle_hash(app: AppIr) -> str {
     if app.is_private { put_str(mut c, "private") }
     // An automaton that listens to nobody keeps the digest it had before there were subscriptions.
     if !app.subscriptions.is_empty() { put_set(mut c, [subscription_digest(s) for s in app.subscriptions]) }
+    if !app.renames.is_empty() { put_str(mut c, "renames"); put_set(mut c, [rename_digest(r) for r in app.renames]) }
     finish(c)
 }
 
@@ -534,6 +535,13 @@ priv fn status_timer_digest(t: StatusTimer) -> str {
     finish(c)
 }
 
+priv fn rename_digest(r: Rename) -> str {
+    let c = canon("rename")
+    put_str(mut c, match r.kind { .ItsRecord => "record", .ItsField => "field", .ItsStatus => "status", .ItsMove => "move", .ItsInput => "input" })
+    for name in [r.record.clone(), r.move_name.clone(), r.was.clone(), r.now.clone()] { put_str(mut c, name) }
+    finish(c)
+}
+
 priv fn import_digest(i: ImportDecl) -> str {
     let c = canon("import")
     put_str(mut c, i.alias)
@@ -775,6 +783,8 @@ pub enum EvolveError {
     IncompatibleFieldType { record: str, field: str, was: FieldType, now: FieldType },
     /// Stored records would have no value for the field.
     MissingInitialForAddedField { record: str, field: str },
+    /// `now` is to be what `was` is, and there is something called `now` already.
+    NameTaken { record: str, was: str, now: str },
     /// `initial_row` gives the field a value that isn't of its type.
     WrongInitialForAddedField { record: str, field: str, ty: FieldType },
 }
@@ -782,15 +792,15 @@ pub enum EvolveError {
 /// Whether `proposed` may replace `current` with every stored record still valid. All reasons
 /// come back at once, except that a stale base comes back alone: the rest would compare the
 /// proposal with a version its author never saw. An added field needs an initial value even if
-/// its type is optional.
+/// its type is optional. What `proposed` says was called something else is the same thing under its new name.
 pub fn check_evolution(
     current: AppIr, proposed: AppIr, expected_base_version: u64,
 ) -> Result<(), Vec<EvolveError>> {
     if expected_base_version != current.version {
         return .Err([EvolveError.StaleBaseVersion { expected: expected_base_version, current: current.version }])
     }
-    let errors: Vec<EvolveError> = []
-    for was in current.records {
+    let (carried, _, errors) = current.carried(proposed)
+    for was in carried.records {
         match proposed.find_record(was.name) {
             .Some(now) => compare_record(was, now, mut errors),
             .None => errors.push(.RemovedRecord { record: was.name.clone() }),

@@ -146,12 +146,12 @@ priv fn run_waiting<E>(here: Here, record: str, id: str, ask: |SqlQuery| -> Vec<
     Waiting { timers, effects: cell_int(counted[0], 0)?.to_u64() }
 }
 
-priv const HAPPENED_COLUMNS: str = "\"record\", \"record_id\", \"seq\", \"move_name\", \"now_ms\", \"to_status\", \"row\""
+fn Here.happened_columns(here: Here) -> str { "\"record\", \"record_id\", \"seq\", \"move_name\", \"now_ms\", \"to_status\", \"row\", ${here.place()}" }
 
-/// The move in a row of `HAPPENED_COLUMNS`.
-priv fn read_happened(here: Here, c: Vec<SqlParam>) -> Happened fails { StoreError } {
+/// The move in a row of `Here.happened_columns`.
+priv fn read_happened(here: Here, steps: Vec<RenamedAt>, c: Vec<SqlParam>) -> Happened fails { StoreError } {
     let rec = here.record(cell_text(c, 0)?)?
-    let row = past_row(rec, cell_text(c, 5)?, cell_text(c, 6)?)?
+    let row = past_row(rec, cell_text(c, 5)?, cell_text(c, 6)?, steps, cell_int(c, 7)?)?
     Happened { record: rec.name.clone(), id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), move_name: cell_text(c, 3)?, now_ms: cell_int(c, 4)?, row }
 }
 
@@ -159,24 +159,26 @@ priv fn read_happened(here: Here, c: Vec<SqlParam>) -> Happened fails { StoreErr
 priv fn run_moves<E>(here: Here, since_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<Happened> fails { StoreError, E } {
     here.check_version(ask(here.version())?)?
     let w = Writer { dialect: here.dialect }
-    w.push("SELECT $HAPPENED_COLUMNS FROM ${here.table("__events")} WHERE \"now_ms\" >= ")
+    w.push("SELECT ${here.happened_columns()} FROM ${here.table("__events")} WHERE \"now_ms\" >= ")
     w.bind(.Int(since_ms))
     w.push(" AND \"record\" <> '$APP_RECORD' ORDER BY \"now_ms\" ASC, \"record\" ASC, \"record_id\" ASC, \"seq\" ASC")
+    let steps = read_renames<E>(here, { q => ask(q)? })?
     let out: Vec<Happened> = []
-    for c in ask(w.done())? { out.push(read_happened(here, c)?) }
+    for c in ask(w.done())? { out.push(read_happened(here, steps, c)?) }
     out
 }
 
 // ---- Timers
 
 /// What the move `called` takes, from a JSON object that `fields_json` wrote. What doesn't fit is left out, and
-/// the move says so.
-priv fn stored_inputs(rec: temper_ir.RecordIr, called: str, text: str) -> Vec<temper_ir.FieldVal> {
+/// the move says so. An input may be there under a name that it had.
+priv fn stored_inputs(app: temper_ir.AppIr, rec: temper_ir.RecordIr, called: str, text: str) -> Vec<temper_ir.FieldVal> {
     let .Some(mv) = rec.find_wire_move(called) else { return [] }
     let .Some(doc) = parse_json(text) else { return [] }
     let inputs: Vec<temper_ir.FieldVal> = []
     for d in mv.inputs {
-        let value: Option<temper_ir.Value> = if doc.root().get(d.name) is .Some(n) { json_value(n, d.ty) } else if d.ty is .TOpt(_) { .Some(.VNone) } else { .None }
+        let there = temper_ir.input_names(app.renames, rec.name, mv.name, d.name).find { name => doc.root().get(name).is_some() }
+        let value: Option<temper_ir.Value> = if there is .Some(name) && doc.root().get(name) is .Some(n) { json_value(n, d.ty) } else if d.ty is .TOpt(_) { .Some(.VNone) } else { .None }
         if value is .Some(v) { inputs.push(temper_ir.FieldVal { name: d.name.clone(), value: v.clone() }) }
     }
     inputs
@@ -246,7 +248,7 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
         ]).done())?
     }
     let work = Work {
-        record: t.record.clone(), id: t.id.clone(), moves: [(fires, stored_inputs(rec, fires, cell_text(rows[0], 1)?))],
+        record: t.record.clone(), id: t.id.clone(), moves: [(fires, stored_inputs(here.app, rec, fires, cell_text(rows[0], 1)?))],
         ctx: here.going_on(rows[0][2], now_ms, .ByTimer, t.id, t.stands)?, timer_taken: true,
     }
     let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, work, move stored, { q => ask(q)? })?
@@ -256,7 +258,7 @@ priv fn run_timer<E>(here: Here, t: Timer, now_ms: i64, ask: |SqlQuery| -> Vec<V
         let again = read_first(rec, ask(here.load(rec, t.id, true))?)?
         // The move is told why, in whichever of the inputs `why` and `code` it takes.
         let heard_why = "{\"why\":${std.json.encode(plain_why(why.reason))},\"code\":${std.json.encode(told_code(why.code))}}"
-        let telling = Work { record: t.record.clone(), id: t.id.clone(), moves: [(told.clone(), stored_inputs(rec, told, heard_why))], ctx: app_ctx(here.app, now_ms, .ByTimer, t.id), timer_taken: true }
+        let telling = Work { record: t.record.clone(), id: t.id.clone(), moves: [(told.clone(), stored_inputs(here.app, rec, told, heard_why))], ctx: app_ctx(here.app, now_ms, .ByTimer, t.id), timer_taken: true }
         let heard = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, false, telling, move again, { q => ask(q)? })?
         let said = telling.worked(heard)
         done.made = said.made
@@ -387,7 +389,7 @@ priv fn run_effect<E>(here: Here, e: Effect, moves: Option<Vec<(str, Vec<temper_
         if next.is_empty() { return .Some(Worked { made: false, notes: [] }) }
         work.moves = next.clone()
     } else if e.kind is .Intent {
-        work.moves = [(e.move_name.clone(), stored_inputs(rec, e.move_name, e.inputs))]
+        work.moves = [(e.move_name.clone(), stored_inputs(here.app, rec, e.move_name, e.inputs))]
         work.ctx.cause = .ByIntent
     } else {
         let to = here.record(e.target_record)?
@@ -397,7 +399,7 @@ priv fn run_effect<E>(here: Here, e: Effect, moves: Option<Vec<(str, Vec<temper_
         let sent = ask(log.done())?
         if sent.is_empty() { fail StoreError.Corrupt { what: "an effect without its move" } }
         work = here.deliver(Letter {
-            record: e.target_record.clone(), id: e.target_id.clone(), move_name: e.move_name.clone(), inputs: stored_inputs(to, e.move_name, e.inputs),
+            record: e.target_record.clone(), id: e.target_id.clone(), move_name: e.move_name.clone(), inputs: stored_inputs(here.app, to, e.move_name, e.inputs),
             paths: e.paths.clone(), from: read_event(here, e.record, e.id, sent[0])?, n: e.n, by: work.ctx.clone(), if_missing: e.kind is .MakeIfMissing,
         })
         stored = read_first(to, ask(here.load(to, e.target_id, true))?)?

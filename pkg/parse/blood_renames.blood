@@ -1,0 +1,116 @@
+/// What `@temper.was("...")` on a record type, a field, a status, a move or an input says it was called in an earlier
+/// version.
+namespace temper_parse
+
+priv const WAS_WHERE: str = "`@temper.was` goes on a record type, a field or status of one, a move or an input of a move"
+
+/// Every rename that a source declares. A name that something else of the same kind has now can't be an old name too: what
+/// was stored under it could be of either.
+priv fn bl_renames(l: BLower, ast: BFileAst, entities: Vec<BStructDef>, impls: Vec<BImplDef>, records: Vec<temper_ir.RecordIr>) -> Vec<temper_ir.Rename> fails { ParseError } {
+    let out: Vec<temper_ir.Rename> = []
+    let record_names = [r.name.clone() for r in records]
+    for item in ast.items {
+        match item {
+            .Struct(s) if !record_names.contains(s.name) => {
+                bl_no_was(s.attrs)?
+                for f in s.fields { bl_no_was(f.attrs)? }
+            },
+            .Enum(e) => {
+                bl_no_was(e.attrs)?
+                if (try l.status_enum_owner.get(e.name)) is .Err(_) { for v in e.variants { bl_no_was(v.attrs)? } }
+            },
+            .StandaloneAttr(a) => bl_no_was([a.clone()])?,
+            _ => {},
+        }
+    }
+    for s in entities {
+        let .Some(rec) = records.find({ r => r.name == s.name }) else { continue }
+        bl_was(mut out, s.attrs, temper_ir.Rename { kind: .ItsRecord, was: "", now: s.name.clone() }, record_names)?
+        let fields = [f.name.clone() for f in s.fields]
+        for f in s.fields {
+            // The tables know the status by what it is, whatever it is called.
+            if f.name == rec.status_field { continue }
+            bl_was(mut out, f.attrs, temper_ir.Rename { kind: .ItsField, record: s.name.clone(), was: "", now: f.name.clone() }, fields)?
+        }
+        if bl_find_status_field(l, s) is .Some((_, edef)) {
+            for v in edef.variants { bl_was(mut out, v.attrs, temper_ir.Rename { kind: .ItsStatus, record: s.name.clone(), was: "", now: v.name.clone() }, rec.statuses)? }
+        }
+        let moves: Vec<str> = [m.name.clone() for m in rec.moves]
+        for m in rec.moves { if m.wire_name is .Some(wire) { moves.push(wire.clone()) } }
+        for imp in impls {
+            if imp.target != s.name { continue }
+            for m in imp.methods {
+                let .Some(mv) = rec.moves.find({ its => its.name == m.name }) else {
+                    bl_no_was(m.attrs)?
+                    for p in m.params { bl_no_was(p.attrs)? }
+                    continue
+                }
+                bl_was(mut out, m.attrs, temper_ir.Rename { kind: .ItsMove, record: s.name.clone(), was: "", now: m.name.clone() }, moves)?
+                let inputs = [d.name.clone() for d in mv.inputs]
+                for p in m.params { bl_was(mut out, p.attrs, temper_ir.Rename { kind: .ItsInput, record: s.name.clone(), move_name: m.name.clone(), was: "", now: p.name.clone() }, inputs)? }
+            }
+        }
+    }
+    out
+}
+
+/// The old names that these attributes give the thing that `like` is about. `now` has the names of its kind there are.
+priv fn bl_was(mut out: Vec<temper_ir.Rename>, attrs: Vec<BAttr>, like: temper_ir.Rename, now: Vec<str>) fails { ParseError } {
+    for a in attrs {
+        if !battr_is2(a, "temper", "was") { continue }
+        if a.args.is_empty() { fail wrong(a.pos, "`@temper.was` takes the name that `${like.now}` had, as `@temper.was(\"old_name\")`") }
+        for arg in a.args {
+            let given: Option<str> = match arg { .Positional(v) => bval_as_name(v), .Named { .. } => .None }
+            let .Some(was) = given.filter({ name => is_word_text(name) }) else { fail wrong(a.pos, "`@temper.was` takes names, each as a text of letters, digits and _") }
+            for name in now { if std.text.eq_ignore_ascii_case(name, was) { fail wrong(a.pos, "`${like.now}` can't have been `$was`: there is a `$name` now. A name can go to something else in a later version than the one that takes it away") } }
+            if out.any({ r => r.kind == like.kind && r.record == like.record && r.move_name == like.move_name && std.text.eq_ignore_ascii_case(r.was, was) }) { fail wrong(a.pos, "two things can't both have been `$was`") }
+            out.push(temper_ir.Rename { was, ..like.clone() })
+        }
+    }
+}
+
+priv fn bl_no_was(attrs: Vec<BAttr>) fails { ParseError } {
+    if bl_find_attr2(attrs, "temper", "was") is .Some(a) { fail wrong(a.pos, WAS_WHERE) }
+}
+
+priv fn is_word_text(text: str) -> bool {
+    if text.is_empty() || !is_word_start(text.byte(0)) { return false }
+    for i in 0..text.len() { if !is_word_start(text.byte(i)) && !is_digit(text.byte(i)) { return false } }
+    true
+}
+
+/// A statement that was put on the automaton while it ran, with the records and moves that it names by the names that
+/// `app` has for them now. The names in brackets after `role` and its like, and what comes after `when`, are of other things.
+pub fn statement_now(source: str, app: temper_ir.AppIr) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    let last: str = ""
+    let before: str = ""
+    while at < source.len() {
+        if !is_word_start(source.byte(at)) {
+            let from = at
+            at += 1
+            // A character may be several bytes.
+            while at < source.len() && !is_word_start(source.byte(at)) { at += 1 }
+            out.push(source[from..at])
+            if source[from..at].trim() == "(" { before = last.clone() } else { before = "" }
+            continue
+        }
+        let from = at
+        while at < source.len() && (is_word_start(source.byte(at)) || is_digit(source.byte(at))) { at += 1 }
+        let word: str = source[from..at].clone()
+        let is_other = before is "role" | "group" | "agent_kind" | "automaton" || last is "when"
+        out.push(if is_other { word } else { word_now(word, app) })
+        last = word
+    }
+    if parse_statement(out).is_ok() { out } else { source.clone() }
+}
+
+priv fn word_now(word: str, app: temper_ir.AppIr) -> str {
+    let record = temper_ir.now_called(app.renames, .ItsRecord, "", word)
+    if record != word { return record }
+    // A clause may say a move of any type of record.
+    if app.records.any({ r => r.moves.any({ m => m.name == word }) }) { return word.clone() }
+    for r in app.renames { if r.kind is .ItsMove && r.was == word { return r.now.clone() } }
+    word.clone()
+}

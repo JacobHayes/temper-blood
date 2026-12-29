@@ -340,7 +340,9 @@ pub fn Engine.ask(mut e: Engine, place: Place, command: Command) -> Answer needs
     Answer.retry("the automaton ${place.app.name} is being changed")
 }
 
-priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.ask_once(mut e: Engine, asked: Place, command: Command) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let place = asked.clone()
+    if command is .Arrive { .. } { place.record = temper_ir.now_called(e.loaded[e.load(asked.app)?].admitted.app.renames, .ItsRecord, "", asked.record) }
     let i = e.record_type(place)?
     let now = e.now()
     match command {
@@ -368,7 +370,10 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             // Its messages to itself are from nobody else, so they have no other's tenant.
             let sender_tenant: str = if from_app == place.app { "" } else { from_app.tenant.clone() }
             let ctx = temper_ir.Ctx { principal: .App(from_app.said_in(place.app.tenant)), sender_tenant, cause: .ByMessage, sender: sender.clone(), hops, origin: origin.clone(), ..(Caller {}).ctx(now, place.id) }
-            e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
+            // It may have been written before the move got the name it has.
+            let names = e.loaded[i].admitted.app.renames.clone()
+            let called = temper_ir.now_called(names, .ItsMove, place.record, move_name)
+            e.make_move(i, place, ctx, called, inputs_now(names, place.record, called, inputs), true, .Some(key.clone()))?
         },
         .Read { caller, brief } => e.read(i, place, e.let_among(i, caller, now)?, now, brief)?,
         .Events { caller } => e.events(i, place, e.let_among(i, caller, now)?, now)?,
@@ -392,6 +397,13 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             Answer { status: 200, body: object([("moves", array(moves)), ("next", next)]) }
         },
     }
+}
+
+/// The inputs of a message by the names that the move has for them now.
+priv fn inputs_now(names: Vec<temper_ir.Rename>, record: str, called: str, inputs: str) -> str {
+    if !names.any({ r => r.kind is .ItsInput && r.record == record && r.move_name == called }) { return inputs.clone() }
+    let doc = std.json.Doc.parse(inputs) catch { std.json.Bad { .. } => return inputs.clone() }
+    object([(temper_ir.now_called(names, .ItsInput, record, m.0, called), m.1.clone()) for m in members_of(doc.root())])
 }
 
 priv fn client_key(req_id: Option<str>) -> Option<str> { if req_id is .Some(req) { .Some("$CLIENT_KEY$req") } else { .None } }

@@ -63,9 +63,10 @@ priv fn word_of(v: temper_ir.Value) -> Option<str> {
 /// it is the automaton that reads this, for a grant that its own policy let somebody give.
 priv fn run_listed<E>(here: Here, record: str, id: str, field: str, user: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Option<str> fails { StoreError, E } {
     here.check_version(ask(here.version())?)?
-    let .Some(rec) = here.app.find_record(record) else { return .None }
+    // The grant may have been given when they were called something else.
+    let .Some(rec) = here.app.find_record(temper_ir.now_called(here.app.renames, .ItsRecord, "", record)) else { return .None }
     let .Some(stored) = read_first(rec, ask(here.load(rec, id, false))?)? else { return .None }
-    let .Some(.VMap(entries)) = stored.row.get(field) else { return .None }
+    let .Some(.VMap(entries)) = stored.row.get(temper_ir.now_called(here.app.renames, .ItsField, rec.name, field)) else { return .None }
     for (who, what) in entries { if word_of(who) == .Some(user.clone()) { return word_of(what) } }
     .None
 }

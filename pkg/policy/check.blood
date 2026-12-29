@@ -422,7 +422,9 @@ priv fn type_name(ty: temper_ir.FieldType) -> str { std.text.show(ty) }
 /// lets an automaton read only of some records is left out of the events about the others.
 ///
 /// Codes: `UnknownSourceRecord`, `UnknownSourceMove`, `UnknownSourceField`, `SourceFieldType`, `NotLetListen`.
-pub fn check_subscriptions(app: temper_ir.AppIr, source: temper_ir.AppIr) -> Vec<PolicyIssue> {
+pub fn check_subscriptions(listener: temper_ir.AppIr, source: temper_ir.AppIr) -> Vec<PolicyIssue> {
+    // What it calls by an old name of the source's it hears of still.
+    let app = listener.in_names_of(source, source.name)
     let out: Vec<PolicyIssue> = []
     for s in app.subscriptions {
         if s.app != source.name { continue }
@@ -443,12 +445,13 @@ pub fn check_subscriptions(app: temper_ir.AppIr, source: temper_ir.AppIr) -> Vec
         let .Some(mv) = to.find_move(s.to_move) else { continue }
         for d in mv.inputs {
             if temper_ir.event_input(d.name).is_some() { continue }
-            let .Some(f) = r.find_field(d.name) else {
+            let field = temper_ir.now_called(source.renames, .ItsField, r.name, d.name)
+            let .Some(f) = r.find_field(field) else {
                 report(mut out, "UnknownSourceField", "$user gives `${s.to_move}` an input `${d.name}`, which is no field of ${r.name} there and nothing of the event.")
                 continue
             }
             if !takes(d.ty, f.ty) { report(mut out, "SourceFieldType", "$user gives `${s.to_move}` its `${d.name}`, which is ${type_name(f.ty)} there and not ${type_name(d.ty)}.") }
-            if !readable.contains(d.name) && !(d.ty is .TOpt(_)) { report(mut out, "NotLetListen", "$user needs `${d.name}`, which the policy of `${s.app}` lets no automaton read.") }
+            if !readable.contains(field) && !(d.ty is .TOpt(_)) { report(mut out, "NotLetListen", "$user needs `${d.name}`, which the policy of `${s.app}` lets no automaton read.") }
         }
     }
     out

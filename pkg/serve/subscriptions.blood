@@ -15,9 +15,11 @@ namespace temper_serve
 @derive(Eq, Show)
 priv struct Listening { listener: temper_sqldb.Address, source: temper_sqldb.Address }
 
-/// The subscriptions of `app` to `source`, as `source` is to hold them.
-priv fn subscriptions_to(app: temper_ir.AppIr, source: str) -> Vec<temper_sqldb.Subscriber> {
+/// The subscriptions of `listener` to `heard`, as that is to hold them: by the names that it has now.
+priv fn subscriptions_to(listener: temper_ir.AppIr, heard: temper_ir.AppIr) -> Vec<temper_sqldb.Subscriber> {
     let out: Vec<temper_sqldb.Subscriber> = []
+    let app = listener.in_names_of(heard, heard.name)
+    let source = heard.name
     for s in app.subscriptions {
         if s.app != source { continue }
         let takes: Vec<str> = if app.find_record(s.to_record) is .Some(r) && r.find_move(s.to_move) is .Some(mv) { [d.name.clone() for d in mv.inputs] } else { [] }
@@ -65,13 +67,14 @@ fn Engine.sync_listening(mut e: Engine) needs { Outside } {
 /// False if nobody can say now what there is of one of the two.
 priv fn Engine.sync_one(mut e: Engine, l: Listening) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
     // One that is gone listens to nothing.
-    let wanted = match (try e.load(l.listener)) {
-        .Ok(i) => subscriptions_to(e.loaded[i].admitted.app, l.source.name),
-        .Err(Turned { answer }) => { if answer.status == 503 { return false }; [] },
+    let listener: Option<temper_ir.AppIr> = match (try e.load(l.listener)) {
+        .Ok(i) => .Some(e.loaded[i].admitted.app.clone()),
+        .Err(Turned { answer }) => { if answer.status == 503 { return false }; .None },
     }
     // And one that is not there yet is told when it comes.
     let at = e.load(l.source) catch { Turned { answer } => return answer.status != 503 }
     let its = e.loaded[at].admitted.clone()
+    let wanted = if listener is .Some(app) { subscriptions_to(app, its.app) } else { [] }
     let held = [s.clone() for s in e.stores.subscribers(l.source, its)? if s.app == l.listener.name]
     if held != wanted && !e.stores.subscribe(l.source, its, l.listener.name, wanted)? {
         e.troubles.push("${l.listener.text()} is not told of the moves of ${l.source.name}: a type of record there has ${temper_ir.MAX_SUBSCRIPTIONS} subscriptions already")
@@ -84,7 +87,12 @@ fn Engine.listens(mut e: Engine, source: temper_sqldb.Address, x: temper_sqldb.E
     // If nobody can say, it is sent, and the answer says so too.
     let listener = addressed(source.tenant, x.target)
     let i = e.load(listener) catch { Turned { answer } => { if answer.status == 503 { return true }; std.u64.MAX } }
-    let listens = i < e.loaded.len() && e.loaded[i].admitted.app.subscriptions.any { s => s.app == source.name && s.record == x.record && s.to_record == x.target_record && s.to_move == x.move_name }
+    let listens = i < e.loaded.len() && e.place_of(source) is .Some(at) && subscriptions_to(e.loaded[i].admitted.app, e.loaded[at].admitted.app).any { s =>
+        // What it is told may have been written before it gave its own move another name.
+        let names = e.loaded[i].admitted.app.renames
+        let to_record = temper_ir.now_called(names, .ItsRecord, "", x.target_record)
+        s.record == x.record && s.to_record == to_record && s.to_move == temper_ir.now_called(names, .ItsMove, to_record, x.move_name)
+    }
     let stale = Listening { listener, source: source.clone() }
     if !listens && !e.to_sync.contains(stale) { e.to_sync.push(stale) }
     listens
@@ -130,7 +138,7 @@ fn Engine.not_heard(mut e: Engine, app: temper_ir.AppIr, tenant: str) -> Option<
         let its = e.loaded[at].admitted.clone()
         let issues = temper_policy.check_subscriptions(app, its.app)
         if !issues.is_empty() { return .Some(not_admitted(.PolicyIssues(issues))) }
-        if temper_sqldb.with_subscriptions(e.stores.subscribers(there, its)?, app.name, subscriptions_to(app, source)).is_none() {
+        if temper_sqldb.with_subscriptions(e.stores.subscribers(there, its)?, app.name, subscriptions_to(app, its.app)).is_none() {
             return .Some(coded(409, "too_many_subscriptions", "a type of record of $source has ${temper_ir.MAX_SUBSCRIPTIONS} subscriptions already", source))
         }
     }

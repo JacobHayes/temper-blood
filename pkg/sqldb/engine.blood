@@ -464,14 +464,17 @@ priv struct Parcel {
     priv reason: str = "",
 }
 
-fn Here.post(here: Here, e: temper_ir.EventEntry, n: u64, p: Parcel, by: temper_ir.Ctx) -> SqlQuery {
-    let paths = object([
-        ("applied", std.json.encode(p.paths.applied)), ("failed", std.json.encode(p.paths.failed)),
-        ("unknown", std.json.encode(p.paths.unknown)), ("refused", std.json.encode(p.paths.refused)),
+priv fn paths_json(p: temper_ir.EffectPaths) -> str {
+    object([
+        ("applied", std.json.encode(p.applied)), ("failed", std.json.encode(p.failed)),
+        ("unknown", std.json.encode(p.unknown)), ("refused", std.json.encode(p.refused)),
     ])
+}
+
+fn Here.post(here: Here, e: temper_ir.EventEntry, n: u64, p: Parcel, by: temper_ir.Ctx) -> SqlQuery {
     here.insert("__outbox", "record record_id seq n kind target target_record target_id move_name inputs paths caller created_ms state reason claimed_ms", [
         .Text(e.record.clone()), .Text(e.record_id.clone()), .Int(e.seq.to_i64()), .Int(n.to_i64()), .Text(p.kind.clone()), .Text(p.target.clone()),
-        .Text(p.record.clone()), .Text(p.id.clone()), .Text(p.move_name.clone()), .Json(p.inputs.clone()), .Json(paths), caller_json(by), .Int(e.now_ms),
+        .Text(p.record.clone()), .Text(p.id.clone()), .Text(p.move_name.clone()), .Json(p.inputs.clone()), .Json(paths_json(p.paths)), caller_json(by), .Int(e.now_ms),
         .Text(p.state.clone()), .Text(p.reason.clone()), .Int(0),
     ]).done()
 }
@@ -871,7 +874,9 @@ priv fn run_open<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fa
             if stored >= app.version { fail StoreError.Stale { opened: app.version, stored } }
             let .Some(before) = shape_app(app.name, known.get("shape") ?? "") else { fail StoreError.Corrupt { what: "the shape of the tables" } }
             let changes = evolve_ddl(before, app, here.dialect, here.space.to_owned()) catch { why => fail StoreError.Schema(why) }
+            let gone = log_renames<E>(here, before, { q => ask(q)? })?
             for sql in changes { let _ = ask(bare(sql))? }
+            run_renames<E>(here, gone, { q => ask(q)? })?
         }
         if !has_own { for r in app.records { number_all<E>(here, r, { q => ask(q)? })? } }
     }

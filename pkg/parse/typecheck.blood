@@ -755,7 +755,9 @@ pub struct ImportIssue { pub alias: str, pub record: str, pub move_name: str, pu
 /// A message from another automaton is refused if it brings an input the move does not take or lacks one that
 /// it needs, so both count here, which they do not for a message inside one automaton. `said` is what `app` calls
 /// `target`: its name, or `system/<name>`.
-pub fn check_imports(app: temper_ir.AppIr, target: temper_ir.AppIr, said: str) -> Vec<ImportIssue> {
+pub fn check_imports(importer: temper_ir.AppIr, target: temper_ir.AppIr, said: str) -> Vec<ImportIssue> {
+    // What it calls by an old name of the target's gets there still.
+    let app = importer.in_names_of(target, said)
     let issues: Vec<ImportIssue> = []
     for i in app.imports {
         if i.app != said { continue }

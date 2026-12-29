@@ -1,0 +1,145 @@
+/// Names that things of an automaton had in earlier versions, and what a new version makes of the old one by them.
+namespace temper_ir
+
+/// What it is that got another name.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Renamed { ItsRecord, ItsField, ItsStatus, ItsMove, ItsInput }
+
+/// `now` was called `was` in an earlier version, as `@temper.was` on it says. `record` is the type of record that it is
+/// part of, by the name it has now, or "" for a type of record itself, and `move_name` is the move of an input.
+@derive(Eq, Hash, Show, std.Json)
+pub struct Rename { pub kind: Renamed, pub record: str = "", pub move_name: str = "", pub was: str, pub now: str }
+
+/// What the thing that was called `said` is called now.
+pub fn now_called(renames: Vec<Rename>, kind: Renamed, record: str, said: str, move_name: str = "") -> str {
+    for r in renames { if r.kind == kind && r.was == said && r.record == record && r.move_name == move_name { return r.now.clone() } }
+    said.clone()
+}
+
+/// What the thing that is called `now` was called before these renames.
+pub fn was_called(renames: Vec<Rename>, kind: Renamed, record: str, now: str) -> str {
+    for r in renames { if r.kind == kind && r.now == now && r.record == record { return r.was.clone() } }
+    now.clone()
+}
+
+/// Every name that the input `now` of this move had.
+pub fn input_names(renames: Vec<Rename>, record: str, move_name: str, now: str) -> Vec<str> {
+    let out: Vec<str> = [now.clone()]
+    for r in renames { if r.kind is .ItsInput && r.now == now && r.record == record && r.move_name == move_name { out.push(r.was.clone()) } }
+    out
+}
+
+/// Every name that this field, or with "" for `record` this type of record, had, and the one it has now last.
+pub fn all_names(renames: Vec<Rename>, kind: Renamed, record: str, now: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in renames { if r.kind == kind && r.now == now && r.record == record { out.push(r.was.clone()) } }
+    out.push(now.clone())
+    out
+}
+
+/// `old` by the names that `next` has for the same things, and which renames that took. One whose old name `old` has
+/// not is of an earlier version still, or of none, and does nothing. What has its new name in `old` already can't get
+/// it from something else as well: those are the reasons, if there are any.
+///
+/// Moves are not among the renames taken: what an automaton's tables are made for has none.
+pub fn AppIr.carried(old: AppIr, next: AppIr) -> (AppIr, Vec<Rename>, Vec<EvolveError>) {
+    let out = old.clone()
+    let taken: Vec<Rename> = []
+    let errors: Vec<EvolveError> = []
+    for r in next.renames {
+        if !(r.kind is .ItsRecord) { continue }
+        let .Some(at) = out.records.find_index({ its => its.name == r.was }) else { continue }
+        if out.find_record(r.now).is_some() { errors.push(.NameTaken { record: r.now.clone(), was: r.was.clone(), now: r.now.clone() }); continue }
+        out.records[at].name = r.now.clone()
+        taken.push(r.clone())
+    }
+    if !taken.is_empty() {
+        for i in 0..out.records.len() {
+            for j in 0..out.records[i].fields.len() { out.records[i].fields[j].ty = retyped(out.records[i].fields[j].ty, taken) }
+        }
+    }
+    for r in next.renames {
+        let .Some(at) = out.records.find_index({ its => its.name == r.record }) else { continue }
+        let clash = false
+        match r.kind {
+            .ItsField => {
+                let .Some(f) = out.records[at].fields.find_index({ d => d.name == r.was }) else { continue }
+                clash = out.records[at].find_field(r.now).is_some()
+                if !clash {
+                    out.records[at].fields[f].name = r.now.clone()
+                    out.records[at].marks = [if m is .Indexed(name) && name == r.was { MarkIr.Indexed(r.now.clone()) } else { m.clone() } for m in out.records[at].marks]
+                    out.records[at].unique_keys = [[if name == r.was { r.now.clone() } else { name.clone() } for name in cols] for cols in out.records[at].unique_keys]
+                }
+            },
+            .ItsStatus => {
+                let .Some(s) = out.records[at].statuses.find_index({ name => name == r.was }) else { continue }
+                clash = out.records[at].statuses.contains(r.now)
+                if !clash { out.records[at].statuses[s] = r.now.clone() }
+            },
+            _ => continue,
+        }
+        if clash { errors.push(.NameTaken { record: r.record.clone(), was: r.was.clone(), now: r.now.clone() }) } else { taken.push(r.clone()) }
+    }
+    (out, taken, errors)
+}
+
+/// A type that may speak of records, by the names that they have now.
+priv fn retyped(ty: FieldType, renames: Vec<Rename>) -> FieldType {
+    match ty {
+        .TId(record) => .TId(now_called(renames, .ItsRecord, "", record)),
+        .TOpt(inner) => .TOpt(retyped(inner, renames)),
+        .TList(item) => .TList(retyped(item, renames)),
+        .TSet(item) => .TSet(retyped(item, renames)),
+        .TMap(key, val) => .TMap(retyped(key, renames), retyped(val, renames)),
+        .TSum { name, cases } => .TSum { name: name.clone(), cases: [SumCase { tag: c.tag.clone(), payload: if c.payload is .Some(inner) { .Some(retyped(inner, renames)) } else { .None } } for c in cases] },
+        .TRecord(fields) => .TRecord([FieldDecl { name: f.name.clone(), ty: retyped(f.ty, renames) } for f in fields]),
+        _ => ty.clone(),
+    }
+}
+
+/// `app` with all that it says of the automaton `other`, which it calls `said`, by the names that `other` has for it
+/// now. So an automaton that was written before `other` gave things other names still sends to it and listens to it.
+pub fn AppIr.in_names_of(app: AppIr, other: AppIr, said: str) -> AppIr {
+    let out = app.clone()
+    if other.renames.is_empty() { return out }
+    let aliases: Vec<str> = []
+    for i in 0..out.imports.len() {
+        if out.imports[i].app != said { continue }
+        aliases.push(out.imports[i].alias.clone())
+        out.imports[i].moves = [other.imported_now(m) for m in out.imports[i].moves]
+    }
+    for i in 0..out.subscriptions.len() {
+        if out.subscriptions[i].app != said { continue }
+        let record = now_called(other.renames, .ItsRecord, "", out.subscriptions[i].record)
+        out.subscriptions[i].moves = [now_called(other.renames, .ItsMove, record, m) for m in out.subscriptions[i].moves]
+        out.subscriptions[i].record = record
+    }
+    if aliases.is_empty() { return out }
+    for i in 0..out.records.len() {
+        for j in 0..out.records[i].moves.len() { out.records[i].moves[j].follow = other.sent_now(out.records[i].moves[j].follow, aliases) }
+    }
+    out
+}
+
+priv fn AppIr.imported_now(other: AppIr, m: ImportedMove) -> ImportedMove {
+    let record = now_called(other.renames, .ItsRecord, "", m.record)
+    ImportedMove { move_name: now_called(other.renames, .ItsMove, record, m.move_name), record }
+}
+
+/// The same follow-ons, with each message by one of `aliases` in the names of `other`.
+priv fn AppIr.sent_now(other: AppIr, follow: Vec<FollowOn>, aliases: Vec<str>) -> Vec<FollowOn> {
+    let out: Vec<FollowOn> = []
+    for f in follow {
+        out.push(match f {
+            .SendToApp { alias, target_record, target_id_expr, move_name, inputs, paths } if aliases.contains(alias) => {
+                let to = other.imported_now(ImportedMove { record: target_record.clone(), move_name: move_name.clone() })
+                let given = [FieldAssign { field: now_called(other.renames, .ItsInput, to.record, a.field, to.move_name), expr: a.expr } for a in inputs]
+                FollowOn.SendToApp { alias: alias.clone(), target_record: to.record.clone(), target_id_expr, move_name: to.move_name.clone(), inputs: given, paths: paths.clone() }
+            },
+            .If { cond, then_f, else_f } => .If { cond, then_f: other.sent_now(then_f, aliases), else_f: other.sent_now(else_f, aliases) },
+            .ForEach { coll, slot, limit, body, spawns } => .ForEach { coll, slot, limit, body: other.sent_now(body, aliases), spawns: spawns.clone() },
+            _ => f.clone(),
+        })
+    }
+    out
+}

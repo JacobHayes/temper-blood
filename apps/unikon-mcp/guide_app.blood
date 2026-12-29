@@ -112,7 +112,8 @@ impl Loan {
 - A function with `mut self` is a move only with `@temper.action` on the line above it; without it the app is refused. A helper that only reads takes `self`.
 - A move that no `permit` names is admitted, and nobody can make it. The answer to `construct_app` and `evolve_app` lists such moves under `advisories`: read them. `advisories` are for you to mend; `limits` beside them only say where the checker stopped trying, and ask nothing of the source.
 - A text is kept as written: there is no `"${x}"` or `"a" + b`. To put values into a text use `format("{} by {}", [a, b])`, which fills each `{}` in turn.
-- An enum that records already hold may gain cases at its end in a new version. A case can't be removed, renamed or moved.
+- An enum that records already hold may gain cases at its end in a new version. A case can't be removed or moved. A status can get another name (below), and a case of any other enum can't.
+- To give a thing, a field, a status, a move or an input another name in a new version, write what it was called above it: `@temper.was("asker")` on the line before `pub user: User`, before `pub struct Chat {`, `pub fn start(` or the status in its enum, and in front of an input. Every record, its history and every waiting timer then has the new name, and apps that send to it or listen to it by the old one go on. Without that line it is a new thing, and what the old one held is lost or the version is refused. Leave the line there. Change the page in the same go: it has to use the new names from then on.
 - `len(text)` counts characters, not bytes: `len("héllo")` is 5. There is no byte length.
 - A record keeps one file. Putting another frees the one before, and a move that sets an `Option<Blob>` field to `None` frees the last, so that is how an app deletes a file.
 - Timers wait a length of time. There is no "at 9:00 in Berlin": work the wait out from `ctx.now()`, and for a zone with clock changes have the page or an agent give the offset.
@@ -123,5 +124,5 @@ impl Loan {
 2. `construct_app`. If a rule breaks, read the run in `refusal.counterexample` and mend the rule or the move. Don't delete a rule to get past it.
 3. `inspect_app` with part `sheet`. A rule that says NOT CHECKED or UNREACHED was not proved: tell the person.
 4. Add the first records with `use_app`, then the page with `set_app_interface`: one HTML file of at most 1 MiB, with its styles and scripts in it.
-5. To change the app, take its source and `base` from `inspect_app` part `temper`, make the smallest edit and send it to `evolve_app`. Every record stays, so a thing, a place or a field's type can't be taken away while the app lives, and a new field needs a value for the records that are there: `@temper.initial("")` on the field.
+5. To change the app, take its source and `base` from `inspect_app` part `temper`, make the smallest edit and send it to `evolve_app`. Every record stays, so a thing, a place or a field's type can't be taken away while the app lives (it can get another name, with `@temper.was`), and a new field needs a value for the records that are there: `@temper.initial("")` on the field.
 "##

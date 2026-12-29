@@ -200,12 +200,22 @@ priv fn create_unique_index(space: str, r: temper_ir.RecordIr, cols: Vec<str>, d
 }
 
 priv fn drop_unique_index(space: str, record: str, cols: Vec<str>, dialect: Dialect) -> str {
-    let name = quoted(unique_index_name(record, cols), dialect)
+    drop_named_index(space, unique_index_name(record, cols), dialect)
+}
+
+priv fn drop_named_index(space: str, called: str, dialect: Dialect) -> str {
+    let name = quoted(called, dialect)
     "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(space)}.$name" } else { name }}"
 }
 
 priv fn create_record(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
     let made: Vec<str> = [create_table(space, r, dialect)]
+    made.append_move(create_indexes(space, r, dialect))
+    made
+}
+
+priv fn create_indexes(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
+    let made: Vec<str> = []
     for field in indexed(r) { made.push(create_index(space, r, field, dialect)) }
     for cols in r.unique_keys { made.push(create_unique_index(space, r, cols, dialect)) }
     made.push("CREATE INDEX IF NOT EXISTS ${quoted("${r.name}.updated.id", dialect)} ON ${table_name(space, r.name, dialect)} (\"updated\", \"id\")")
@@ -305,14 +315,17 @@ pub fn schema_ddl(app: temper_ir.AppIr, dialect: Dialect, space: str) -> Vec<str
 /// The statements that take `old_app`'s tables to `new_app`'s, with every stored record still there. It
 /// refuses what `check_evolution` refuses. The rows already there get an added field's initial value.
 ///
+/// What the new version says was called something else goes to its new name first.
+///
 /// A field the new version leaves out keeps its column under another name, `<field>~<version>`. A later
 /// version may then have a field of that name again, and of another type.
 pub fn evolve_ddl(old_app: temper_ir.AppIr, new_app: temper_ir.AppIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
     check_app(new_app, dialect)?
     if temper_ir.check_evolution(old_app, new_app, old_app.version) is .Err(errors) { fail .NotAdditive { errors: errors.clone() } }
-    let made: Vec<str> = []
+    let (carried, _, _) = old_app.carried(new_app)
+    let made = rename_ddl(old_app, carried, new_app.renames, dialect, space)
     for now in new_app.records {
-        match old_app.find_record(now.name) {
+        match carried.find_record(now.name) {
             .Some(was) => made.append_move(evolve_record(new_app, was, now, dialect, space)?),
             .None => made.append_move(create_record(space, now, dialect)),
         }
@@ -366,6 +379,5 @@ priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper
 }
 
 priv fn drop_index(space: str, record: str, field: str, dialect: Dialect) -> str {
-    let name = quoted(index_name(record, field), dialect)
-    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(space)}.$name" } else { name }}"
+    drop_named_index(space, index_name(record, field), dialect)
 }

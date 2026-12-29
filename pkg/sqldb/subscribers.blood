@@ -82,7 +82,7 @@ priv fn event_json(app: temper_ir.AppIr, rec: temper_ir.RecordIr, e: temper_ir.E
             .Some("${e.seq}")
         } else if name == temper_ir.FROM_STATUS {
             if allowed.contains(rec.status_field) { .Some(std.json.encode(e.to_status)) } else { .None }
-        } else if allowed.contains(name) && row.get(name) is .Some(v) {
+        } else if allowed.contains(temper_ir.now_called(app.renames, .ItsField, rec.name, name)) && row.get(temper_ir.now_called(app.renames, .ItsField, rec.name, name)) is .Some(v) {
             .Some(value_json(v))
         } else {
             .None

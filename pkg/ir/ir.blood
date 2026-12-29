@@ -570,6 +570,8 @@ pub struct AppIr {
     pub is_private: bool = false,
     /// The moves of other automatons that this one listens to.
     pub subscriptions: Vec<SubscribeDecl> = [],
+    /// What things of it were called in earlier versions.
+    pub renames: Vec<Rename> = [],
 }
 
 /// An automaton with nothing declared yet.

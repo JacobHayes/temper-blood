@@ -1,0 +1,175 @@
+/// A version that gives things of an automaton other names (`@temper.was`), and what the database holds under the
+/// ones they had.
+///
+/// Records, timers, effects, rules and subscriptions are moved to the new names in the transaction that deploys the
+/// version, and so are the names in the log, so that whoever looks something up asks for one name. The log keeps which
+/// names went and where it was then, because an event's hash is of the names it was written with, and its row has the
+/// fields as they were called.
+namespace temper_sqldb
+
+/// Where the renames are among the automaton's own facts.
+priv const RENAMES: str = "renames"
+
+/// The renames that one version brought, and the place of the last event before it.
+@derive(Eq, Show, std.Json)
+priv struct RenamedAt { pub upto: i64, pub renames: Vec<temper_ir.Rename> }
+
+/// The column that has an event's place among all of the automaton's. In SQLite it is the row's own number.
+fn Here.place(here: Here) -> str { if here.dialect is .Sqlite { "rowid" } else { "\"place\"" } }
+
+/// Every step that the log went through, oldest first.
+priv fn read_renames<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<RenamedAt> fails { StoreError, E } {
+    let rows = ask(bare("SELECT \"value\" FROM ${here.table("__meta")} WHERE \"key\" = '$RENAMES'"))?
+    if rows.is_empty() { return [] }
+    let text = cell_text(rows[0], 0)?
+    std.json.decode<Vec<RenamedAt>>(text) catch { std.json.Bad { .. } => fail StoreError.Corrupt { what: "the renames" } }
+}
+
+/// The event at `place` in the names that it was written with.
+priv fn as_written(e: temper_ir.EventEntry, steps: Vec<RenamedAt>, place: i64) -> temper_ir.EventEntry {
+    let out = e.clone()
+    for i in 0..steps.len() {
+        let step = steps[steps.len() - 1 - i]
+        if step.upto < place { break }
+        out.move_name = temper_ir.was_called(step.renames, .ItsMove, out.record, out.move_name)
+        out.to_status = temper_ir.was_called(step.renames, .ItsStatus, out.record, out.to_status)
+        if out.from_status is .Some(from) { out.from_status = .Some(temper_ir.was_called(step.renames, .ItsStatus, out.record, from)) }
+        out.record = temper_ir.was_called(step.renames, .ItsRecord, "", out.record)
+    }
+    out
+}
+
+/// What the field was called in the row of the event at `place`.
+priv fn field_then(record: str, field: str, steps: Vec<RenamedAt>, place: i64) -> str {
+    let (its, name) = (record.clone(), field.clone())
+    for i in 0..steps.len() {
+        let step = steps[steps.len() - 1 - i]
+        if step.upto < place { break }
+        name = temper_ir.was_called(step.renames, .ItsField, its, name)
+        its = temper_ir.was_called(step.renames, .ItsRecord, "", its)
+    }
+    name
+}
+
+// ---- The tables
+
+/// The statements that take the tables of `was` to those of `now`, which is the same automaton with other names for
+/// what it had, and what the tables hold to the names that `renames` gives it.
+priv fn rename_ddl(was: temper_ir.AppIr, now: temper_ir.AppIr, renames: Vec<temper_ir.Rename>, dialect: Dialect, space: str) -> Vec<str> {
+    let made: Vec<str> = []
+    // `carried` leaves everything in its place.
+    for i in 0..was.records.len() {
+        let old = was.records[i]
+        let its = now.records[i]
+        let columns_moved = columns_of(old) != columns_of(its)
+        if old.name != its.name || columns_moved {
+            for field in indexed(old) { made.push(drop_index(space, old.name, field, dialect)) }
+            for cols in old.unique_keys { made.push(drop_unique_index(space, old.name, cols, dialect)) }
+            made.push(drop_named_index(space, "${old.name}.updated.id", dialect))
+        }
+        if old.name != its.name {
+            made.push("ALTER TABLE ${table_name(space, old.name, dialect)} RENAME TO ${quoted(its.name, dialect)}")
+            for table in ["__events", "__timers", "__outbox", "__idempotency", "__blobs", "__notices", "__sets", "__changes"] {
+                made.push("UPDATE ${table_name(space, table, dialect)} SET \"record\" = '${its.name}' WHERE \"record\" = '${old.name}'")
+            }
+            made.push("UPDATE ${table_name(space, "__outbox", dialect)} SET \"target_record\" = '${its.name}' WHERE \"target_record\" = '${old.name}' AND \"kind\" IN $TO_ITSELF")
+        }
+        for f in 0..old.fields.len() {
+            if old.fields[f].name == its.fields[f].name { continue }
+            made.push("ALTER TABLE ${table_name(space, its.name, dialect)} RENAME COLUMN ${column(old.fields[f].name, dialect)} TO ${column(its.fields[f].name, dialect)}")
+        }
+        if old.name != its.name || columns_moved { made.append_move(create_indexes(space, its, dialect)) }
+        for s in 0..old.statuses.len() {
+            let before = old.statuses[s].clone()
+            let after = its.statuses[s].clone()
+            if before == after { continue }
+            made.push("UPDATE ${table_name(space, its.name, dialect)} SET ${column(old.status_field, dialect)} = '$after' WHERE ${column(old.status_field, dialect)} = '$before'")
+            for held in ["from_status", "to_status"] { made.push("UPDATE ${table_name(space, "__events", dialect)} SET \"$held\" = '$after' WHERE \"record\" = '${its.name}' AND \"$held\" = '$before'") }
+        }
+    }
+    for r in renames {
+        if !(r.kind is .ItsMove) { continue }
+        let timers = table_name(space, "__timers", dialect)
+        made.push("UPDATE ${table_name(space, "__events", dialect)} SET \"move_name\" = '${r.now}' WHERE \"move_name\" = '${r.was}' AND \"record\" = '${r.record}'")
+        made.push("UPDATE $timers SET \"fires\" = '${r.now}' WHERE \"fires\" = '${r.was}' AND \"record\" = '${r.record}'")
+        // A timer that was given no name has that of its move.
+        made.push("UPDATE $timers SET \"name\" = 'timer/${r.now}' WHERE \"name\" = 'timer/${r.was}' AND \"fires\" = '${r.now}' AND \"record\" = '${r.record}'")
+        made.push("UPDATE ${table_name(space, "__outbox", dialect)} SET \"move_name\" = '${r.now}' WHERE \"move_name\" = '${r.was}' AND (\"kind\" = 'intent' AND \"record\" = '${r.record}' OR \"kind\" IN $TO_ITSELF AND \"target_record\" = '${r.record}')")
+    }
+    made
+}
+
+/// The kinds of effect whose target is a record of the same automaton.
+priv const TO_ITSELF: str = "('send_to_record', 'make_if_missing')"
+
+// ---- What takes reading
+
+/// The renames that the log goes through with this version: those of what the tables have, and of the moves it has.
+priv fn log_renames<E>(here: Here, before: temper_ir.AppIr, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<temper_ir.Rename> fails { StoreError, E } {
+    let (_, taken, _) = before.carried(here.app)
+    let out = taken.clone()
+    for r in here.app.renames {
+        if !(r.kind is .ItsMove) { continue }
+        let record = temper_ir.was_called(taken, .ItsRecord, "", r.record)
+        if !ask(bare("SELECT \"seq\" FROM ${here.table("__events")} WHERE \"move_name\" = '${r.was}' AND \"record\" = '$record' LIMIT 1"))?.is_empty() { out.push(r.clone()) }
+    }
+    out
+}
+
+/// Move everything that is no column by itself to the names that the automaton has now, and note in the log's facts
+/// which of its names went.
+priv fn run_renames<E>(here: Here, gone: Vec<temper_ir.Rename>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    let names = here.app.renames
+    if names.is_empty() { return }
+    if !gone.is_empty() {
+        let last = ask(bare("SELECT COALESCE(MAX(${here.place()}), 0) FROM ${here.table("__events")}"))?
+        let steps = read_renames<E>(here, { q => ask(q)? })?
+        steps.push(RenamedAt { upto: cell_int(last[0], 0)?, renames: gone.clone() })
+        let _ = ask(here.put_meta(RENAMES, std.json.encode(steps)))?
+    }
+    let facts = ask(bare("SELECT \"key\", \"value\" FROM ${here.table("__meta")} WHERE \"key\" IN ('rules', '$SUBSCRIBERS')"))?
+    let rules = guardrails_in(facts)?
+    for i in 0..rules.len() { rules[i].statement = temper_parse.statement_now(rules[i].statement, here.app) }
+    if !rules.is_empty() { let _ = ask(here.write_rules(rules))? }
+    let subscribers = subscribers_in(facts)?
+    for i in 0..subscribers.len() {
+        subscribers[i].record = temper_ir.now_called(names, .ItsRecord, "", subscribers[i].record)
+        subscribers[i].moves = [temper_ir.now_called(names, .ItsMove, subscribers[i].record, m) for m in subscribers[i].moves]
+    }
+    if !subscribers.is_empty() { let _ = ask(here.put_meta(SUBSCRIBERS, std.json.encode(subscribers)))? }
+    let missed = read_missed<E>(here, { q => ask(q)? })?
+    for i in 0..missed.len() { missed[i].record = temper_ir.now_called(names, .ItsRecord, "", missed[i].record) }
+    if !missed.is_empty() { let _ = ask(here.put_meta(MISSED, std.json.encode(missed)))? }
+    for (id, records) in read_hooks(ask(here.hooks())?)? {
+        let w = Writer { dialect: here.dialect }
+        w.push("UPDATE ${here.table("__webhooks")} SET \"records\" = ")
+        w.bind(.Json(std.json.encode([temper_ir.now_called(names, .ItsRecord, "", r) for r in records])))
+        w.push(" WHERE \"id\" = ")
+        w.bind(.Text(id.clone()))
+        let _ = ask(w.done())?
+    }
+    // Which moves hear of an effect is with the effect.
+    for row in ask(bare("SELECT \"record\", \"record_id\", \"seq\", \"n\", \"paths\" FROM ${here.table("__outbox")} WHERE \"state\" = 'pending'"))? {
+        let record = cell_text(row, 0)?
+        let paths = read_paths(cell_text(row, 4)?) ?? fail StoreError.Corrupt { what: "an effect's paths" }
+        let next = paths_now(names, record, paths)
+        if next == paths { continue }
+        let w = Writer { dialect: here.dialect }
+        w.push("UPDATE ${here.table("__outbox")} SET \"paths\" = ")
+        w.bind(.Json(paths_json(next)))
+        for i in 0..4 {
+            w.push("${if i == 0 { " WHERE " } else { " AND " }}\"${["record", "record_id", "seq", "n"][i]}\" = ")
+            w.bind(row[i].clone())
+        }
+        let _ = ask(w.done())?
+    }
+}
+
+priv fn paths_now(names: Vec<temper_ir.Rename>, record: str, p: temper_ir.EffectPaths) -> temper_ir.EffectPaths {
+    temper_ir.EffectPaths {
+        applied: [temper_ir.now_called(names, .ItsMove, record, m) for m in p.applied],
+        failed: [temper_ir.now_called(names, .ItsMove, record, m) for m in p.failed],
+        unknown: [temper_ir.now_called(names, .ItsMove, record, m) for m in p.unknown],
+        refused: [temper_ir.now_called(names, .ItsMove, record, m) for m in p.refused],
+    }
+}

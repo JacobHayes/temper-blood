@@ -559,7 +559,9 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
             }
         }
     }
+    let renames = bl_renames(l, ast, entity_structs, impls, records)?
     temper_ir.AppIr {
+        renames,
         name: app_name,
         summary: app_summary,
         version,

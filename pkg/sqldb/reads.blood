@@ -325,10 +325,11 @@ priv fn read_event(here: Here, record: str, id: str, cells: Vec<SqlParam>) -> te
 }
 
 /// Whether the events, oldest first, are the whole log of a record whose last event is `head`.
-priv fn chain_holds(events: Vec<temper_ir.EventEntry>, seq: u64, head: str) -> bool {
+priv fn chain_holds(events: Vec<temper_ir.EventEntry>, steps: Vec<RenamedAt>, places: Vec<i64>, seq: u64, head: str) -> bool {
     if events.len() != seq || events.is_empty() { return false }
     for i in 0..events.len() {
-        if !(if i == 0 { events[i].follows(.None) } else { events[i].follows(.Some(events[i - 1])) }) { return false }
+        // Its hash is of the names it was written with. One that had a name before something else got it has that still.
+        if !events[i].follows(if i == 0 { .None } else { .Some(events[i - 1]) }, .Some(as_written(events[i], steps, places[i]))) { return false }
     }
     events[events.len() - 1].event_hash == head
 }
@@ -341,18 +342,23 @@ priv fn run_history<E>(here: Here, record: str, id: str, top: u64, readers: Vec<
     let allowed = seen(here.app, rec, id, stored, readers)?
     let .Some(s) = stored else { fail no_reading() }
 
-    let log = here.about("SELECT $EVENT_COLUMNS FROM ${here.table("__events")}", record, id)
+    let steps = read_renames<E>(here, { q => ask(q)? })?
+    let log = here.about("SELECT $EVENT_COLUMNS, ${here.place()} FROM ${here.table("__events")}", record, id)
     log.push(" ORDER BY \"seq\" ASC")
     let events: Vec<temper_ir.EventEntry> = []
-    for cells in ask(log.done())? { events.push(read_event(here, record, id, cells)?) }
+    let places: Vec<i64> = []
+    for cells in ask(log.done())? {
+        events.push(read_event(here, record, id, cells)?)
+        places.push(cell_int(cells, 8)?)
+    }
 
-    let latest = here.about("SELECT $EVENT_COLUMNS, \"principal\", \"row\" FROM ${here.table("__events")}", record, id)
+    let latest = here.about("SELECT $EVENT_COLUMNS, \"principal\", \"row\", ${here.place()} FROM ${here.table("__events")}", record, id)
     latest.push(" ORDER BY \"seq\" DESC LIMIT ")
     latest.bind(limit(top))
     let moves: Vec<PastMove> = []
     for cells in ask(latest.done())? {
         let e = read_event(here, record, id, cells)?
-        let old = past_row(rec, e.to_status, cell_text(cells, 9)?)?
+        let old = past_row(rec, e.to_status, cell_text(cells, 9)?, steps, cell_int(cells, 10)?)?
         let both = [name.clone() for name in readable_by(here.app, rec, id, old, readers) if allowed.contains(name)]
         let status_shows = both.contains(rec.status_field)
         moves.push(PastMove {
@@ -368,16 +374,16 @@ priv fn run_history<E>(here: Here, record: str, id: str, top: u64, readers: Vec<
             fields: shown(rec, old, both),
         })
     }
-    History { chain_valid: chain_holds(events, s.seq, s.head), moves }
+    History { chain_valid: chain_holds(events, steps, places, s.seq, s.head), moves }
 }
 
 /// A row as an event kept it. A field the record didn't have then, or had with another type, is left out.
-priv fn past_row(rec: temper_ir.RecordIr, status: str, text: str) -> temper_ir.Row fails { StoreError } {
+priv fn past_row(rec: temper_ir.RecordIr, status: str, text: str, steps: Vec<RenamedAt>, place: i64) -> temper_ir.Row fails { StoreError } {
     let row = temper_ir.Row.new(status)
     let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => fail .Corrupt { what: "an event's row" } }
     let root = doc.root()
     for f in rec.fields {
-        if root.get(f.name) is .Some(n) && json_value(n, f.ty) is .Some(value) { row.set(f.name, value) }
+        if root.get(field_then(rec.name, f.name, steps, place)) is .Some(n) && json_value(n, f.ty) is .Some(value) { row.set(f.name, value) }
     }
     row
 }

@@ -1,0 +1,48 @@
+/// `@temper.was`: where it may stand, and what it says.
+namespace temper_parse
+
+priv const ROOMS: str = r#"
+@temper.automaton(name: "rooms", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Room moves [take, leave]")
+pub enum RoomStatus { Free, Taken }
+@derive(temper.Entity)
+pub struct Room { pub status: RoomStatus, pub user: User, pub name: String }
+@derive(temper.Transitions)
+impl Room {
+    @temper.action
+    pub fn take(name: String, ctx: temper.Context) -> Room { Room { status: RoomStatus.Taken, user: ctx.user(), name: name } }
+    @temper.action
+    pub fn leave(mut self) { self.status = RoomStatus.Free }
+}
+"#
+
+priv fn rooms_with(from: str, to: str) -> Result<temper_ir.AppIr, ParseError> { parse_blood(ROOMS.replace(from, to), 1) }
+
+test "an old name is of the thing it stands on" {
+    let app = rooms_with("pub user: User", "@temper.was(\"guest\", \"tenant\") pub user: User")?
+    assert app.renames == [temper_ir.Rename { kind: .ItsField, record: "Room", was: "guest", now: "user" }, temper_ir.Rename { kind: .ItsField, record: "Room", was: "tenant", now: "user" }]
+    assert temper_ir.bundle_hash(app) != temper_ir.bundle_hash(parse_blood(ROOMS, 1)?)
+    let input = rooms_with("take(name:", "take(@temper.was(\"title\") name:")?
+    assert input.renames == [temper_ir.Rename { kind: .ItsInput, record: "Room", move_name: "take", was: "title", now: "name" }]
+}
+
+test "an old name that something has now, that two would have had, or that stands on nothing with a name is refused" {
+    for (from, to) in [
+        ("pub user: User", "@temper.was(\"name\") pub user: User"),
+        ("pub user: User", "@temper.was(\"User\") pub user: User"),
+        ("pub user: User, pub name", "@temper.was(\"x\") pub user: User, @temper.was(\"x\") pub name"),
+        ("pub user: User", "@temper.was() pub user: User"),
+        ("pub user: User", "@temper.was(\"a b\") pub user: User"),
+        ("pub enum RoomStatus", "@temper.was(\"Status\")\npub enum RoomStatus"),
+        ("Free, Taken }", "@temper.was(\"Taken\") Free, Taken }"),
+    ] { assert rooms_with(from, to).is_err() }
+}
+
+test "a rule on a running automaton goes on under the names there are" {
+    let app = rooms_with("pub fn leave", "@temper.was(\"go\")\n    pub fn leave")?
+    app.renames.push(temper_ir.Rename { kind: .ItsRecord, was: "Den", now: "Room" })
+    assert statement_now("forbid role(go) on Den moves [take, go] when temporal count(Den.go, same_caller, within 10m) >= 3", app)
+        == "forbid role(go) on Room moves [take, leave] when temporal count(Room.leave, same_caller, within 10m) >= 3"
+}

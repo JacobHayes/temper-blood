@@ -41,9 +41,10 @@ pub fn EventEntry.sealed(move e: EventEntry) -> EventEntry {
     e
 }
 
-/// Whether `e` is intact and comes straight after `prev`, or is a log's first entry.
-pub fn EventEntry.follows(e: EventEntry, prev: Option<view EventEntry>) -> bool {
-    if e.event_hash != e.digest() { return false }
+/// Whether `e` is intact and comes straight after `prev`, or is a log's first entry. `written` is the same entry in the
+/// names it was written with, where things have other names since.
+pub fn EventEntry.follows(e: EventEntry, prev: Option<view EventEntry>, written: Option<EventEntry> = .None) -> bool {
+    if e.event_hash != e.digest() && !(written is .Some(then) && e.event_hash == then.digest()) { return false }
     match prev {
         .None => e.seq == 1 && e.prev_hash.is_empty(),
         .Some(p) => e.seq == p.seq + 1 && e.prev_hash == p.event_hash

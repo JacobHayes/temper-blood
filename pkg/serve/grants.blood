@@ -207,6 +207,8 @@ fn Engine.grant_to(mut e: Engine, app: temper_sqldb.Address, x: temper_sqldb.Eff
 
 priv fn Engine.grant_to_once(mut e: Engine, app: temper_sqldb.Address, target: temper_sqldb.Address, x: temper_sqldb.Effect, take: bool) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let .Some(kind) = temper_sqldb.GrantKind.of(x.target_record) else { return coded(422, "bad_grant", "`${x.target_record}` is no kind of list") }
+    let from = e.load(app)?
+    let names = e.loaded[from].admitted.app.renames.clone()
     let i = e.load(target)?
     let its = e.loaded[i].admitted
     let said = app.said_in(target.tenant)
@@ -216,6 +218,15 @@ priv fn Engine.grant_to_once(mut e: Engine, app: temper_sqldb.Address, target: t
     let now = e.now()
     let ctx = temper_ir.Ctx { principal: .App(said.clone()), cause: .ByMessage, ..(Caller {}).ctx(now, "") }
     let ask = temper_sqldb.GrantAsk { subject: "", issuer: "", kind, value: "$said/${x.record}/${x.id}.${x.target_id}", expiry_ms: .None }
+    if take {
+        // It may have been given when the record or the field was called something else, and is to be gone all the same.
+        for record in temper_ir.all_names(names, .ItsRecord, "", x.record) {
+            for field in temper_ir.all_names(names, .ItsField, x.record, x.target_id) {
+                let value = "$said/$record/${x.id}.$field"
+                if value != ask.value { let _ = e.stores.grant(target, its, temper_sqldb.GrantAsk { value, ..ask.clone() }, true, ctx)? }
+            }
+        }
+    }
     match e.stores.grant(target, its, ask, take, ctx)? {
         .At { .. } => {
             e.has_moved(i)
