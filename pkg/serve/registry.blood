@@ -627,7 +627,10 @@ priv struct PageGone { ok: bool = true, automaton: str, page: str }
 priv struct ShownPage { name: str, title: str, kind: str, content_type: str, version: u64, updated_at: i64 }
 
 @derive(std.Json)
-priv struct PagesNow { ok: bool = true, automaton: str, surface_version: u64, pages: Vec<ShownPage> }
+priv struct ShownType { name: str }
+
+@derive(std.Json)
+priv struct PagesNow { ok: bool = true, automaton: str, surface_version: u64, pages: Vec<ShownPage>, records: Vec<ShownType> }
 
 priv fn no_page(app: temper_sqldb.Address, page: str) -> Answer { coded(404, "no_such_page", "the automaton ${app.name} has no page `$page`") }
 
@@ -659,13 +662,16 @@ pub fn Engine.drop_page(mut e: Engine, app: temper_sqldb.Address, page: str, cal
     } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 
-/// Which pages the automaton has. Anyone may ask, as for the pages themselves.
-pub fn Engine.pages(mut e: Engine, app: temper_sqldb.Address) -> Answer needs { Outside } {
+/// Which pages the automaton has, and of which types this caller may read records. Anyone may ask, as for the pages themselves.
+pub fn Engine.pages(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
     try {
-        let _ = e.load(app)?
+        let i = e.load(app)?
+        let who = e.granted(i, caller, e.now())?
+        let its = e.loaded[i].admitted.app
+        let records = [ShownType { name: rec.name.clone() } for rec in its.records if may_read_some(its, rec, who)]
         let .Some(row) = e.stores.standing(app)? else { return no_automaton(app) }
         let pages = [ShownPage { name: p.note.name.clone(), title: p.note.title.clone(), kind: p.note.kind.word(), content_type: p.content_type.clone(), version: p.version, updated_at: p.updated_at } for p in e.stores.pages(app)?]
-        Answer { status: 200, body: std.json.encode(PagesNow { automaton: app.name.clone(), surface_version: row.surface_version, pages }) }
+        Answer { status: 200, body: std.json.encode(PagesNow { automaton: app.name.clone(), surface_version: row.surface_version, pages, records }) }
     } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 

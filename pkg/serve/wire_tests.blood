@@ -127,7 +127,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Guardrails { app, caller, work } => e.guardrails(app, caller, work),
         .PutSurface { app, caller, content_type, body } => e.put_surface(app, body, content_type, caller),
         .GetSurface { app, page } => match e.surface(app, page) { .Ok(shown) => Answer { status: 200, body: shown.body.clone(), plain: true }, .Err(answer) => answer.clone() },
-        .Pages { app } => e.pages(app),
+        .Pages { app, caller } => e.pages(app, caller),
         .PutPage { app, caller, note, content_type, body } => e.put_page(app, note, body, content_type, caller),
         .DropPage { app, page, caller } => e.drop_page(app, page, caller),
         .Changes { app, ask, caller } => e.changes(app, ask, 0, caller).answer,

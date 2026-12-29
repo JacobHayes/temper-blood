@@ -127,7 +127,7 @@ pub enum Call {
     /// The page the automaton shows to people.
     /// The page the automaton shows, or with `page` its page of that name.
     GetSurface { app: temper_sqldb.Address, page: Option<str> = .None },
-    Pages { app: temper_sqldb.Address },
+    Pages { app: temper_sqldb.Address, caller: Caller },
     PutPage { app: temper_sqldb.Address, caller: Caller, note: temper_sqldb.PageNote, content_type: Option<str>, body: Vec<u8> },
     DropPage { app: temper_sqldb.Address, page: str, caller: Caller },
     PutSurface { app: temper_sqldb.Address, caller: Caller, content_type: Option<str>, body: Vec<u8> },
@@ -233,7 +233,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         if r.method != "POST" { return .Err(wrong_method("GET or POST")) }
         return .Ok(.PutSurface { app, caller: caller.clone(), content_type, body: r.body.clone() })
     }
-    if parts.len() == 4 && parts[3] == "surfaces" { return if r.method == "GET" { .Ok(.Pages { app }) } else { .Err(wrong_method("GET")) } }
+    if parts.len() == 4 && parts[3] == "surfaces" { return if r.method == "GET" { .Ok(.Pages { app, caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts.len() == 5 && parts[3] == "surfaces" {
         let page: str = parts[4].clone()
         if !is_page_name(page) { return .Err(coded(400, "bad_name", "a page is named by up to $PAGE_NAME_MAX small letters, digits, `-` and `_`")) }
@@ -919,7 +919,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
             .Err(answer) => answer.clone(),
         },
         .PutSurface { app, caller, content_type, body } => { s.stand_ms = 0; s.engine.put_surface(app, body, content_type, caller) },
-        .Pages { app } => s.engine.pages(app),
+        .Pages { app, caller } => s.engine.pages(app, caller),
         .PutPage { app, caller, note, content_type, body } => { s.stand_ms = 0; s.engine.put_page(app, note, body, content_type, caller) },
         .DropPage { app, page, caller } => { s.stand_ms = 0; s.engine.drop_page(app, page, caller) },
         .Webhooks { app, caller, work } => s.engine.webhooks(app, caller, work),

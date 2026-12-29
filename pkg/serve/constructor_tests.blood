@@ -122,7 +122,7 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         let at: str = "/tenants/t1/automatons/album/surfaces"
 
         // There is none yet, and only who may deploy the automaton puts one there, as for the page it shows.
-        assert page_said(asked(mut server, jobs, done, client, "GET $at", "Host: h", [])?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":0,\"pages\":[]}"
+        assert page_said(asked(mut server, jobs, done, client, "GET $at", "Host: h", [])?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":0,\"pages\":[],\"records\":[]}"
         assert has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["HTTP/1.1 404 "])
         for (line, headers, body, status) in [
             ("POST $at/clock", STAFF, bytes("<p>"), 403u64), ("DELETE $at/clock", STAFF, [], 403), ("POST $at/clock", OWNER, [], 400), ("POST $at/clock", OWNER, [60, 0], 400),
@@ -355,4 +355,23 @@ priv fn creators_hold(mut a: Engine, source: str) -> Vec<str> needs { Outside, s
     let copied = web(mut a, people, sent("POST /apps/$app/replicate", ada, "{\"new_name\":\"$copy\"}"))
     std.test.assert_eq("${copied.body}", copied.status, 200)
     [early, late, twin, app, copy]
+}
+
+test "who asks for an automaton's pages is told which types they may read records of" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        // Beside the memos, which everybody may read some of, there are the owner's plans.
+        let plans: str = "\n\npub enum PlanPlace { Open }\n\n@derive(temper.Entity)\npub struct Plan { pub place: PlanPlace, pub name: String }\n\n@derive(temper.Transitions)\nimpl Plan {\n    @temper.action\n    pub fn draw(name: String) -> Plan { Plan { place: PlanPlace.Open, name: name } }\n}\n"
+        let whole = memos("memos").replace("\npub enum MemoPlace", "@temper.statement(\"permit role(owner) on Plan moves [draw]\")\n@temper.statement(\"permit role(owner) on Plan read *\")\n\npub enum MemoPlace")
+        let source: str = "$whole$plans"
+        let made = a.admit("t1", source)
+        std.test.assert_eq(made.body, made.status, 200)
+        for (who, types) in [("X-Caller-Person: kim", "[{\"name\":\"Memo\"}]"), ("X-Caller-Person: kim\r\nX-Caller-Role: owner", "[{\"name\":\"Memo\"},{\"name\":\"Plan\"}]")] {
+            let got = web(mut a, Gate {}, sent("GET /tenants/t1/automatons/memos/surfaces", "$who\r\nX-Caller-Tenant: t1", ""))
+            std.test.assert_eq(got.body, got.status, 200)
+            std.test.assert_eq(who, member(got.body, "records"), types)
+        }
+    }
 }
