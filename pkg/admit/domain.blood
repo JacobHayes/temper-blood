@@ -59,7 +59,7 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .Lit(_) => reads.literals.push(at),
             .RowField(name) | .OldField(name) | .NewField(name) => { reads.fields.insert(name.clone()) },
             .InputField(name) => { reads.inputs.insert(name.clone()) },
-            .RowStatus | .OldStatus | .NewStatus | .CtxOwnId | .CtxMintedId => {},
+            .RowStatus | .OldStatus | .NewStatus | .CtxOwnId | .CtxMintedId | .CtxOrigin(_) => {},
             .CtxActingFor | .CtxUser => { reads.caller_person = true },
             .CtxSender | .CtxSenderApp => { reads.sender = true },
             .CtxNow => { reads.clock = true },

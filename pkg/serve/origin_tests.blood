@@ -1,0 +1,200 @@
+/// Who began what led to a move, as the moves that follow in other automatons read it.
+namespace temper_serve
+
+/// Where a person or their agent asks for something, which `relay` is sent.
+priv const ORIGIN_DESK: str = r#"
+@temper.automaton(name: "desk", roles: ["owner"], agent_kinds: ["coder"])
+@temper.import(alias: "relay", automaton: "relay", moves: ["Relay.take"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Desk moves [open, ask]")
+@temper.statement("permit agent on Desk moves [ask]")
+@temper.statement("permit automaton on Desk moves [sent, unsent]")
+@temper.statement("permit role(owner) on Desk read *")
+
+pub enum DeskPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Desk {
+    pub phase: DeskPhase,
+    pub sent: i64,
+}
+
+@derive(temper.Transitions)
+impl Desk {
+    @temper.action
+    pub fn open() -> Desk {
+        Desk { phase: DeskPhase.Open, sent: 0 }
+    }
+
+    @temper.action
+    pub fn ask(mut self, to: temper.Id<Relay>) {
+        temper.send_app(relay, Relay, to, "take", {}, applied: "sent", failed: "unsent")
+    }
+
+    @temper.action
+    pub fn sent(mut self) {
+        self.sent = self.sent + 1
+    }
+
+    @temper.action
+    pub fn unsent(mut self) {
+        self.sent = self.sent - 1
+    }
+}
+"#
+
+/// It writes down who began what it is sent, sends `ledger` on, and writes it down again an hour later.
+priv const ORIGIN_RELAY: str = r#"
+@temper.automaton(name: "relay", roles: ["owner"])
+@temper.import(alias: "ledger", automaton: "ledger", moves: ["Ledger.note"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Relay moves [open]")
+@temper.statement("permit automaton on Relay moves [take, remind, sent, unsent]")
+@temper.statement("permit role(owner) on Relay read *")
+
+pub enum RelayPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Relay {
+    pub phase: RelayPhase,
+    pub to: temper.Id<Ledger>,
+    pub by: Option<User>,
+    pub agent: String,
+    pub kind: String,
+    pub later_by: Option<User>,
+    pub later_agent: String,
+}
+
+@derive(temper.Transitions)
+impl Relay {
+    @temper.action
+    pub fn open(to: temper.Id<Ledger>) -> Relay {
+        Relay { phase: RelayPhase.Open, to: to, by: None, agent: "", kind: "", later_by: None, later_agent: "" }
+    }
+
+    @temper.action(timer: "later", timer_after_ms: hours(1), timer_action: remind)
+    pub fn take(mut self, ctx: temper.Context) {
+        self.by = ctx.origin_user()
+        self.agent = ctx.origin_agent()
+        self.kind = ctx.origin_agent_kind()
+        temper.send_app(ledger, Ledger, self.to, "note", {}, applied: "sent", failed: "unsent")
+    }
+
+    @temper.action
+    pub fn remind(mut self, ctx: temper.Context) {
+        self.later_by = ctx.origin_user()
+        self.later_agent = ctx.origin_agent()
+    }
+
+    @temper.action
+    pub fn sent(mut self) {}
+
+    @temper.action
+    pub fn unsent(mut self) {}
+}
+"#
+
+/// The second automaton along.
+priv const ORIGIN_LEDGER: str = r#"
+@temper.automaton(name: "ledger", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Ledger moves [open]")
+@temper.statement("permit automaton on Ledger moves [note]")
+@temper.statement("permit role(owner) on Ledger read *")
+
+pub enum LedgerPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Ledger {
+    pub phase: LedgerPhase,
+    pub by: Option<User>,
+    pub agent: String,
+    pub notes: i64,
+}
+
+@derive(temper.Transitions)
+impl Ledger {
+    @temper.action
+    pub fn open() -> Ledger {
+        Ledger { phase: LedgerPhase.Open, by: None, agent: "", notes: 0 }
+    }
+
+    @temper.action
+    pub fn note(mut self, ctx: temper.Context) {
+        self.by = ctx.origin_user()
+        self.agent = ctx.origin_agent()
+        self.notes = self.notes + 1
+    }
+}
+"#
+
+priv fn origin_at(app: str, record: str, id: str) -> Place { Place { app: app.clone(), record: record.clone(), id: id.clone() } }
+
+/// The three automatons, with a desk `d`, a relay `r` and a ledger `l`.
+priv fn origin_chain(mut e: Engine) needs { Outside, std.test.Asserts } {
+    for source in [ORIGIN_LEDGER, ORIGIN_RELAY, ORIGIN_DESK] { assert e.admit(source).status == 200 }
+    assert make(mut e, origin_at("ledger", "Ledger", "l"), "open", "", "{}").status == 200
+    assert make(mut e, origin_at("relay", "Relay", "r"), "open", "", "{\"to\":\"l\"}").status == 200
+    assert make(mut e, origin_at("desk", "Desk", "d"), "open", "", "{}").status == 200
+}
+
+test "a move in another automaton reads who began it, two automatons along and after a timer" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        origin_chain(mut a)
+        let bot = Caller { person: .Some("rita"), agent: .Some("bot-1"), agent_kind: .Some("coder") }
+        assert a.ask(origin_at("desk", "Desk", "d"), .Move { caller: bot, move_name: "ask", req_id: .None, inputs: "{\"to\":\"r\"}" }).status == 200
+        pass(mut a, 4_000)
+        assert has(look(mut a, origin_at("relay", "Relay", "r")), ["\"by\":\"rita\"", "\"agent\":\"bot-1\"", "\"kind\":\"coder\"", "\"later_by\":null"])
+        assert has(look(mut a, origin_at("ledger", "Ledger", "l")), ["\"by\":\"rita\"", "\"agent\":\"bot-1\"", "\"notes\":1"])
+        assert has(look(mut a, origin_at("desk", "Desk", "d")), ["\"sent\":1"])
+
+        // The timer is kept with who began it, so a node that starts again fires it for them.
+        Engine.close(move a)
+        let again = engine("a")?
+        defer Engine.close(move again)
+        std.sys.Clock.Test.advance(std.time.millis(3_600_000))
+        pass(mut again, 4_000)
+        assert has(look(mut again, origin_at("relay", "Relay", "r")), ["\"later_by\":\"rita\"", "\"later_agent\":\"bot-1\""])
+    }
+}
+
+test "a person's own move began with them, and a message nobody began with says nobody" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        origin_chain(mut a)
+        assert make(mut a, origin_at("desk", "Desk", "d"), "ask", "", "{\"to\":\"r\"}").status == 200
+        pass(mut a, 4_000)
+        assert has(look(mut a, origin_at("ledger", "Ledger", "l")), ["\"by\":\"rita\"", "\"agent\":\"\"", "\"notes\":1"])
+
+        // A sender has no way to say who: the move takes no such input, and a message that names nobody began with nobody.
+        let note = origin_at("ledger", "Ledger", "l")
+        assert a.ask(note, .Arrive { from_app: "relay", sender: "r", key: "sent/x", move_name: "note", inputs: "{\"origin_user\":\"mallory\"}" }).status != 200
+        assert a.ask(note, .Arrive { from_app: "relay", sender: "r", key: "sent/y", move_name: "note", inputs: "{}" }).status == 200
+        assert has(look(mut a, origin_at("ledger", "Ledger", "l")), ["\"by\":null", "\"agent\":\"\"", "\"notes\":2"])
+    }
+}
+
+test "no rule reads who began a move" {
+    let asked = ORIGIN_LEDGER.replace("on Ledger moves [note]\")", "on Ledger moves [note] when began\")").replace("    @temper.action\n    pub fn note(", "    @temper.predicate\n    pub fn began(self, ctx: temper.Context) -> bool {\n        ctx.origin_agent() == \"\"\n    }\n\n    @temper.action\n    pub fn note(")
+    assert asked != ORIGIN_LEDGER
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit(asked).status == 422
+        assert a.admit(ORIGIN_LEDGER).status == 200
+    }
+}

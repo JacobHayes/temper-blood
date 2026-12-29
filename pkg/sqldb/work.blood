@@ -69,6 +69,8 @@ pub struct Effect {
     /// Who asked for it, as `Ctx.said` had them, and what they hold now if someone asked.
     pub said: str = "",
     pub stands: Option<Stands> = .None,
+    /// Who began what led to the move that asked for it.
+    pub origin: temper_ir.Origin = temper_ir.Origin {},
 }
 
 /// What whoever armed a timer or asked for an effect holds when it goes on, in place of what they held then.
@@ -195,6 +197,7 @@ fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cau
     let ctx = app_ctx(here.app, now_ms, cause, id)
     let .Some(c) = read_caller(caller)? else { return ctx }
     ctx.hops = c.hops
+    ctx.origin = first_of(c)
     // An automaton, a hook or nobody, whose move a subscription led to.
     if c.person.is_none() && c.agent.is_none() { return ctx }
     let person = c.person ?? ""
@@ -333,6 +336,7 @@ fn Here.claim_one<E>(here: Here, c: Vec<SqlParam>, now_ms: i64, ask: |SqlQuery| 
         record: cell_text(c, 0)?, id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), n: cell_int(c, 3)?.to_u64(), kind: kind_of(cell_text(c, 4)?)?, target: cell_text(c, 5)?,
         target_record: cell_text(c, 6)?, target_id: cell_text(c, 7)?, move_name: cell_text(c, 8)?, inputs: cell_text(c, 9)?, paths, again: cell_int(c, 11)? != 0, claimed_ms: now_ms,
         hops: if read_caller(c[12])? is .Some(by) { by.hops } else { 0 }, created_ms: cell_int(c, 13)?, said: caller_said(c[12])?,
+        origin: if read_caller(c[12])? is .Some(by) { first_of(by) } else { temper_ir.Origin {} },
     }
     let taken = Writer { dialect: here.dialect }
     taken.push("UPDATE ${here.table("__outbox")} SET \"claimed_ms\" = ")

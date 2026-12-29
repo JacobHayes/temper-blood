@@ -851,6 +851,7 @@ priv fn encode_node(
         },
         .CtxSender | .CtxSenderApp => fail .Unsupported("the sender of a message"),
         .CtxAgentName => fail .Unsupported("the name of an agent"),
+        .CtxOrigin(_) => fail .Unsupported("who began what led to a move"),
         .CtxMintedId => fail .Unsupported("an id the kernel makes up"),
         .ListAt { .. } | .ListConcat { .. } => fail .Unsupported("a list"),
         .MakeSum { .. } | .SumIs { .. } | .SumPayload { .. } => fail .Unsupported("a type with cases"),

@@ -337,8 +337,8 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             e.make_move(i, place, ctx, move_name, inputs, false, client_key(req_id))?
         },
         // Another automaton comes as itself, with none of this one's roles.
-        .Arrive { from_app, sender, key, move_name, inputs, hops } => {
-            let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), hops, ..(Caller {}).ctx(now, place.id) }
+        .Arrive { from_app, sender, key, move_name, inputs, hops, origin } => {
+            let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), hops, origin: origin.clone(), ..(Caller {}).ctx(now, place.id) }
             e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
         },
         .Read { caller, brief } => e.read(i, place, e.granted(i, caller, now)?, now, brief)?,
@@ -806,7 +806,7 @@ priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Eff
     // Its automaton listens no more, and what `app` holds of it is put right.
     if told && !e.listens(app, tenant, x) { e.settle(app, x, .Refused, why_json("it listens no more", "refused")); return }
     let answer = if e.not_of(tenant, x.target) is .Some(apart) { apart } else {
-        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 } })
+        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 }, origin: x.origin.clone() })
     }
     // Nobody can say yet. The claim runs out, and then it is sent again, but not for ever to an automaton that listens.
     if answer.status == 503 {

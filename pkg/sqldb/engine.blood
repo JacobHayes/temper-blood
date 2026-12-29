@@ -100,9 +100,19 @@ priv struct Caller {
     hops: u64 = 0,
     /// `Ctx.said` of the move that set this off.
     said: str = "",
+    /// `Ctx.origin` of the move that set this off, if no person or agent made it.
+    origin_person: str = "",
+    origin_agent: str = "",
+    origin_kind: str = "",
 }
 
-/// The caller as JSON, or NULL if it was an automaton, a hook or nobody, and no subscription led to it.
+/// Who began what this caller's move was part of.
+fn first_of(c: Caller) -> temper_ir.Origin {
+    if c.person.is_none() && c.agent.is_none() { return temper_ir.Origin { person: c.origin_person.clone(), agent: c.origin_agent.clone(), kind: c.origin_kind.clone() } }
+    temper_ir.Origin { person: (c.person ?? "").clone(), agent: (c.agent ?? "").clone(), kind: (c.agent_kind ?? "").clone() }
+}
+
+/// The caller as JSON, or NULL if it was an automaton, a hook or nobody, and no subscription or person's move led to it.
 priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
     let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone(), hops: ctx.hops, said: ctx.said.clone() }
     match ctx.principal {
@@ -112,7 +122,12 @@ priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
             c.agent = .Some(actor.clone())
             c.agent_kind = .Some(kind.clone())
         },
-        .App(_) | .Platform | .Hook(_) | .Anonymous => if ctx.hops == 0 { return .Null },
+        .App(_) | .Platform | .Hook(_) | .Anonymous => {
+            if ctx.hops == 0 && ctx.origin.is_empty() { return .Null }
+            c.origin_person = ctx.origin.person.clone()
+            c.origin_agent = ctx.origin.agent.clone()
+            c.origin_kind = ctx.origin.kind.clone()
+        },
     }
     .Json(std.json.encode(c))
 }
@@ -132,7 +147,7 @@ priv fn app_ctx(app: temper_ir.AppIr, now_ms: i64, cause: temper_ir.Cause, id: s
 
 /// The caller of a move that `by`'s move set off on record `id`: the same person or agent, or else the automaton.
 priv fn set_off(app: temper_ir.AppIr, by: temper_ir.Ctx, cause: temper_ir.Cause, id: str) -> temper_ir.Ctx {
-    if !(by.principal is .Person(_) | .Agent { .. }) { return temper_ir.Ctx { hops: by.hops, ..app_ctx(app, by.now_ms, cause, id) } }
+    if !(by.principal is .Person(_) | .Agent { .. }) { return temper_ir.Ctx { hops: by.hops, origin: by.origin.clone(), ..app_ctx(app, by.now_ms, cause, id) } }
     temper_ir.Ctx { cause, own_id: id.clone(), sender: "", ..by.clone() }
 }
 

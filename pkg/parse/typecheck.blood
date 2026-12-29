@@ -413,6 +413,10 @@ priv fn node_type(known: Known, node: temper_ir.ExprNode) -> Ty fails { Clash } 
             .One(.TId(""))
         },
         .CtxSenderApp | .CtxAgentName => { reads_caller(known)?; .One(.TStr) },
+        .CtxOrigin(part) => {
+            if !(known.stand is .Starts | .Moves) { fail clash("who began it is only for a move to read: it says who to name, and gives nobody leave") }
+            if part is .Person { .Opt(.One(.TUser)) } else { .One(.TStr) }
+        },
         .CtxMintedId => .One(.TId("")),
         .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => { reads_caller(known)?; .One(.TBool) },
         .Unary { op, arg } => match op {

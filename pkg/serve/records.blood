@@ -92,8 +92,8 @@ pub enum Command {
     /// Make the move that the `IngressDecl` `route` leads to, for a request whose signature held.
     Hook { route: str, move_name: str, req_id: Option<str>, inputs: str },
     /// Make the move that record `sender` of the automaton `from_app` asks for, or is heard to have made. `key` is
-    /// the message's own, and `hops` is through how many subscriptions it came about.
-    Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str, hops: u64 = 0 },
+    /// the message's own, `hops` is through how many subscriptions it came about, and `origin` who began what led to it.
+    Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str, hops: u64 = 0, origin: temper_ir.Origin = temper_ir.Origin {} },
     /// With `brief`, what the record waits for is left out.
     Read { caller: Caller, brief: bool = false },
     /// The whole log, oldest first.

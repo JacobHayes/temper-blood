@@ -30,6 +30,9 @@ pub enum EachKind {
 @derive(Copy, Eq, Hash, Show)
 pub enum Bound { Item(ExprId), Total(ExprId) }
 
+@derive(Copy, Eq, Hash, Show)
+pub enum OriginPart { Person, Agent, Kind }
+
 /// One step of an expression. `RowField` and `RowStatus` read the record before the move;
 /// `Old*` and `New*` are a step rule's record before and after it. `CtxActingFor` is the person
 /// behind the caller if there is one, and `CtxUser` is that person or no value at all.
@@ -53,6 +56,8 @@ pub enum ExprNode {
     CtxSenderApp,
     /// The name of the agent that makes the move, or "" if no agent does.
     CtxAgentName,
+    /// Who began what led to the move, as `Ctx.began` has them: the person or nobody, or the agent's name or kind, "" if none.
+    CtxOrigin(OriginPart),
     /// The id of a record this move makes, which the kernel makes up. Only a follow-on's target may read it.
     CtxMintedId,
     CtxCauseIs(Cause),
@@ -163,7 +168,7 @@ pub fn ExprNode.operands(n: ExprNode) -> Vec<ExprId> {
     match n {
         .Lit(_) | .RowField(_) | .RowStatus | .InputField(_) | .OldField(_) | .OldStatus | .NewField(_) | .NewStatus | .ChildRows { .. }
         | .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } => [],
-        .CtxActingFor | .CtxUser | .CtxNow | .CtxOwnId | .CtxSender | .CtxSenderApp | .CtxAgentName | .CtxMintedId | .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => [],
+        .CtxActingFor | .CtxUser | .CtxNow | .CtxOwnId | .CtxSender | .CtxSenderApp | .CtxAgentName | .CtxOrigin(_) | .CtxMintedId | .CtxCauseIs(_) | .CtxIsPerson | .CtxIsAgent | .CtxAgentKindIs(_) => [],
         // What a parameter stands for is an operand of the node that binds it.
         .Local { .. } => [],
         .Unary { arg, .. } => [arg],

@@ -200,6 +200,17 @@ pub fn Principal.acting_for(p: Principal) -> Option<str> {
 @derive(Copy, Eq, Hash, Show)
 pub enum Cause { ByRequest, ByTimer, ByIntent, ByMessage, ByEffectAnswer }
 
+/// Who the first move was made by, of the moves that led to this one: the person, and the agent's name and kind
+/// if an agent made it for them. Each is "" if there is none. It says who began it and nothing else: no rule reads it.
+@derive(Eq, Hash, Show)
+pub struct Origin {
+    pub person: str = "",
+    pub agent: str = "",
+    pub kind: str = "",
+}
+
+pub fn Origin.is_empty(o: Origin) -> bool { o.person.is_empty() && o.agent.is_empty() }
+
 /// What a guard, an update and a policy read besides the row and the input. `now_ms` is the
 /// commit's own time, and `own_id` the id of the record the move is on.
 @derive(Eq, Hash, Show)
@@ -226,4 +237,16 @@ pub struct Ctx {
     /// The caller as whoever let them in wrote them down, before anything they were granted. A timer or an effect of
     /// this move keeps it, so that what they hold is asked again when it goes on.
     pub said: str = "",
+    /// Who began what led to this move, if another automaton, a timer or an effect makes it. A person's or an agent's
+    /// own move is begun by them, whatever this says: `began` is the one to ask.
+    pub origin: Origin = Origin {},
+}
+
+/// Who began what led to this move: the caller, if a person or an agent, or else whoever began the move that set it off.
+pub fn Ctx.began(ctx: Ctx) -> Origin {
+    match ctx.principal {
+        .Person(name) => Origin { person: name.clone() },
+        .Agent { actor, acting_for, kind } => Origin { person: acting_for.clone(), agent: actor.clone(), kind: kind.clone() },
+        _ => ctx.origin.clone(),
+    }
 }
