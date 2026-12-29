@@ -1,0 +1,134 @@
+/// Passkeys, with a device that these tests play: what it signs lets its person in, and nothing else does.
+namespace temper_gateway
+
+/// A device that holds one passkey.
+priv struct Device { id: Vec<u8>, secret: [u8; 32], bits: u8 = 5 }
+
+priv fn device(seed: u8) -> Device { Device { id: [seed, 2, 3, 4], secret: std.crypto.sha256([seed]) } }
+
+priv fn Device.said(d: Device, host: str, bits: u8) -> Vec<u8> {
+    let data: Vec<u8> = [b for b in std.crypto.sha256(std.bytes.of_str(host))]
+    data.push(bits)
+    for _ in 0..4 { data.push(0) }
+    data
+}
+
+priv fn page_says(kind: str, challenge: str, origin: str) -> Vec<u8> { std.bytes.of_str("{\"type\":\"$kind\",\"challenge\":\"$challenge\",\"origin\":\"$origin\",\"crossOrigin\":false}") }
+
+/// The body that makes a passkey of the device's a way in.
+priv fn Device.adds(d: Device, host: str, origin: str, challenge: str) -> str {
+    let data = d.said(host, d.bits | 0x40)
+    for _ in 0..16 { data.push(0) }
+    data.push(0)
+    data.push(d.id.len().to_u8())
+    for b in d.id { data.push(b) }
+    let point = std.bytes.Bytes.new()
+    tls.p256_public(d.secret, mut point)
+    for b in COSE_X { data.push(b) }
+    for b in point.view_of()[1..33] { data.push(b) }
+    for b in COSE_Y { data.push(b) }
+    for b in point.view_of()[33..65] { data.push(b) }
+    "{\"add\":true,\"title\":\"Pocket\",\"client_data\":\"${wrapped(page_says("webauthn.create", challenge, origin))}\",\"auth_data\":\"${wrapped(data)}\"}"
+}
+
+/// The body that signs in with it.
+priv fn Device.signs(d: Device, host: str, origin: str, challenge: str) -> str {
+    let data = d.said(host, d.bits)
+    let page = page_says("webauthn.get", challenge, origin)
+    let over = data.clone()
+    for b in std.crypto.sha256(page) { over.push(b) }
+    let signature = tls.ecdsa_p256_sign(d.secret, std.crypto.sha256(over))
+    "{\"id\":\"${wrapped(d.id)}\",\"client_data\":\"${wrapped(page)}\",\"auth_data\":\"${wrapped(data)}\",\"signature\":\"${wrapped(signature)}\"}"
+}
+
+priv fn page_request(origin: str, body: str) -> Request {
+    let at = std.text.find(origin, "//") catch { std.NotFound => 0 }
+    Request { method: "POST", path: "/auth/passkey", query: "", headers: [("Host", origin[at + 2..origin.len()].clone()), ("Origin", origin.clone())], body: std.bytes.of_str(body), keep_alive: true }
+}
+
+/// A challenge of the gateway's for a page of this address.
+priv fn challenge_for(mut g: Gateway, origin: str, now: u64) -> str needs { std.sys.Random } {
+    let answer = g.offer_challenge(page_request(origin, ""), now)
+    let text = std.Vec.to_str(answer.body) ?? ""
+    let doc = read(text)
+    text_in(doc.root(), "challenge") ?? ""
+}
+
+test "passkeys are for pages with a name that came over TLS, or from this machine" {
+    assert passkey_host(page_request("https://home.test", "")) == .Some("home.test")
+    assert passkey_host(page_request("https://home.test:8443", "")) == .Some("home.test")
+    assert passkey_host(page_request("http://localhost:18730", "")) == .Some("localhost")
+    assert passkey_host(page_request("http://home.test", "")) == .None
+    let r = page_request("https://home.test", "")
+    r.headers = [("Host", "other.test"), ("Origin", "https://home.test")]
+    assert passkey_host(r) == .None
+    r.headers = [("Host", "home.test")]
+    assert passkey_host(r) == .None
+}
+
+priv const HOME: str = "https://home.test"
+priv const KEYED: str = r#"{"passkeys":true,"proxies":[],"direct":false}"#
+
+test "a passkey that a person made lets them in, with a challenge that is used once" {
+    provide { std.tasks.PoolTasks, std.sys.Host, std.os.Libc } {
+        let g = roled_gateway("")?
+        defer Gateway.close(move g)
+        let mine = device(1)
+        let other = device(2)
+        let c = [challenge_for(mut g, HOME, NOW), challenge_for(mut g, HOME, NOW), challenge_for(mut g, HOME, NOW)]
+        let adding = g.passkey_ask(.Some("p-ada"), page_request(HOME, mine.adds("home.test", HOME, c[0])), NOW)
+        assert adding is .Ok(add) && add is .AddKey { person, title, .. } && person == "p-ada" && title == "Pocket"
+        let signing = g.passkey_ask(.None, page_request(HOME, mine.signs("home.test", HOME, c[1])), NOW)
+        // The same again is not good, though all of it is well signed.
+        assert g.passkey_ask(.None, page_request(HOME, mine.signs("home.test", HOME, c[1])), NOW).is_err()
+        // One that says it is the first, and signs with a key of its own.
+        let posing = Device { id: mine.id.clone(), ..other }
+        let false_one = g.passkey_ask(.None, page_request(HOME, posing.signs("home.test", HOME, c[2])), NOW)
+        assert signing is .Ok(_) && false_one is .Ok(_)
+        if adding is .Ok(add) && signing is .Ok(sign) && false_one is .Ok(pose) {
+            let here = Whence {}
+            let ends = ways_found(KEYED, [], [(here.clone(), sign.clone()), (here.clone(), add.clone()), (here.clone(), sign.clone()), (here.clone(), pose.clone())])?
+            assert is_no(ends[0], "not_linked") && ends[1] is .Said { .. } && is_no(ends[3], "bad_passkey")
+            assert ends[2] is .SignedIn { person, via } && person == "p-ada" && via.provider == "passkey" && via.title == "Pocket"
+            // A server that has them off takes neither.
+            let off = ways_found("{}", [], [(here.clone(), add.clone()), (here.clone(), sign.clone())])?
+            assert off.all({ end => is_no(end, "way_is_off") })
+        }
+    }
+}
+
+test "a passkey counts for its own host and page, in time, from a device that knew who was there" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway("")?
+        defer Gateway.close(move g)
+        let mine = device(1)
+        let good = challenge_for(mut g, HOME, NOW)
+        let late = challenge_for(mut g, HOME, NOW - CHALLENGE_SECS)
+        for (name, body) in [
+            ("another host", mine.signs("evil.test", HOME, good)),
+            ("late", mine.signs("home.test", HOME, late)),
+            ("nobody's challenge", mine.signs("home.test", HOME, "AAAA")),
+            ("nobody was known", Device { bits: 1, ..device(1) }.signs("home.test", HOME, challenge_for(mut g, HOME, NOW))),
+            ("nobody was there", Device { bits: 4, ..device(1) }.signs("home.test", HOME, challenge_for(mut g, HOME, NOW))),
+            ("another page", mine.signs("home.test", "https://evil.test", challenge_for(mut g, HOME, NOW))),
+            ("not an object", "[]"),
+            ("nothing", "{}"),
+        ] {
+            std.test.assert_eq(name, g.passkey_ask(.None, page_request(HOME, body), NOW).is_err(), true)
+        }
+        // One that is for signing in makes no new way in, and nobody makes one who is not signed in.
+        let c = challenge_for(mut g, HOME, NOW)
+        assert g.passkey_ask(.None, page_request(HOME, mine.adds("home.test", HOME, c)), NOW).is_err()
+        let turned = mine.signs("home.test", HOME, challenge_for(mut g, HOME, NOW)).replace("{\"id\"", "{\"add\":true,\"id\"")
+        assert g.passkey_ask(.Some("p-ada"), page_request(HOME, turned), NOW).is_err()
+    }
+}
+
+test "the challenges that wait are never too many" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway("")?
+        defer Gateway.close(move g)
+        for _ in 0..CHALLENGES_MAX + 5 { let _ = challenge_for(mut g, HOME, NOW) }
+        assert g.challenges.len() == CHALLENGES_MAX
+    }
+}

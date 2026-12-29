@@ -1,0 +1,130 @@
+/// Passkeys: what a browser sends when a person makes one or signs in with it (WebAuthn), and whether it is good.
+///
+/// The key signs a challenge that this gateway made up a moment before, for one host name alone, after the device has
+/// seen that its person is there and who they are. So a page of another address gets nothing that counts here, and
+/// what was sent once counts once. Which make of device it is, a passkey may say, and nobody asks.
+namespace temper_gateway
+
+priv const PASSKEY: str = "passkey"
+
+/// How long a challenge is good for, and how many may wait. The oldest goes first.
+priv const CHALLENGE_SECS: u64 = 300
+priv const CHALLENGES_MAX: u64 = 1_024
+
+pub struct Challenge { pub text: str, pub until: u64 }
+
+/// A new passkey: its id, and its public key as an uncompressed point in hex.
+@derive(Eq, Show)
+pub struct NewKey { pub id: str, pub key: str }
+
+/// A signature of a passkey's, and what it is over.
+@derive(Eq, Show)
+pub struct PasskeySign { pub id: str, pub over: Vec<u8>, pub signature: Vec<u8> }
+
+/// The bits of what an authenticator says of itself: somebody was there, it knew them, and a new key follows.
+priv const PRESENT: u8 = 0x01
+priv const VERIFIED: u8 = 0x04
+priv const HAS_KEY: u8 = 0x40
+
+/// The host of a page that passkeys work on: one that came over TLS, or from this machine itself. `.None` for any other,
+/// and for a request that no page of this address sent.
+fn passkey_host(r: Request) -> Option<str> {
+    let origin = r.header("Origin")?
+    if !is_from_here(r) { return .None }
+    let is_tls = origin.starts_with("https://")
+    let at: u64 = if is_tls { 8 } else { 7 }
+    let rest: str = origin[at..origin.len()].clone()
+    let end = std.text.find(rest, ":") catch { std.NotFound => rest.len() }
+    let host: str = rest[0..end].clone()
+    if host.is_empty() || !is_tls && host != "localhost" { .None } else { .Some(host) }
+}
+
+/// The challenge that a browser's `client_data` answers, if it is of this kind and of a page of this origin.
+fn challenge_in(client_data: Vec<u8>, kind: str, origin: str) -> Option<str> {
+    let doc = std.json.Doc.parse_bytes(client_data) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    if text_in(root, "type")? != kind || text_in(root, "origin")? != origin { return .None }
+    // A page of another address had it in a frame.
+    if root.get("crossOrigin") is .Some(said) && said.as_bool() != .Some(false) { return .None }
+    text_in(root, "challenge")
+}
+
+/// Whether what the authenticator says is for this host, from a device that knew who was there.
+priv fn is_for(auth_data: Vec<u8>, host: str) -> bool {
+    if auth_data.len() < 37 { return false }
+    let digest = std.crypto.sha256(std.bytes.of_str(host))
+    for i in 0..32u64 { if auth_data[i] != digest[i] { return false } }
+    auth_data[32] & PRESENT != 0 && auth_data[32] & VERIFIED != 0
+}
+
+/// What comes before the two halves of a P-256 key in COSE, and between them: a map of five, in the one order that an
+/// authenticator writes it.
+priv const COSE_X: [u8; 10] = [0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]
+priv const COSE_Y: [u8; 3] = [0x22, 0x58, 0x20]
+
+/// The new passkey in what the authenticator says, if it is one for this host with a key that can be checked.
+fn new_key_in(auth_data: Vec<u8>, host: str) -> Option<NewKey> {
+    if !is_for(auth_data, host) || auth_data[32] & HAS_KEY == 0 || auth_data.len() < 55 { return .None }
+    let size = auth_data[53].to_u64() * 256 + auth_data[54].to_u64()
+    let at = 55 + size
+    if size == 0 || size > 1_023 || auth_data.len() < at + 77 { return .None }
+    for i in 0..10u64 { if auth_data[at + i] != COSE_X[i] { return .None } }
+    for i in 0..3u64 { if auth_data[at + 42 + i] != COSE_Y[i] { return .None } }
+    let point: Vec<u8> = [0x04]
+    for b in auth_data.slice(at + 10, at + 42) { point.push(b) }
+    for b in auth_data.slice(at + 45, at + 77) { point.push(b) }
+    if !tls.ec_point_valid(.P256, point) { return .None }
+    .Some(NewKey { id: wrapped(auth_data.slice(55, at)), key: std.enc.hex_str(point.view_of()) })
+}
+
+/// What a sign-in with a passkey signed, if it is for this host.
+fn signed_in_with(id: str, auth_data: Vec<u8>, client_data: Vec<u8>, signature: Vec<u8>, host: str) -> Option<PasskeySign> {
+    if id.is_empty() || id.len() > 1_400 || !is_for(auth_data, host) { return .None }
+    let over = auth_data.clone()
+    for b in std.crypto.sha256(client_data) { over.push(b) }
+    .Some(PasskeySign { id: id.clone(), over, signature: signature.clone() })
+}
+
+/// Whether the key, as a way in keeps it, made this signature.
+fn is_signed_by(s: PasskeySign, key: str) -> bool {
+    let point = std.enc.hex_decode_vec(key) catch { std.Malformed { .. } => return false }
+    !point.is_empty() && (try tls.ecdsa_verify(.P256, point, std.crypto.sha256(s.over), s.signature)).is_ok()
+}
+
+// ---- What the loop does
+
+/// What a browser sends. The parts that are bytes are in base64url, as WebAuthn's own JSON has them.
+@derive(std.Json)
+priv struct PasskeyBody { add: bool = false, title: str = "", id: str = "", client_data: str = "", auth_data: str = "", signature: str = "" }
+
+/// A challenge for a browser to have signed, and the host that a passkey made here is for.
+fn Gateway.offer_challenge(mut g: Gateway, r: Request, now: u64) -> Answer needs { std.sys.Random } {
+    let .Some(host) = passkey_host(r) else { return coded(400, "no_passkeys_here", "passkeys need an https address with a name") }
+    let fresh = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => return Answer.refuse(502, "this machine has no random numbers") }
+    let text = wrapped(fresh)
+    g.challenges = g.challenges.filter({ c => c.until > now })
+    if g.challenges.len() >= CHALLENGES_MAX { g.challenges = g.challenges.slice(1, g.challenges.len()) }
+    g.challenges.push(Challenge { text: text.clone(), until: now + CHALLENGE_SECS })
+    Answer.json(200, object([("challenge", std.json.encode(text)), ("host", std.json.encode(host))]))
+}
+
+/// What a request with a passkey asks for, or the answer that turns it away. Its challenge is used up either way.
+fn Gateway.passkey_ask(mut g: Gateway, known: Option<str>, r: Request, now: u64) -> Result<WayAsk, Answer> {
+    let bad = coded(400, "bad_passkey", "this passkey's answer is not good here. Try once more")
+    let (.Some(host), .Some(origin)) = (passkey_host(r), r.header("Origin")) else { return .Err(coded(400, "no_passkeys_here", "passkeys need an https address with a name")) }
+    let body: PasskeyBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(bad) }
+    let (.Some(client_data), .Some(auth_data)) = (unwrapped(body.client_data), unwrapped(body.auth_data)) else { return .Err(bad) }
+    let .Some(text) = challenge_in(client_data, if body.add { "webauthn.create" } else { "webauthn.get" }, origin) else { return .Err(bad) }
+    let is_ours = g.challenges.any({ c => c.text == text && c.until > now })
+    g.challenges = g.challenges.filter({ c => c.text != text && c.until > now })
+    if !is_ours { return .Err(coded(400, "late_passkey", "that took too long. Try once more")) }
+    if body.add {
+        let .Some(person) = known else { return .Err(Answer.refuse(401, "sign in first")) }
+        let .Some(key) = new_key_in(auth_data, host) else { return .Err(bad) }
+        let title = body.title.trim()
+        return .Ok(.AddKey { person: person.clone(), key, title: if title.is_empty() || title.len() > 80 { "Passkey" } else { title.clone() }, host })
+    }
+    let .Some(signature) = unwrapped(body.signature) else { return .Err(bad) }
+    let .Some(signed) = signed_in_with(body.id, auth_data, client_data, signature, host) else { return .Err(bad) }
+    .Ok(.Passkey { signed, host })
+}

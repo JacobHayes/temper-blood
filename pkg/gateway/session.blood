@@ -201,7 +201,7 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             }
             g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r), if known.is_some() { g.via_of(r) } else { .None }), r.keep_alive)
         },
-        "offers" | "tailscale" | "drop" => g.serve_way(i, what, known, r),
+        "offers" | "tailscale" | "passkey" | "passkey-options" | "drop" => g.serve_way(i, what, known, r),
         "leave" => g.reply_to(conn, Answer { headers: [("Cache-Control", "no-store"), if g.config.sessions.ways.is_some() { cookie_for(OUT, g.config.sessions.session_secs, is_over_tls(r)) } else { cookie_for("", 0, is_over_tls(r)) }], ..Answer.json(200, "{\"ok\":true}") }, r.keep_alive),
         "token" => {
             let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }

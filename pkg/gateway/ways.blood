@@ -11,7 +11,7 @@ namespace temper_gateway
 /// The type of record that ties one outside identity to a person, and the record that says which ways are on.
 ///
 /// The first has `who`, `provider`, `subject`, `title`, `key` and `host`, and the moves `link`, `link_again` for one that
-/// was ended, and `end`. The second has `proxies`, `direct` and `owner`.
+/// was ended, and `end`. The second has `passkeys`, `proxies`, `direct` and `owner`.
 @derive(Eq, Show)
 pub struct WaysRule { pub kind: Kind, pub settings: str, pub settings_id: str }
 
@@ -47,6 +47,10 @@ pub enum WayAsk {
     Offers { person: Option<str> },
     /// Sign in with what a proxy or Tailscale itself says. With `person` make it a way in of theirs instead.
     Tailscale { person: Option<str> },
+    /// Make a new passkey a way in of this person's.
+    AddKey { person: str, key: NewKey, title: str, host: str },
+    /// Sign in with a passkey, if the one it names made this signature.
+    Passkey { signed: PasskeySign, host: str },
     /// Take one way in away from this person.
     Drop { person: str, way: str },
 }
@@ -80,7 +84,7 @@ priv struct NoWay { status: u64, code: str, why: str }
 
 /// What the settings' record says.
 @derive(Eq, Show)
-pub struct WaysOn { proxies: Vec<str> = [], direct: bool = false, owner: Option<str> = .None }
+pub struct WaysOn { passkeys: bool = false, proxies: Vec<str> = [], direct: bool = false, owner: Option<str> = .None }
 
 pub fn WaysOn.has_tailscale(s: WaysOn) -> bool { s.direct || !s.proxies.is_empty() }
 
@@ -185,6 +189,18 @@ priv fn find_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> Way
             let .Some(theirs) = its.who else { fail NoWay { status: 403, code: "not_linked", why: "${who.subject} on Tailscale is nobody's way in here yet" } }
             .SignedIn { person: theirs, via: Via { way, provider: who.provider, title: its.title } }
         },
+        .AddKey { person, key, title, host } => {
+            if !on.passkeys { fail NO_PASSKEYS }
+            link_way(shapes, base, e, person, Outsider { provider: PASSKEY, subject: key.id.clone(), name: title.clone() }, title, key.key, host)?
+        },
+        .Passkey { signed, host } => {
+            if !on.passkeys { fail NO_PASSKEYS }
+            let way = way_id(PASSKEY, signed.id)
+            let its = way_fields(shapes, base, e, way)?
+            let .Some(person) = its.who else { fail NoWay { status: 403, code: "not_linked", why: "this passkey is nobody's way in here" } }
+            if its.host != host || !is_signed_by(signed, its.key) { fail NoWay { status: 403, code: "bad_passkey", why: "this passkey's answer is not good here" } }
+            .SignedIn { person, via: Via { way, provider: PASSKEY, title: its.title } }
+        },
         .Drop { person, way } => {
             let mine = ways_of(base, e, person)?
             if !mine.any({ w => w.0 == way }) { fail NoWay { status: 404, code: "no_such_way", why: "this is no way in of yours" } }
@@ -196,8 +212,10 @@ priv fn find_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> Way
     }
 }
 
+priv const NO_PASSKEYS: NoWay = NoWay { status: 404, code: "way_is_off", why: "this server takes no passkeys" }
+
 /// Whether a way in of this provider lets anybody in now.
-pub fn WaysOn.allows(s: WaysOn, provider: str) -> bool { provider == TAILSCALE && s.has_tailscale() }
+pub fn WaysOn.allows(s: WaysOn, provider: str) -> bool { if provider == PASSKEY { s.passkeys } else { provider == TAILSCALE && s.has_tailscale() } }
 
 /// Who Tailscale says this is, if these settings believe it: a trusted proxy's headers, or its own program on this
 /// machine when they came here straight.
@@ -216,7 +234,7 @@ priv fn offers(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, on: Ways
         let linked = if its.who.is_none() { "nobody" } else if its.who == person { "you" } else { "other" }
         you = object([("provider", std.json.encode(who.provider)), ("subject", std.json.encode(who.subject)), ("name", std.json.encode(who.name)), ("linked", std.json.encode(linked))])
     }
-    let members: Vec<(str, str)> = [("tailscale", "${on.has_tailscale()}"), ("you", you)]
+    let members: Vec<(str, str)> = [("passkeys", "${on.passkeys}"), ("tailscale", "${on.has_tailscale()}"), ("you", you)]
     if person.is_some() && person == on.owner {
         let straight = e.whence.is_askable()
         let who = if straight { whois(e.socket, e.whence.peer ?? 0) } else { e.whence.claimed() }
@@ -270,7 +288,7 @@ priv fn ways_on(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> Ways
 pub fn WaysOn.read(fields: str) -> WaysOn {
     let doc = read(fields)
     let root = doc.root()
-    let on = WaysOn { direct: root.get("direct") is .Some(said) && said.as_bool() == .Some(true) }
+    let on = WaysOn { passkeys: root.get("passkeys") is .Some(said) && said.as_bool() == .Some(true), direct: root.get("direct") is .Some(said) && said.as_bool() == .Some(true) }
     if root.get("owner") is .Some(owner) { on.owner = user_in(owner) }
     if root.get("proxies") is .Some(all) && all.is_array() {
         let each = all.elems()
@@ -367,10 +385,19 @@ fn whois_in(answer: str) -> Option<Outsider> {
 @derive(std.Json)
 priv struct WayBody { add: bool = false, way: str = "" }
 
-/// The three paths of `--ways-in`, and what a browser without a session is known as.
+/// The paths of `--ways-in`, and what a browser without a session is known as.
 fn Gateway.serve_way(mut g: Gateway, i: u64, what: str, known: Option<str>, r: Request) needs { Loop } {
     let conn = g.conns[i].token
     if g.config.sessions.ways.is_none() { g.reply_to(conn, Answer.refuse(404, "this gateway has no other ways to sign in"), r.keep_alive); return }
+    let now = wall_ms() / 1_000
+    if what == "passkey-options" { g.reply_to(conn, g.offer_challenge(r, now), r.keep_alive); return }
+    if what == "passkey" {
+        match g.passkey_ask(known, r, now) {
+            .Ok(ask) => g.ask_way(i, ask.clone(), r),
+            .Err(answer) => g.reply_to(conn, answer, r.keep_alive),
+        }
+        return
+    }
     let body: WayBody = if r.body.is_empty() { WayBody {} } else { std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => { g.reply_to(conn, Answer.refuse(400, "the body should be a JSON object"), r.keep_alive); return } } }
     let ask: WayAsk = match what {
         "offers" => .Offers { person: known.clone() },

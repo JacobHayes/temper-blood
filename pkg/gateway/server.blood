@@ -196,6 +196,8 @@ pub linear struct Gateway {
     priv live: Live,
     /// Keys that wait to be fetched with a code, each once.
     priv codes: Vec<KeyCode>,
+    /// What passkeys are to sign, each once.
+    priv challenges: Vec<Challenge>,
     priv troubles: Vec<str>,
 }
 
@@ -230,6 +232,7 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
         own_secs: 0,
         live: Live {},
         codes: [],
+        challenges: [],
         troubles: [],
     }
 }
