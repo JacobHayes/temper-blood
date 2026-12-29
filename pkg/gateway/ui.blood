@@ -57,6 +57,8 @@ priv fn last_part(name: str) -> str { name[(std.text.rfind(name, "/") catch { st
 /// What a file is, by the end of its name.
 pub fn media_type(name: str) -> str {
     let file = last_part(name)
+    // Apple asks for this one by a name without an ending, and takes it as JSON alone.
+    if file == "apple-app-site-association" { return "application/json" }
     let dot = std.text.rfind(file, ".") catch { std.NotFound => return "application/octet-stream" }
     for (ending, kind) in MEDIA_TYPES { if is_same(file[dot + 1..file.len()], ending) { return kind.clone() } }
     "application/octet-stream"

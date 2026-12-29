@@ -87,6 +87,7 @@ test "files are told apart by their names" {
         ("x.webmanifest", "application/manifest+json"),
         ("x.png", "image/png"),
         ("x.json", "application/json"),
+        ("apple-app-site-association", "application/json"),
         ("x.woff2", "font/woff2"),
         ("a.b/x", "application/octet-stream"),
     ]
