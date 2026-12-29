@@ -130,8 +130,16 @@ pub struct AgentAsk { pub person: str = "", pub tenant: str = "", pub apps: Vec<
 /// Whether it names a tenant, an agent and some automatons, as an ask has to.
 priv fn AgentAsk.is_whole(ask: AgentAsk) -> bool {
     // A key for the whole tenant names no automatons: they are whichever it has when it is used.
-    !ask.person.is_empty() && is_id(ask.tenant) && is_id(ask.agent) && ask.apps.is_empty() == ask.wide && ask.apps.len() <= AGENT_APPS_MAX && ask.apps.all({ app => is_id(app) })
+    !ask.person.is_empty() && is_id(ask.tenant) && is_id(ask.agent) && ask.apps.is_empty() == ask.wide && ask.apps.len() <= AGENT_APPS_MAX && ask.apps.all({ app => is_theirs(app) })
         && ask.moves.len() <= AGENT_MOVES_MAX && ask.moves.all({ one => ask.move_at(one).is_some() })
+}
+
+/// Whether a tenant's agent can be given a token for this automaton: one of the tenant, by its name, or one that the install
+/// has for everyone, as `system/<name>`. What it may do in that one is for its policy to say, which takes no role of the
+/// person's in their tenant for one there.
+priv fn is_theirs(app: str) -> bool {
+    let (tenant, name) = sides_of(app)
+    is_id(name) && (tenant.is_empty() && !app.contains("/") || tenant == SYSTEM)
 }
 
 /// The ask with the moves it gave as `only_moves`, the claim's own name, among its `moves`.
@@ -141,11 +149,11 @@ priv fn AgentAsk.narrowed(ask: AgentAsk) -> AgentAsk {
     AgentAsk { moves, only_moves: [], ..ask.clone() }
 }
 
-/// The automaton that `one` of its moves is of, and the rest of it: `app/Record.move`, for an automaton it names.
+/// The automaton that `one` of its moves is of, and the rest of it: `app/Record.move`, for an automaton as it names it.
 priv fn AgentAsk.move_at(ask: AgentAsk, one: str) -> Option<(str, str)> {
     let parts: Vec<str> = [part.clone() for part in one.split("/")]
-    if parts.len() != 2 { return .None }
-    let (app, rest) = (parts[0].clone(), "/${parts[1]}")
+    if parts.len() < 2 { return .None }
+    let (app, rest) = (std.text.join(parts.slice(0, parts.len() - 1), "/"), "/${parts[parts.len() - 1]}")
     if one.len() > 200 || rest.len() < 4 || !rest.contains(".") || !ask.apps.contains(app) { return .None }
     .Some((app, rest))
 }
@@ -369,6 +377,12 @@ priv fn coded(status: u64, code: str, why: str) -> Answer { Answer.json(status, 
 priv fn says_more(token: str) -> Vec<(str, str)> {
     let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return [] }
     members_of(doc.root()).filter({ m => !(m.0 is "iss" | "aud" | "sub" | "exp" | "iat") })
+}
+
+/// Whether a record stands behind this token, which ends it whenever that record says so.
+fn is_delegated(token: str) -> bool {
+    let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return false }
+    doc.root().get("delegation_in").is_some()
 }
 
 /// The record that stands behind an agent's key, or `.None` for a token that is no such key.

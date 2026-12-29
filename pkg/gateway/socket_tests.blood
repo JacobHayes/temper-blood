@@ -11,6 +11,10 @@ priv struct PlayedTemper {
     kept_from: Vec<str> = [],
     /// Who Temper has no such record for, which a read says as the record being none.
     none_for: Vec<str> = [],
+    /// Whom Temper tells no to everything, and what it says then.
+    out: Vec<str> = [],
+    out_status: u64 = 401,
+    out_code: str = "delegation_ended",
 }
 
 priv fn PlayedTemper.reader_of(t: PlayedTemper, token: str) -> str needs { std.sys.Clock } { t.issuer.verify(token, wall_ms() / 1_000) ?? "nobody" }
@@ -20,11 +24,13 @@ priv fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { st
     match errand {
         .Read { token, .. } => {
             let who = t.reader_of(token)
+            if t.out.contains(who) { return .Refused { status: t.out_status, body: "{\"code\":\"${t.out_code}\"}" } }
             if t.none_for.contains(who) { return .Seen { snapshot: Snapshot { position: 0, body: "null" } } }
             if t.kept_from.contains(who) { refused } else { .Seen { snapshot: Snapshot { position: t.position, body: "{\"shown_to\":\"$who\"}" } } }
         },
         .Pass { path, headers, .. } => {
             let who = t.reader_of(if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() })
+            if t.out.contains(who) { return .Passed { status: t.out_status, kind: "application/json", body: std.bytes.of_str("{\"code\":\"${t.out_code}\"}") } }
             if t.kept_from.contains(who) || !path.contains("set=Task") { return .Passed { status: 403, kind: "application/json", body: std.bytes.of_str("{\"code\":\"not_allowed\"}") } }
             let rows = if path.contains("after=${t.position}") { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
             .Passed { status: 200, kind: "application/json", body: std.bytes.of_str("{\"rows\":[$rows],\"after\":${t.position}}") }
@@ -64,11 +70,12 @@ priv fn played_turns(mut g: Gateway, t: PlayedTemper, orders: std.sync.Channel<O
 }
 
 /// Open a socket on the record as `subject`, whose token lasts `secs`.
-priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> std.os.Fd needs { Loop } fails { std.sys.IoError } { socket_of(g, t.issuer.sign("home", subject, wall_ms() / 1_000, secs))? }
+
+priv fn socket_of(g: Gateway, token: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
-    let token = t.issuer.sign("home", subject, wall_ms() / 1_000, secs)
     played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1?token=$token HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
     fd
 }
@@ -214,5 +221,53 @@ test "a socket follows the records of a type, as Temper lists them for its own c
         let _ = played_turns(mut g, t, orders, done, viewer, "", 300)?
         t.position = 3
         assert !played_turns(mut g, t, orders, done, viewer, "\"after\":3", 600)?.text.contains("\"CHANGES\"")
+    }
+}
+
+test "a socket is let go of once Temper takes its caller's token no more, or has the automaton for them no more" {
+    provide { std.sys.Host } {
+        let said: Vec<(u64, str)> = [(401, "delegation_ended"), (403, "not_a_member"), (404, "no_such_automaton")]
+        for (status, code) in said {
+            let g = played_gateway()?
+            defer Gateway.close(move g)
+            let orders = std.sync.Channel.unbounded<Order>()
+            defer std.sync.Channel.release(move orders)
+            let done = std.sync.Channel.unbounded<Finished>()
+            defer std.sync.Channel.release(move done)
+            // The reader may read it, so only what this socket asks for itself says that it is over.
+            let t = PlayedTemper { issuer: issuer()?, out_status: status, out_code: code.clone() }
+            let key = t.issuer.sign_for("vera", "records", [("tenant", "\"home\""), ("delegation_in", "\"system/keys/Key/k1.who\"")], wall_ms() / 1_000, 600)
+            let theirs = socket_of(g, key)?
+            defer std.sys.Net.close_quiet(move theirs)
+            let other = played_socket(g, t, "lee", 600)?
+            defer std.sys.Net.close_quiet(move other)
+            assert played_turns(mut g, t, orders, done, theirs, "\"position\":1,", 5_000)?.closed.is_none()
+            assert played_turns(mut g, t, orders, done, other, "\"position\":1,", 5_000)?.closed.is_none()
+
+            t.out = ["vera"]
+            let ended = played_turns(mut g, t, orders, done, theirs, "", 5_000)?
+            std.test.assert_eq("closed after $code", ended.closed, .Some(1008))
+            assert ended.text.contains("\"status\":$status")
+            t.position = 2
+            assert played_turns(mut g, t, orders, done, other, "\"position\":2,", 5_000)?.closed.is_none()
+        }
+    }
+}
+
+test "a socket of an automaton that is not there yet stays, and is shown the record once it is" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, out: ["temper-gateway", "vera"], out_status: 404, out_code: "no_such_automaton" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let viewer = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move viewer)
+        let early = played_turns(mut g, t, orders, done, viewer, "\"SNAPSHOT\"", 5_000)?
+        assert early.text.contains("\"data\":null") && early.closed.is_none()
+        t.out = []
+        assert played_turns(mut g, t, orders, done, viewer, "\"position\":1,", 20_000)?.text.contains("\"position\":1,")
     }
 }

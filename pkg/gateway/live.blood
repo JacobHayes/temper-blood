@@ -1,11 +1,11 @@
 /// Automatons that come and change while this gateway runs, for `--dynamic`.
 ///
-/// It asks Temper again and again which automatons there are. When one has another version or another page, the
+/// It asks Temper which automatons there are, and Temper holds the question until that changes. When one has another version or another page, the
 /// people who have it open are told on the sockets they have. What browsers ask of `/api` goes on to
 /// Temper as it came, and Temper decides who may do it.
 namespace temper_gateway
 
-/// How often Temper is asked. A change that is made through this gateway is looked for at once.
+/// How soon Temper is asked again if it does not hold the question.
 priv const LOOK_MS: u64 = 1_500
 
 /// An automaton, as Temper's `/status` gives it. `surface` is the number of the page that Temper keeps for it, and 0 is
@@ -16,9 +16,9 @@ pub struct Automaton { pub tenant: str, pub name: str, pub version: u64, pub bun
 /// What Temper knows it by.
 pub fn Automaton.at(a: Automaton) -> str { "${a.tenant}/${a.name}" }
 
-/// What Temper runs. `said` is what else the answer has, each member as JSON.
+/// What Temper runs. `at` stands for all of it, if Temper says so, and `said` is what else the answer has, each member as JSON.
 @derive(Eq, Show)
-pub struct Status { pub said: Vec<(str, str)>, pub automatons: Vec<Automaton> }
+pub struct Status { pub at: Option<str> = .None, pub said: Vec<(str, str)>, pub automatons: Vec<Automaton> }
 
 /// What the loop knows of the automatons.
 pub struct Live {
@@ -27,6 +27,8 @@ pub struct Live {
     /// Something changed while Temper was being asked, so what it says may be older than that.
     priv again: bool = false,
     priv look_ms: u64 = 0,
+    /// When Temper was asked last.
+    priv asked_ms: u64 = 0,
 }
 
 /// The members of an object, each value as JSON.
@@ -59,7 +61,7 @@ pub fn Status.read(body: Vec<u8>) -> Option<Status> {
             said: members_of(one).filter { m => m.0 != "surface_version" },
         })
     }
-    .Some(Status { said: members_of(root).filter { m => m.0 != "automatons" }, automatons })
+    .Some(Status { at: text_in(root, "at"), said: members_of(root).filter { m => m.0 != "automatons" }, automatons })
 }
 
 /// Those that `old` has too, but not as they are now.
@@ -114,8 +116,12 @@ fn Gateway.look(mut g: Gateway) needs { std.sys.Clock } {
     if !g.config.dynamic || g.live.looking || elapsed_ms() < g.live.look_ms { return }
     g.live.looking = true
     g.live.again = false
+    g.live.asked_ms = elapsed_ms()
     let token = g.own_token(wall_ms() / 1_000)
-    g.ask(.Look { token }, .Look)
+    let after: Option<str> = if g.held < HELD_MAX { g.live.status.at.clone() } else { .None }
+    let is_held = after.is_some()
+    if is_held { g.held += 1 }
+    g.ask(.Look { token, after }, .Look { is_held })
 }
 
 fn Gateway.look_soon(mut g: Gateway) {
@@ -126,7 +132,10 @@ fn Gateway.look_soon(mut g: Gateway) {
 /// Take what Temper runs.
 fn Gateway.has_looked(mut g: Gateway, reply: Reply) needs { std.sys.Clock } {
     g.live.looking = false
-    g.live.look_ms = if g.live.again { 0 } else { elapsed_ms() + LOOK_MS }
+    let now = elapsed_ms()
+    // One that Temper held is asked again at once. One that it answered at once, with nothing new, is not.
+    let was_held = reply is .Found { status } && status.at.is_some() && (status.at != g.live.status.at || now >= g.live.asked_ms + LOOK_MS)
+    g.live.look_ms = if g.live.again { 0 } else { now + if was_held { HELD_MS } else { LOOK_MS } }
     if reply is .Found { status } { g.take_status(status) }
 }
 
@@ -228,7 +237,8 @@ fn Gateway.serve_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> boo
         return true
     }
     if parts.len() == 5 && parts[1] == "api" && parts[2] == "tenants" && parts[4] == "automatons" && is_id(parts[3]) {
-        let answer: Option<Answer> = if r.method == "POST" { g.construct(i, r, "/tenants/${parts[3]}/automatons") } else { .Some(Answer.refuse(405, "this path takes POST")) }
+        if r.method == "GET" { g.list(i, r, "/tenants/${parts[3]}/status"); return true }
+        let answer: Option<Answer> = if r.method == "POST" { g.construct(i, r, "/tenants/${parts[3]}/automatons") } else { .Some(Answer.refuse(405, "this path takes GET or POST")) }
         if answer is .Some(said) { g.reply_to(g.conns[i].token, said, r.keep_alive) }
         return true
     }
@@ -258,9 +268,7 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     if !writes && r.method != "GET" && !(kept && r.method == "DELETE") && !files { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
     if parts.len() == 3 {
         if !writes {
-            // Which automatons there are is Temper's to say to each caller, so it is asked as whoever asks.
-            g.conns[i].waiting = true
-            g.ask(.Pass { method: "GET", path: "/status", headers: passed_on(r), body: [], is_held: false }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive })
+            g.list(i, r, "/status")
             return .None
         }
         return g.construct(i, r, "/automatons")
@@ -289,17 +297,30 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     .None
 }
 
+/// Ask Temper which automatons there are, at this path of its own. That is Temper's to say to each caller, so it is asked as
+/// whoever asks, and holds the question if they say what they know already.
+priv fn Gateway.list(mut g: Gateway, i: u64, r: Request, path: str) {
+    let may_wait = r.query.contains("after=")
+    let is_held = may_wait && g.held < HELD_MAX
+    if is_held { g.held += 1 }
+    g.conns[i].waiting = true
+    g.ask(.Pass { method: "GET", path: asked_at(path, r.query, is_held || !may_wait), headers: passed_on(r), body: [], is_held }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive, is_held })
+}
+
+/// A path with its query. Where there is no room for one more question that Temper holds, it is told to answer now.
+priv fn asked_at(path: str, query: str, may_hold: bool) -> str {
+    let whole: str = if may_hold { query.clone() } else if query.is_empty() { "timeout_ms=0" } else { "$query&timeout_ms=0" }
+    if whole.is_empty() { path.clone() } else { "$path?$whole" }
+}
+
 priv fn Gateway.pass(mut g: Gateway, i: u64, r: Request, path: str, changes: bool) needs { std.sys.Clock } { g.pass_as(i, r, path, changes, false) }
 
 priv fn Gateway.pass_as(mut g: Gateway, i: u64, r: Request, path: str, changes: bool, is_page: bool) needs { std.sys.Clock } {
     g.conns[i].waiting = true
-    let query: str = r.query.clone()
-    let is_held = r.method == "GET" && path.ends_with("/tdata/$$events") && g.held < HELD_MAX
-    if is_held { g.held += 1 } else if path.ends_with("/tdata/$$events") {
-        // There is no room for one more that waits, so this one is told what there is now.
-        query = if query.is_empty() { "timeout_ms=0" } else { "$query&timeout_ms=0" }
-    }
-    let whole: str = if query.is_empty() { path.clone() } else { "$path?$query" }
+    let may_wait = path.ends_with("/tdata/$$events")
+    let is_held = r.method == "GET" && may_wait && g.held < HELD_MAX
+    if is_held { g.held += 1 }
+    let whole = asked_at(path, r.query, is_held || !may_wait)
     g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, is_page, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
 }
 

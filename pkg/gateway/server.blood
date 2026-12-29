@@ -68,7 +68,7 @@ priv enum Why {
     Tell { key: Key, subject: str },
     Board { conn: u64, board: u64, slug: str },
     /// To know which automatons there are.
-    Look,
+    Look { is_held: bool },
     /// To answer a request with what Temper says. After one that `changes` something, look again. With `is_page`
     /// the answer is a page that Temper keeps.
     Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool, is_page: bool },
@@ -82,7 +82,7 @@ priv enum Why {
     /// To use up a link that signs one more device in.
     Device { conn: u64, keep_alive: bool, over_tls: bool },
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
-    List { conn: u64, keep_alive: bool },
+    List { conn: u64, keep_alive: bool, is_held: bool },
 }
 
 // ---- What the loop holds
@@ -121,6 +121,8 @@ priv struct Socket {
     token: str,
     /// When that token ends, in seconds since 1970.
     until_secs: u64,
+    /// Whether a record stands behind that token, and so may end it sooner.
+    is_delegated: bool,
     reader: Reader,
     subs: Vec<Sub>,
     sets: Vec<SetSub>,
@@ -526,11 +528,12 @@ priv fn Gateway.read_as_reader(mut g: Gateway, key: Key, beyond: Option<u64>) ->
 priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
     let .Some(why) = g.asked.remove(n) else { return }
     let now = elapsed_ms()
+    let found = reply.or_no_record()
     match why {
         .Watch { key, serial, is_held } => {
             if is_held { g.held -= 1 }
             let .Some(h) = g.hubs.find_index({ h => h.serial == serial }) else { return }
-            if reply is .Seen { snapshot } {
+            if found is .Seen { snapshot } {
                 if g.hubs[h].take(snapshot, is_held, now) { g.has_moved(key, serial, snapshot) }
             } else {
                 if g.hubs[h].fail(now) { g.troubles.push("cannot read ${key.app}/${key.record}/${key.id}: ${words_of(reply)}") }
@@ -552,30 +555,31 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         },
         .Board { conn, board, slug } => {
             let .Some(i) = g.conn_at(conn) else { return }
-            let answer = if reply is .Seen { snapshot } {
+            let answer = if found is .Seen { snapshot } {
                 Answer.json(200, g.config.rules.boards[board].json(slug, snapshot.body, g.names))
             } else {
                 Answer.refuse(502, "the board cannot be read now")
             }
             g.conns[i].answer(answer, true)
         },
-        .Look => g.has_looked(reply),
+        .Look { is_held } => { if is_held { g.held -= 1 }; g.has_looked(reply) },
         .Pass { conn, keep_alive, changes, is_held, is_page } => {
             if is_held { g.held -= 1 }
             if changes && reply is .Passed { status, .. } && status < 300 { g.look_soon() }
             g.hand_back(conn, keep_alive, reply, g.headers_for(is_page))
         },
-        .List { conn, keep_alive } => {
+        .List { conn, keep_alive, is_held } => {
+            if is_held { g.held -= 1 }
             if reply is .Passed { status: 200, body, .. } && Status.read(body) is .Some(status) {
                 g.reply_to(conn, Answer.json(200, g.list_json(status)), keep_alive)
             } else {
                 g.hand_back(conn, keep_alive, reply, g.headers_for(false))
             }
         },
-        .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, reply),
-        .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, reply),
-        .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, reply),
-        .RoleTenant { conn, keep_alive, subject, app, tenant } => g.role_tenant(conn, keep_alive, subject, app, tenant, reply),
+        .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, found),
+        .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, found),
+        .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
+        .RoleTenant { conn, keep_alive, subject, app, tenant } => g.role_tenant(conn, keep_alive, subject, app, tenant, found),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
     }
 }
@@ -617,6 +621,7 @@ priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs 
         own: key.clone(),
         subject: subject.clone(),
         until_secs: ends_secs(token) ?? 0,
+        is_delegated: is_delegated(token),
         token,
         reader: Reader.new(),
         subs: [],
@@ -670,6 +675,14 @@ fn Gateway.hang_up(mut g: Gateway, socket: u64, code: u16) needs { std.sys.Clock
         g.conns[i].linger_ms = .Some(elapsed_ms() + LINGER_MS)
     }
     g.leave(socket)
+}
+
+/// Tell a socket what Temper said no with, and let go of it if that is no to everything it could ask. An automaton that is
+/// not there may come yet, so one that nobody has shown this socket anything of ends nothing.
+priv fn Gateway.refuse(mut g: Gateway, socket: u64, command: Option<str>, status: u64, body: str) needs { std.sys.Clock } {
+    g.say(socket, error_text(command, status, body))
+    let has_seen = g.socket_at(socket) is .Some(k) && (g.sockets[k].subs.any({ sub => sub.is_there || sub.is_lost }) || g.sockets[k].sets.any({ set => set.after.is_some() }))
+    if is_final(status, body) && (status != 404 || has_seen) { g.hang_up(socket, NOT_ALLOWED) }
 }
 
 /// Forget a socket. Its player has left if they have no other on the record.
@@ -753,7 +766,9 @@ priv fn Gateway.open_again(mut g: Gateway) needs { std.sys.Clock } {
 priv fn Gateway.show(mut g: Gateway, socket: u64, key: Key, serial: u64, reply: Reply) needs { std.sys.Clock } {
     let .Some(k) = g.socket_at(socket) else { return }
     let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.key == key && sub.serial == serial }) else { return }
-    match reply {
+    // An automaton that is not there may come yet, unless this socket has seen it.
+    let answer = if g.sockets[k].subs.any({ sub => sub.is_there }) { reply.clone() } else { reply.or_no_record() }
+    match answer {
         .Seen { snapshot } => {
             let is_first = g.sockets[k].subs[j].sent.is_none()
             let was_there = g.sockets[k].subs[j].is_there
@@ -773,8 +788,8 @@ priv fn Gateway.show(mut g: Gateway, socket: u64, key: Key, serial: u64, reply: 
             if is_first && key == g.sockets[k].own { g.arrive(k, snapshot) }
         },
         .Refused { status, body } if status < 500 => {
-            g.say(socket, error_text(.None, status, body))
-            g.unfollow(k, key)
+            g.refuse(socket, .None, status, body)
+            if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
         },
         _ => {
             g.say_error(socket, .None, 502, "the record cannot be read now")
@@ -832,13 +847,13 @@ priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
     }
     // What the reader may not read, it can't pass on, and neither a record that Temper has for a socket's caller and
     // not for the reader. Each socket that was shown such a record watches it by itself, with its own token, and hears
-    // of it what its own caller may read.
+    // of it what its own caller may read. So does one whose token a record may end, to hear of that.
     for k in 0..g.sockets.len() {
         for j in 0..g.sockets[k].subs.len() {
             let serial = g.sockets[k].subs[j].serial
             let .Some(sent) = g.sockets[k].subs[j].sent else { continue }
             let is_there = g.sockets[k].subs[j].is_there
-            let is_kept = g.hub_of(serial) is .Some(h) && (g.hubs[h].is_refused || ((is_there || g.sockets[k].subs[j].is_lost) && g.hubs[h].latest is .Some(found) && found.body == "null"))
+            let is_kept = g.sockets[k].is_delegated || g.hub_of(serial) is .Some(h) && (g.hubs[h].is_refused || ((is_there || g.sockets[k].subs[j].is_lost) && g.hubs[h].latest is .Some(found) && found.body == "null"))
             if g.sockets[k].subs[j].reading || now < g.sockets[k].subs[j].read_ms || !is_kept { continue }
             g.sockets[k].subs[j].reading = true
             let key = g.sockets[k].subs[j].key.clone()
@@ -856,7 +871,8 @@ priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, w
     let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.key == key && sub.serial == serial }) else { return }
     let now = elapsed_ms()
     g.sockets[k].subs[j].reading = false
-    match reply {
+    let answer = if g.sockets[k].subs[j].is_there || g.sockets[k].subs[j].is_lost { reply.clone() } else { reply.or_no_record() }
+    match answer {
         .Seen { snapshot } => {
             let was_there = g.sockets[k].subs[j].is_there
             let is_there = snapshot.body != "null"
@@ -882,8 +898,8 @@ priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, w
         },
         // Their policy lets them read it no more.
         .Refused { status, body } if status < 500 => {
-            g.say(socket, error_text(.None, status, body))
-            g.unfollow(k, key)
+            g.refuse(socket, .None, status, body)
+            if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
         },
         _ => {
             g.sockets[k].subs[j].read_ms = now + wait_after(g.sockets[k].subs[j].misses)
@@ -938,8 +954,8 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, set: str, was_held: bo
         }
     } else if reply is .Passed { status, body, .. } && status >= 400 && status < 500 {
         // Temper lists them nothing of this type, or no longer.
-        g.say(socket, error_text(.None, status, refusal(body)))
-        let _ = g.sockets[k].sets.try_remove(j)
+        g.refuse(socket, .None, status, refusal(body))
+        if g.socket_at(socket) is .Some(still) { let _ = g.sockets[still].sets.try_remove(j) }
         return
     }
     g.sockets[k].sets[j].read_ms = now + wait_after(g.sockets[k].sets[j].misses)
@@ -1000,7 +1016,7 @@ priv fn Gateway.body_of(g: Gateway, key: Key) -> str {
     if g.hubs.find_index({ h => h.key == key }) is .Some(h) && g.hubs[h].latest is .Some(s) { s.body.clone() } else { "null" }
 }
 
-priv fn Gateway.answer_move(mut g: Gateway, socket: u64, command: str, key: Key, lesson: Option<Lesson>, reply: Reply) {
+priv fn Gateway.answer_move(mut g: Gateway, socket: u64, command: str, key: Key, lesson: Option<Lesson>, reply: Reply) needs { std.sys.Clock } {
     if g.socket_at(socket) is .Some(k) { g.sockets[k].moves -= 1 }
     let text = match reply {
         .Seen { snapshot } => {
@@ -1010,7 +1026,7 @@ priv fn Gateway.answer_move(mut g: Gateway, socket: u64, command: str, key: Key,
             let player: Option<str> = if lesson is .Some(l) { g.learn(key, l, snapshot) } else { .None }
             ack_text(command, snapshot, player)
         },
-        .Refused { status, body } => error_text(.Some(command.clone()), status, body),
+        .Refused { status, body } => { g.refuse(socket, .Some(command.clone()), status, body); return },
         _ => error_text(.Some(command.clone()), 502, std.json.encode(words_of(reply))),
     }
     g.say(socket, text)

@@ -310,7 +310,7 @@ try {
   await new Promise((done) => egressServer.listen(0, "127.0.0.1", done));
   const env = { TEMPER_JWT_SECRET: SECRET, TEMPER_JWT_AUDIENCE: "records", TEMPER_VAULT_MASTER_KEY: MASTER, ...(PG_URL ? { TEMPER_PG_URL: PG_URL } : {}) };
   for (const [name, port] of [["a", portA], ["b", portB]]) {
-    start(name, BIN, ["serve", "--node", name, "--port", String(port), ...(PG_URL ? [] : ["--sql-dir", path.join(DIR, "sql")]), "--egress-override", `target_health=http://127.0.0.1:${egressServer.address().port}`], env);
+    start(name, BIN, ["serve", "--node", name, "--port", String(port), ...(PG_URL ? [] : ["--sql-dir", path.join(DIR, "sql"), "--shared"]), "--egress-override", `target_health=http://127.0.0.1:${egressServer.address().port}`], env);
     await until(`node ${name}`, async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok);
   }
   start("gateway", GATEWAY, ["serve", "--temper", B, "--issuer", GATE, "--listen", `127.0.0.1:${portGate}`, "--dynamic"]);

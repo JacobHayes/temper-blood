@@ -268,6 +268,25 @@ test "a person's key is a token that Temper takes from their agent, for as long 
     }
 }
 
+test "a key for some automatons may name one that the install has for everyone, and none of another tenant" {
+    provide { std.sys.Host } {
+        let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let apps = "[\"chores\",\"system/feedback\"]"
+        let key = roled_key_in(roled_key(mut g, t, orders, done, "p-1", apps, ",\"moves\":[\"chores/Task.done\",\"system/feedback/Note.send\"]")?)
+        assert says_as(key, "only_automatons") == apps
+        assert says_as(key, "only_moves") == "[\"chores/Task.done\",\"system/feedback/Note.send\"]"
+        for wrong in ["[\"work/chores\"]", "[\"system/\"]", "[\"/chores\"]", "[\"system/a/b\"]"] { assert roled_key(mut g, t, orders, done, "p-1", wrong)?.starts_with("HTTP/1.1 400") }
+        // A move is only of an automaton that the key is for, by the same name.
+        assert roled_key(mut g, t, orders, done, "p-1", apps, ",\"moves\":[\"feedback/Note.send\"]")?.starts_with("HTTP/1.1 400")
+    }
+}
+
 /// One claim of a token, as JSON.
 priv fn says_as(token: str, name: str) -> str { if says_more(token).find({ m => m.0 == name }) is .Some((_, value)) { value.clone() } else { "" } }
 
