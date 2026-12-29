@@ -19,6 +19,7 @@ temper-blood: runs automatons written in Blood
                      [--wasm-dir <dir>] [--module-runner-cmd <path>] [--module-runner-url <url>]
                      [--blood-bin <path>] [--jwt-issuer <url>] [--platform-issuer <file>]
                      [--creators <caller>[,<caller>]]
+                     [--maker-roles system/<name>/<Record>.<field>=<role>[,<role>]]
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
@@ -71,6 +72,10 @@ temper-blood: runs automatons written in Blood
       versions. A tenant's caller also needs an issuer that manages automatons, and whoever runs a node for
       tenants always may, so `platform` alone names nobody else. Without it, whoever gets in may.
 
+      --maker-roles says what they also have to hold in the tenant that the new automaton is for: one of these
+      roles, by their token or by the record of the tenant's id, whose <field> maps each person to their role. It is
+      read at each deploy, and an agent is asked for its person's. Whoever looks after the install always may.
+
       Every automaton is of one tenant, which its paths name: /tenants/<tenant>/automatons/<name>. Two tenants may
       each have one of the same name. A token says which tenant it is for in its `tenant`, and one that says none is
       refused, so a path that names no tenant means the token's. It reaches that tenant's automatons and those of the
@@ -100,6 +105,7 @@ priv struct Serve {
     jwt_issuer: str = "",
     platform_issuer: str = "",
     creators: Option<Vec<temper_ir.Who>> = .None,
+    makers: Option<MakerRule> = .None,
     installers: Option<Vec<temper_ir.Who>> = .None,
     smt_on_admit: bool = false,
     shared: bool = false,
@@ -137,6 +143,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--creators" => {
                 let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--creators should name callers as a policy does, like role(builder),agent_kind(writer)" } }
                 s.creators = .Some(named.clone())
+            },
+            "--maker-roles" => {
+                let .Some(rule) = MakerRule.of(value) else { fail BadArgs { why: "--maker-roles should be system/<name>/<Record>.<field>=<role>,<role>" } }
+                s.makers = .Some(rule.clone())
             },
             "--installers" => {
                 let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--installers should name callers as a policy does, like role(installer)" } }
@@ -375,6 +385,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     let gate = Gate {
         platform,
         creators: s.creators.clone(),
+        makers: s.makers.clone(),
         installers: s.installers.clone(),
         token: std.sys.Env.var_non_empty("TEMPER_AUTH_TOKEN"),
         jwt_secret: std.sys.Env.var_non_empty("TEMPER_JWT_SECRET"),

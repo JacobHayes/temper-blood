@@ -273,3 +273,53 @@ test "whoever watches by a list is let go of once they are off it, on a stream a
         assert has(hear_text(mut server, jobs, done, kept, "}}")?, ["\"id\":\"n2\""])
     }
 }
+
+priv fn on_crew(who: str, rank: str) -> str { "{\"who\":\"$who\",\"rank\":\"$rank\"}" }
+
+/// The status of `who`'s deploy of a new automaton `name` into a tenant.
+priv fn makes_one(mut e: Engine, gate: Gate, tenant: str, who: str, more: str, name: str) -> u64 needs { Outside, std.test.Asserts } {
+    status_of(mut e, gate, "POST /automatons", token_for(tenant, more, who), cards(name, name)).0
+}
+
+test "whoever makes an automaton holds a role in its tenant, by the tenant's record as it is then" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-makers")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("makers")?)?
+        defer Engine.close(move e)
+        let gate = Gate {
+            jwt_secret: .Some("k"),
+            creators: .Some([.HasRole("owner"), .CallerAgentOfKind("builder")]),
+            makers: MakerRule.of("system/roster/Crew.hands=scribe,owner"),
+            installers: .Some([.HasRole("installer")]),
+        }
+        let looks_after: str = token_for("system", ",\"roles\":[\"owner\",\"keeper\",\"installer\"]")
+        std.test.assert_eq("the record's own", web(mut e, gate, sent("POST /automatons", looks_after, fixture("roster")?)).status, 200)
+        for tenant in ["t1", "t2"] { assert web(mut e, gate, sent("POST /automatons/roster/Crew/$tenant/muster", looks_after, "{}")).status == 200 }
+        let enlist = "POST /automatons/roster/Crew/t1/enlist"
+        for (who, rank) in [("lee", "scribe"), ("max", "cook")] { assert web(mut e, gate, sent(enlist, looks_after, on_crew(who, rank))).status == 200 }
+        let builder = ",\"agent\":\"bot\",\"agent_kind\":\"builder\""
+
+        std.test.assert_eq("a cook's agent", makes_one(mut e, gate, "t1", "max", builder, "one"), 403)
+        std.test.assert_eq("an agent of nobody there", makes_one(mut e, gate, "t1", "ada", builder, "one"), 403)
+        std.test.assert_eq("a scribe's agent", makes_one(mut e, gate, "t1", "lee", builder, "one"), 200)
+        std.test.assert_eq("a scribe's agent in another tenant", makes_one(mut e, gate, "t2", "lee", builder, "one"), 403)
+        std.test.assert_eq("one whose token holds the role", makes_one(mut e, gate, "t1", "tool", "$builder,\"roles\":[\"owner\"]", "two"), 200)
+        std.test.assert_eq("an agent that only uses", makes_one(mut e, gate, "t1", "lee", "$builder,\"only_roles\":\"held\"", "three"), 403)
+        std.test.assert_eq("a scribe who is none of the creators", makes_one(mut e, gate, "t1", "lee", "", "three"), 403)
+        assert went(web(mut e, gate, sent("POST /tenants/t1/automatons", looks_after, cards("three", "three"))))
+
+        // Off the list, or with another role, the same token makes no more.
+        assert web(mut e, gate, sent(enlist, looks_after, on_crew("lee", "cook"))).status == 200
+        std.test.assert_eq("no scribe now", makes_one(mut e, gate, "t1", "lee", builder, "four"), 403)
+        std.test.assert_eq("nor by a copy", status_of(mut e, gate, "POST /automatons/one/replicate", token_for("t1", "$builder,\"groups\":[]", "lee"), "{\"new_name\":\"four\"}").0, 403)
+        assert web(mut e, gate, sent("POST /automatons/roster/Crew/t1/dismiss", looks_after, "{\"who\":\"lee\"}")).status == 200
+        std.test.assert_eq("off the list", makes_one(mut e, gate, "t1", "lee", builder, "four"), 403)
+    }
+}
+
+test "the roles that whoever makes an automaton has to hold are read, and nothing else is" {
+    let rule = MakerRule.of("system/roster/Crew.hands=scribe, owner")
+    assert rule is .Some(its) && its.app == addressed("system", "roster") && its.record == "Crew" && its.field == "hands" && its.roles == ["scribe", "owner"]
+    for odd in ["", "system/roster/Crew.hands", "system/roster/Crew.hands=", "system/roster/Crew.hands=a,", "t1/roster/Crew.hands=a", "roster/Crew.hands=a", "system/roster/Crew=a"] { std.test.assert_eq(odd, MakerRule.of(odd) is .None, true) }
+}

@@ -23,9 +23,29 @@ pub struct Gate {
     pub platform: Option<PlatformKey> = .None,
     /// Who may deploy a new automaton, which has no policy of its own to ask yet. Without it, whoever gets in.
     pub creators: Option<Vec<temper_ir.Who>> = .None,
+    /// What they also have to hold in the tenant that it is made in. Without it, nothing.
+    pub makers: Option<MakerRule> = .None,
     /// Who looks after the whole install: with a token of the system tenant they reach every tenant's automatons, and they
     /// alone deploy new ones into the system tenant. Without it, nobody but the platform.
     pub installers: Option<Vec<temper_ir.Who>> = .None,
+}
+
+/// Where the people of each tenant are written, and which of their roles let them make an automaton there: the record `record` of
+/// `app`, whose id is the tenant's, maps them to their roles in its `field`.
+@derive(Eq, Show)
+pub struct MakerRule { pub app: temper_sqldb.Address, pub record: str, pub field: str, pub roles: Vec<str> }
+
+/// Read `system/<name>/<Record>.<field>=<role>,<role>`.
+pub fn MakerRule.of(said: str) -> Option<MakerRule> {
+    let sides: Vec<str> = said.split("=")
+    if sides.len() != 2 { return .None }
+    let roles: Vec<str> = [role.trim().clone() for role in sides[1].split(",")]
+    if roles.any({ role => role.is_empty() }) { return .None }
+    let parts: Vec<str> = sides[0].split("/")
+    if parts.len() != 3 || parts[0] != temper_sqldb.SYSTEM || parts[1].is_empty() { return .None }
+    let ends: Vec<str> = parts[2].split(".")
+    if ends.len() != 2 || ends.any({ end => end.is_empty() }) { return .None }
+    .Some(MakerRule { app: temper_sqldb.Address { tenant: parts[0].clone(), name: parts[1].clone() }, record: ends[0].clone(), field: ends[1].clone(), roles })
 }
 
 /// A caller the gate lets in, and when their token ends.

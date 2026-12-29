@@ -63,7 +63,10 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     // They tell of every tenant's automatons.
     if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
-    if gate.creators is .Some(creators) && e.makes_new(call)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
+    if (gate.creators.is_some() || gate.makers.is_some()) && e.makes_new(call)? {
+        if gate.creators is .Some(creators) && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
+        if gate.makers is .Some(rule) && !e.is_maker(rule, who, call, now_ms)? { fail NoEntry { answer: coded(403, "not_allowed", "this caller's role here deploys no new automatons"), app } }
+    }
     if made_by(call) is .Some(made) {
         if !who.caller.may_make_in(made.tenant) { fail NoEntry { answer: if made.tenant == temper_sqldb.SYSTEM { coded(403, "not_allowed", "only whoever looks after this install makes an automaton of the system tenant") } else { coded(403, "names_another_tenant", "this token is for another tenant's automatons") }, app } }
         // A new automaton has no name in the path. A token that is for some automatons alone makes one of those, and no other.
@@ -92,8 +95,34 @@ priv fn Engine.makes_new(mut e: Engine, call: Call) -> bool needs { Outside } fa
 priv fn Admitted.may_make(who: Admitted, creators: Vec<temper_ir.Who>, now_ms: u64) -> bool {
     if who.caller.is_platform { return true }
     if who.reach is .Some(its) && !its.manages_apps { return false }
+    // An agent that is held to the roles of its person only uses what is there.
+    if who.caller.only_roles is .Some(held) && held.contains("*") { return false }
     let ctx = who.caller.ctx(now_ms, "")
     creators.any { named => temper_policy.who_permits(named, ctx) }
+}
+
+/// Whether the caller holds a role in the tenant of the new automaton that `rule` names: by their token, or by the tenant's
+/// record as it is now, so an agent makes no more there than its person may. Whoever looks after the install always may.
+priv fn Engine.is_maker(mut e: Engine, rule: MakerRule, who: Admitted, call: Call, now_ms: u64) -> bool needs { Outside } fails { NoEntry } {
+    if who.caller.is_platform || who.caller.everywhere { return true }
+    let its: Option<temper_sqldb.Address> = if call is .Bundle { app, .. } { .Some(app.clone()) } else { made_by(call) }
+    // One that can't be read is made by nobody, and what is wrong with it is for the deploy to say.
+    let .Some(made) = its else { return true }
+    let c = who.caller.before(made)
+    let user: Option<str> = if c.known_as.is_some() { c.known_as.clone() } else { c.person.clone() }
+    if user is .Some(name) {
+        // Where the record can't be read, nobody holds anything by it.
+        let role: Option<str> = e.role_there(rule, made.tenant, name) catch { _ => .None }
+        if role is .Some(its) && !c.roles.contains(its) { c.roles.push(its.clone()) }
+    }
+    let ctx = c.ctx(now_ms, "")
+    rule.roles.any { role => temper_policy.who_permits(.HasRole(role.clone()), ctx) }
+}
+
+/// The role that the tenant's record gives somebody.
+priv fn Engine.role_there(mut e: Engine, rule: MakerRule, tenant: str, user: str) -> Option<str> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let j = e.load(rule.app)?
+    e.stores.listed(e.loaded[j].admitted, Place { app: rule.app.clone(), record: rule.record.clone(), id: tenant.clone() }, rule.field, user)?
 }
 
 /// The automaton that a request would make, if it would make one. A source that can't be read makes none, and one that is
