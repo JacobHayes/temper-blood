@@ -288,6 +288,66 @@ test "a person's key is a token that Temper takes from their agent, for as long 
     }
 }
 
+/// One claim of a token, as JSON.
+priv fn says_as(token: str, name: str) -> str { if says_more(token).find({ m => m.0 == name }) is .Some((_, value)) { value.clone() } else { "" } }
+
+/// What the gateway answers whoever asks for the next key with this one.
+priv fn roled_renew(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, key: str) -> str needs { Loop } fails { std.sys.IoError } {
+    let asking = roled_call(g, "POST /auth/renew HTTP/1.1\r\nHost: gateway\r\nAuthorization: Bearer $key\r\nContent-Length: 0\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move asking)
+    roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
+}
+
+test "an agent gets its next key with the one it has, for as long as the key's record stands" {
+    provide { std.sys.Host } {
+        let g = roled_gateway(" --dynamic --agent-key molten/AgentKey=who --agent-key-wide wide,approved_by,apps --agent-key-ttl-secs 5000")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"", key_more: ",\"wide\":true,\"approved_by\":\"p-9\"" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let i = issuer()?
+        let now = wall_ms() / 1_000
+
+        for apps in ["[\"chores\"]", ""] {
+            let first = roled_key_in(roled_key(mut g, t, orders, done, "p-1", apps, ",\"use_only\":true")?)
+            // The same key as if it were given now, whatever is left of the one that asks.
+            let old = i.sign_for("p-1", "records", says_more(first), now - 4_000, 4_100)
+            let next = roled_key_in(roled_renew(mut g, t, orders, done, old)?)
+            assert i.verify(next, now) == .Some("p-1") && says_more(next) == says_more(first)
+            assert ends_secs(next) is .Some(end) && end >= now + 5_000
+
+            // Nobody gets one with a key that has ended, or with a token that is no key.
+            for wrong in [i.sign_for("p-1", "records", says_more(first), now - 4_000, 3_000), i.sign("p-1", now, 600), roled_token(i, "p-1", now), i.sign_for("p-1", "records/session", says_more(first), now, 600), "x.y.z"] {
+                let told = roled_renew(mut g, t, orders, done, wrong)?
+                assert told.starts_with("HTTP/1.1 401") && told.contains("\"code\"") && roled_key_in(told).is_empty()
+            }
+            // Or once the record is somebody else's or nobody's.
+            for who in ["null", "\"p-2\""] {
+                t.key_who = who.clone()
+                let told = roled_renew(mut g, t, orders, done, old)?
+                assert told.starts_with("HTTP/1.1 401") && told.contains("\"code\":\"delegation_ended\"")
+            }
+            t.key_who = "\"p-1\""
+        }
+        // One from before the places were tenants names its place as one from now on, as a new one does.
+        let before = roled_key_in(roled_key(mut g, t, orders, done, "p-1", "")?)
+        assert !claims_of(before).contains("only_tenant")
+        g.config.sessions.tenants = true
+        let named = roled_key(mut g, t, orders, done, "p-1", "")?
+        let place = says_as(roled_key_in(named), "place")
+        assert !place.is_empty() && says_as(roled_key_in(named), "only_tenant") == place
+        for key in [before, roled_key_in(roled_renew(mut g, t, orders, done, before)?)] {
+            assert says_as(roled_key_in(roled_renew(mut g, t, orders, done, key)?), "only_tenant") == place
+        }
+        // A key for the whole place ends with its approval too.
+        let whole = roled_key_in(roled_key(mut g, t, orders, done, "p-1", "")?)
+        t.key_more = ",\"wide\":true,\"approved_by\":null"
+        assert roled_renew(mut g, t, orders, done, whole)?.starts_with("HTTP/1.1 401")
+    }
+}
+
 /// Bring a code for the key that waits for it.
 priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, code: str) -> str needs { Loop } fails { std.sys.IoError } {
     let body = "{\"code\":\"$code\"}"

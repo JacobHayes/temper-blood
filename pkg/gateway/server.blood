@@ -79,6 +79,8 @@ priv enum Why {
     AgentApp { conn: u64, keep_alive: bool, ask: AgentAsk, at: u64, unbuilt: Vec<str>, then: Option<Passing> },
     AgentPlace { conn: u64, keep_alive: bool, ask: AgentAsk, unbuilt: Vec<str>, then: Option<Passing> },
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
+    /// To know whether the record behind an agent's key stands, for the next key.
+    KeyRenew { conn: u64, keep_alive: bool, key: str },
     AgentNew { conn: u64, keep_alive: bool, given: GivenAgent },
     /// To know who is in a place now, for the sockets that are open with a role in it.
     /// To use up a link that signs one more device in.
@@ -580,6 +582,7 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .AgentApp { conn, keep_alive, ask, at, unbuilt, then } => g.agent_app(conn, keep_alive, ask, at, unbuilt, then, reply),
         .AgentPlace { conn, keep_alive, ask, unbuilt, then } => g.agent_place(conn, keep_alive, ask, unbuilt, then, reply),
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, reply),
+        .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, reply),
         .AgentNew { conn, keep_alive, given } => g.agent_new(conn, keep_alive, given, .Some(reply.clone())),
         .RoleApp { conn, keep_alive, subject, app } => g.role_app(conn, keep_alive, subject, app, reply),
         .RolePlace { conn, keep_alive, subject, app, place } => g.role_place(conn, keep_alive, subject, app, place, reply),

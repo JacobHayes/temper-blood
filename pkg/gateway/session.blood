@@ -51,6 +51,8 @@ pub struct Sessions {
     /// The kinds of agent that a person may say their own key is for. A policy may let a kind do what its person may
     /// not, so none is taken on the person's word unless it is named here.
     pub key_kinds: Vec<str> = [],
+    /// Whether each place is a tenant at Temper, by the id of the place's record. An agent's token then names it.
+    pub tenants: bool = false,
 }
 
 priv const COOKIE: str = "temper_session"
@@ -217,6 +219,16 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             g.conns[i].waiting = true
             let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: ask.key.clone() })
             g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .KeyGive { conn, keep_alive: r.keep_alive, ask })
+        },
+        "renew" => {
+            // The agent itself asks, with the key it has: whoever holds one key gets the next, and nothing more by it.
+            let .Some(rule) = g.config.sessions.keys.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway gives agents no keys"), r.keep_alive); return }
+            let sent: str = bearer_of(r) ?? ""
+            let id: Option<str> = if g.issuer.read(sent, g.config.realm.audience, now).is_some() { renewable(sent) } else { .None }
+            let .Some(record) = id else { g.reply_to(conn, coded(401, "no_such_key", "this is no key of an agent's, or it has ended"), r.keep_alive); return }
+            g.conns[i].waiting = true
+            let key = g.at_temper(Key { app: rule.kind.app, record: rule.kind.record, id: record })
+            g.ask(.Read { key, token: g.own_token(now), beyond: .None, patience_ms: 0 }, .KeyRenew { conn, keep_alive: r.keep_alive, key: sent })
         },
         "redeem" => {
             // Whoever has the code has the key, once: a program that was started with the code and no more.
@@ -396,6 +408,40 @@ priv fn Gateway.key_given(mut g: Gateway, conn: u64, keep_alive: bool, ask: Agen
     g.reply_to(conn, Answer.json(200, object([("code", std.json.encode(ask.code)), ("expiresAt", "${(now + KEY_CODE_SECS) * 1_000}")])), keep_alive)
 }
 
+/// The refusal that a program tells from others by its `code`, as Temper's own are told.
+priv fn coded(status: u64, code: str, why: str) -> Answer { Answer.json(status, object([("error", std.json.encode(why)), ("code", std.json.encode(code))])) }
+
+/// What a token says besides who signed it for whom and until when, each value as JSON.
+priv fn says_more(token: str) -> Vec<(str, str)> {
+    let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return [] }
+    members_of(doc.root()).filter({ m => !(m.0 is "iss" | "aud" | "sub" | "exp" | "iat") })
+}
+
+/// The record that stands behind an agent's key, or `.None` for a token that is no such key.
+priv fn renewable(token: str) -> Option<str> {
+    let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return .None }
+    let id = doc.root().get("delegation")?.as_str()?
+    if is_id(id) { .Some(id) } else { .None }
+}
+
+/// Temper has said whose the record behind a key is. While it names the key's person still, and for a key for the whole
+/// place whoever approved it, give the same key again for as long as a new one lasts. The old one stays good until its
+/// own end, so an agent that never hears the answer has lost nothing.
+fn Gateway.key_renew(mut g: Gateway, conn: u64, keep_alive: bool, key: str, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.keys.clone() else { return }
+    if !(reply is .Seen { .. }) { g.reply_to(conn, Answer.refuse(502, "Temper does not say whose key this is"), keep_alive); return }
+    let now = wall_ms() / 1_000
+    let more = says_more(key)
+    // One from before the places were tenants says so from now on.
+    if g.config.sessions.tenants && !more.any({ m => m.0 == "only_tenant" }) && more.find({ m => m.0 == "place" }) is .Some(place) { more.push(("only_tenant", place.1.clone())) }
+    let who = g.issuer.verify(key, now)
+    let is_whole = more.any({ m => m.0 == "only_automatons_in" })
+    if who.is_none() || key_owner(rule, reply) != who || is_whole && !is_wide(rule, reply) { g.reply_to(conn, coded(401, "delegation_ended", "this key was taken back, or has ended"), keep_alive); return }
+    let secs = g.config.sessions.key_secs
+    let next = g.issuer.sign_for(who ?? "", g.config.realm.audience, more, now, secs)
+    g.reply_to(conn, Answer.json(200, object([("key", std.json.encode(next)), ("expiresAt", "${(now + secs) * 1_000}")])), keep_alive)
+}
+
 /// A key that waits for whoever brings its code, until then.
 pub struct KeyCode { pub code: str, pub answer: str, pub until: u64 }
 
@@ -426,6 +472,7 @@ priv fn Gateway.agent_token(g: Gateway, ask: AgentAsk, now: u64) -> str {
     // A runner says what its agent is. A person says it of their own key only for the kinds this gateway was told of.
     let kind_counts = ask.key.is_empty() || g.config.sessions.key_kinds.contains(ask.agent_kind)
     if !ask.agent_kind.is_empty() && kind_counts { says.push(("agent_kind", std.json.encode(ask.agent_kind))) }
+    if g.config.sessions.tenants { says.push(("only_tenant", std.json.encode(ask.place))) }
     if ask.use_only { says.push(("only_roles", "\"held\"")) }
     let moves: Vec<str> = []
     for one in ask.moves { if ask.move_at(one) is .Some((app, rest)) { moves.push(std.json.encode("${g.temper_name(app)}$rest")) } }

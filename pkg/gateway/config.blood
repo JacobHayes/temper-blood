@@ -49,7 +49,7 @@ priv fn named(all: Vec<Named>, name: str) -> Option<str> {
     .Some(all[at].value.clone())
 }
 
-/// Read `serve`'s flags. Each is `--name value` but for the first three here, which have no value.
+/// Read `serve`'s flags. Each is `--name value` but for the first few here, which have no value.
 pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     let c = Config {}
     let building: Option<str> = .None
@@ -57,12 +57,13 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     let i: u64 = 0
     while i < args.len() {
         let flag = args[i]
-        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" | "--sessions" | "--sandbox-pages" {
+        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" | "--sessions" | "--sandbox-pages" | "--tenant-tokens" {
             match flag {
                 "--print-pubkey" => { c.print_pubkey = true },
                 "--dynamic" => { c.dynamic = true },
                 "--sessions" => { c.sessions.on = true },
                 "--sandbox-pages" => { c.sandbox_pages = true },
+                "--tenant-tokens" => { c.sessions.tenants = true },
                 _ => { c.may_construct = true },
             }
             i += 1
@@ -127,6 +128,7 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
         let .Some(rule) = c.sessions.keys.clone() else { fail BadArgs { why: "--agent-key-wide needs --agent-key" } }
         c.sessions.keys = .Some(KeyRule { wide, ..rule })
     }
+    if c.sessions.tenants && c.sessions.roles.is_none() { fail BadArgs { why: "--tenant-tokens needs --roles-from" } }
     if building is .Some(field) {
         let .Some(rule) = c.sessions.roles.clone() else { fail BadArgs { why: "--building-field needs --roles-from" } }
         if !is_id(field) { fail BadArgs { why: "--building-field should name a field" } }
