@@ -1,0 +1,230 @@
+/// Finding records by the words in their texts, whatever fields those are in.
+///
+/// The database picks the records that have each word somewhere in a text that the readers may read, and what it picks is
+/// looked at once more here: a word counts where a word starts, so `budg` finds a budget and `udget` does not. Nothing is
+/// kept for it, so what is found is always what is there.
+namespace temper_sqldb
+
+/// A record that has every word. `title` is what to call it, and `words` the text around the first word that this title
+/// does not show, which is in the field `field`. Both are "" if there is nothing to say, and neither has anything of a
+/// field that one of the readers may not read.
+@derive(Eq, Show)
+pub struct Hit {
+    pub record: str,
+    pub id: str,
+    pub title: str,
+    pub status: Option<str>,
+    pub updated: i64,
+    pub field: str,
+    pub words: str,
+    /// Whether the title has every word.
+    pub in_title: bool,
+}
+
+/// What a search of one record type found: those with the words in their title first, and then the last changed first.
+/// `more` is whether there are others.
+@derive(Eq, Show)
+pub struct Found { pub hits: Vec<Hit>, pub more: bool }
+
+/// The fields that name a record, the best one first.
+priv const TITLES: [str; 5] = ["title", "name", "question", "subject", "label"]
+
+/// How many records the database names in one go over all of them, how many of those are asked for at once where asking takes a
+/// while, and how many that have the letters and not the words are looked at before a search gives up on the rest.
+priv const NAMED_ROWS: u64 = 2_500
+priv const HIT_ROWS: u64 = 64
+priv const MISSES_MAX: u64 = 2_000
+
+/// How long a title may be, and how much is shown before and after a word, in bytes.
+priv const TITLE_SHOWN: u64 = 120
+priv const BEFORE_SHOWN: u64 = 40
+priv const AFTER_SHOWN: u64 = 80
+
+/// A run of this many plain characters without a space is data that is kept as a text, such as a picture, and has no words.
+priv const DATA_RUN: u64 = 200
+
+/// The words of a text that someone typed, in small letters, each once.
+pub fn search_words(typed: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for part in one_line(std.text.ascii_lower_str(typed)).split(" ") {
+        let word: str = part.clone()
+        // Quotes are around words more often than in them.
+        for mark in ["\"", "'", "“", "”", "„"] {
+            while word.starts_with(mark) { word = word[mark.len()..word.len()].clone() }
+            while word.ends_with(mark) { word = word[0..word.len() - mark.len()].clone() }
+        }
+        if !word.is_empty() && !words.contains(word) { words.push(word) }
+    }
+    words
+}
+
+priv fn is_text(ty: temper_ir.FieldType) -> bool { ty is .TStr | .TOpt(.TStr) }
+
+/// The field that says what a record of this type is called: the first of `TITLES`, or else its first text.
+priv fn title_field(rec: temper_ir.RecordIr) -> Option<str> {
+    for name in TITLES { if rec.find_field(name) is .Some(f) && is_text(f.ty) { return .Some(name.clone()) } }
+    for f in rec.fields { if is_text(f.ty) { return .Some(f.name.clone()) } }
+    .None
+}
+
+/// The first `top` records of a type that have all of `words` in them. Whoever may read none of them is told of none.
+priv fn run_search<E>(here: Here, record: str, words: Vec<str>, top: u64, readers: Vec<temper_ir.Ctx>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Found fails { StoreError, E } {
+    here.check_version(ask(here.version())?)?
+    let rec = here.record(record)?
+    let found = Found { hits: [], more: false }
+    let .Some(title) = title_field(rec) else { return found }
+    if words.is_empty() || !readers.all({ ctx => may_read_some(here.app, rec, ctx) }) { return found }
+    let .Some(sight) = sight_of(here.app, rec, readers) else { return found }
+    let texts: Vec<str> = [f.name.clone() for f in rec.fields if is_text(f.ty)]
+    let asked = asked_words(rec, words, texts) catch { QueryError { reason, names, .. } => fail StoreError.Refused(refusal(.InputRefused, reason, names)) }
+    let called = asked_words(rec, words, [title.clone()]) catch { QueryError { reason, names, .. } => fail StoreError.Refused(refusal(.InputRefused, reason, names)) }
+    let .Some(wanted) = asked.within(rec, sight).among(rec, sight.visible()) else { return found }
+    let first = called.within(rec, sight)
+    // The database looks at every record, which is what a search takes its time for. So it does that once, and says which
+    // ones to read: those that have the letters in their title, and then those that have them elsewhere.
+    let elsewhere: Vec<Hit> = []
+    // A file is asked for one at a time, which it finds by its index. It would look through all of them for a list of ids.
+    let at_once: u64 = if here.dialect is .Postgres { HIT_ROWS } else { 1 }
+    let later: u64 = 0 // how many of `elsewhere` are of those that the database put there
+    let misses: u64 = 0
+    let seen: u64 = 0
+    loop {
+        let named = ask(named_query(here.space.to_owned(), rec, here.dialect, wanted, first, NAMED_ROWS, seen))?
+        let at: u64 = 0
+        while at < named.len() {
+            // Whatever has the words in its title goes before what has not, so that is all to be read first.
+            let in_titles = cell_int(named[at], 1)? == 0
+            let ids: Vec<SqlParam> = []
+            while at < named.len() && ids.len() < at_once && (cell_int(named[at], 1)? == 0) == in_titles { ids.push(named[at][0].clone()); at += 1 }
+            if !in_titles && found.hits.len() + later > top { break }
+            for cells in ask(page_query(here.space.to_owned(), rec, here.dialect, these(rec, ids), at_once))? {
+                let s = read_stored(rec, cells)?
+                let allowed = readable_by(here.app, rec, s.id, s.row, readers)
+                if allowed.is_empty() { continue }
+                let .Some(hit) = hit_in(rec, s, title, words, texts.filter({ t => allowed.contains(t) }), allowed) else { misses += 1; continue }
+                if hit.in_title { found.hits.push(hit) } else { elsewhere.push(hit); if !in_titles { later += 1 } }
+            }
+            if found.hits.len() > top || misses >= MISSES_MAX { break }
+        }
+        seen += named.len()
+        if found.hits.len() + later > top || misses >= MISSES_MAX || named.len() < NAMED_ROWS { break }
+    }
+    found.more = misses >= MISSES_MAX || found.hits.len() + elsewhere.len() > top
+    // Some of those that have the letters in their title have the words elsewhere.
+    elsewhere.sort_by { a, b => b.updated.cmp(a.updated) }
+    found.hits.append_cloned(elsewhere)
+    found.hits.truncate(top)
+    found
+}
+
+/// The records with these ids, the last changed first.
+priv fn these(rec: temper_ir.RecordIr, ids: Vec<SqlParam>) -> Ask fails { StoreError } {
+    let ask = read_ask(rec, "", "updated desc", .None) catch { QueryError { reason, names, .. } => fail StoreError.Refused(refusal(.InputRefused, reason, names)) }
+    let on = Named { name: "id", column: "id", ty: .TId(rec.name.clone()) }
+    ask.filter = .Some(if ids.len() == 1 { .Test { on, op: .Same, value: ids[0].clone() } } else { .In { on, values: ids.clone() } })
+    ask
+}
+
+/// The ids of the records that `wanted` takes, each with 0 if `first` takes it too and else 1. Those go first, and among
+/// each the last changed.
+priv fn named_query(space: str, rec: temper_ir.RecordIr, dialect: Dialect, wanted: Ask, first: Ask, top: u64, skip: u64) -> SqlQuery {
+    let w = Writer { dialect }
+    w.push("SELECT \"id\", CAST(CASE WHEN ")
+    write_filter(mut w, rec, first.filter ?? .Or([]))
+    w.push(" THEN 0 ELSE 1 END AS BIGINT) FROM ${table_name(space, rec.name, dialect)} WHERE ")
+    write_filter(mut w, rec, wanted.filter ?? .And([]))
+    w.push(" ORDER BY 2, \"updated\" DESC, \"id\" LIMIT ")
+    w.bind(limit(top))
+    w.push(" OFFSET ")
+    w.bind(limit(skip))
+    w.done()
+}
+
+/// The records that have each word in one of these fields, the last changed first.
+priv fn asked_words(rec: temper_ir.RecordIr, words: Vec<str>, names: Vec<str>) -> Ask fails { QueryError } {
+    let ask = read_ask(rec, "", "updated desc", .None)?
+    let fields: Vec<(Named, temper_policy.RowTest)> = []
+    for name in names { fields.push((named(rec, name)?, .Yes)) }
+    ask.filter = .Some(.And([.AnyText { fields: fields.clone(), pattern: w.clone() } for w in words]))
+    ask
+}
+
+/// What to show of a record, if every word starts somewhere in one of `texts`, which are those its readers may read.
+priv fn hit_in(rec: temper_ir.RecordIr, s: Stored, title: str, words: Vec<str>, texts: Vec<str>, allowed: Vec<str>) -> Option<Hit> {
+    let called: str = if texts.contains(title) { text_in_row(s.row, title) } else { "" }
+    let shown = cut(one_line(called), 0, 0, TITLE_SHOWN)
+    let (low_called, low_shown) = (std.text.ascii_lower_str(called), std.text.ascii_lower_str(shown))
+    let hit = Hit {
+        record: rec.name.clone(),
+        id: s.id.clone(),
+        title: shown,
+        status: if allowed.contains(rec.status_field) { .Some(s.row.status.clone()) } else { .None },
+        updated: s.updated,
+        field: "",
+        words: "",
+        in_title: words.all({ w => word_at(low_called, w).is_some() }),
+    }
+    for word in words {
+        let around: Option<(str, str)> = .None
+        for name in texts {
+            let text = text_in_row(s.row, name)
+            if word_at(std.text.ascii_lower_str(text), word) is .Some(at) { around = .Some((name.clone(), one_line(cut(text, at, BEFORE_SHOWN, word.len() + AFTER_SHOWN)))); break }
+        }
+        let .Some((name, near)) = around else { return .None }
+        if hit.words.is_empty() && word_at(low_shown, word).is_none() { hit.field = name.clone(); hit.words = near.clone() }
+    }
+    .Some(hit)
+}
+
+priv fn text_in_row(row: temper_ir.Row, name: str) -> str { match row.get(name) { .Some(.VStr(s)) | .Some(.VSome(.VStr(s))) => s.clone(), _ => "" } }
+
+/// Where `word` starts in `text`, both in small letters, as a word or as the start of one.
+priv fn word_at(text: str, word: str) -> Option<u64> {
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_from(text, word, from) catch { std.NotFound => return .None }
+        if starts_word(text, at) && !is_data(text, at) { return .Some(at) }
+        from = at + word.len()
+        if from >= text.len() { return .None }
+    }
+}
+
+/// Whether a word may start at byte `at`: not in the middle of one. A script that puts no spaces between its words has
+/// them start anywhere.
+priv fn starts_word(text: str, at: u64) -> bool {
+    if at == 0 || !(is_letter(text.byte(at).to_u32()) || text.byte(at) >= 0x80) { return true }
+    !is_letter(std.text.decode_char(text, std.text.floor_char_boundary(text, at - 1)).c)
+}
+
+/// Letters and digits of scripts that put spaces between words.
+priv fn is_letter(c: u32) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 0xC0 && c < 0x2000) }
+
+/// Whether byte `at` is in a run that is no text.
+priv fn is_data(text: str, at: u64) -> bool {
+    let run: u64 = 0
+    let i = at
+    while i > 0 && run <= DATA_RUN && is_plain_char(text.byte(i - 1)) { i -= 1; run += 1 }
+    i = at
+    while i < text.len() && run <= DATA_RUN && is_plain_char(text.byte(i)) { i += 1; run += 1 }
+    run > DATA_RUN
+}
+
+priv fn is_plain_char(b: u8) -> bool { b > ' ' && b < 0x80 }
+
+/// The part of a text from `before` bytes ahead of `at` to `after` behind it, without half words at its ends.
+priv fn cut(text: str, at: u64, before: u64, after: u64) -> str {
+    let start = std.text.floor_char_boundary(text, std.u64.saturating_sub(at, before))
+    if start > 0 { for i in start..at { if text.byte(i) is ' ' | '\n' { start = i + 1; break } } }
+    let end = std.text.floor_char_boundary(text, std.num.min(text.len(), at + after))
+    if end < text.len() {
+        let i = end
+        while i > at + after / 2 && !(text.byte(i) is ' ' | '\n') { i -= 1 }
+        if text.byte(i) is ' ' | '\n' { end = i }
+    }
+    "${if start > 0 { "…" } else { "" }}${text[start..end]}${if end < text.len() { "…" } else { "" }}"
+}
+
+priv fn one_line(text: str) -> str {
+    let flat: str = text.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    std.text.join([w.clone() for w in flat.split(" ") if !w.is_empty()], " ")
+}

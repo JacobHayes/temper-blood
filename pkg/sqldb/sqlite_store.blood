@@ -96,6 +96,12 @@ pub fn SqliteAppStore.list_records(
     file_run<ListPage>(mut s.db, "BEGIN", { mut db => try run_list<StoreError>(here, record_name, filter, orderby, top, skip, cursor, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
+/// The first `top` records of the type that have all of `words`, as `search_words` gives them, in what the caller may read.
+pub fn SqliteAppStore.search(mut s: SqliteAppStore, record_name: str, words: Vec<str>, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> Found needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
+    file_run<Found>(mut s.db, "BEGIN", { mut db => try run_search<StoreError>(here, record_name, words, top, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
+}
+
 /// The record's last `top` moves, and whether its whole log is as it was written.
 pub fn SqliteAppStore.read_history(mut s: SqliteAppStore, record_name: str, id: str, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> History needs { std.sys.Fs } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }

@@ -97,6 +97,12 @@ pub fn PgAppStore.list_records(
     server_run<ListPage>(mut s.conn, BEGIN_READING, { mut c => try run_list<StoreError>(here, record_name, filter, orderby, top, skip, cursor, readers(ctx, also), { q => ask_server(mut c, q)? }) })?
 }
 
+/// The first `top` records of the type that have all of `words`, as `search_words` gives them, in what the caller may read.
+pub fn PgAppStore.search(mut s: PgAppStore, record_name: str, words: Vec<str>, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> Found needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }
+    server_run<Found>(mut s.conn, BEGIN_READING, { mut c => try run_search<StoreError>(here, record_name, words, top, readers(ctx, also), { q => ask_server(mut c, q)? }) })?
+}
+
 /// The record's last `top` moves, and whether its whole log is as it was written.
 pub fn PgAppStore.read_history(mut s: PgAppStore, record_name: str, id: str, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> History needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }

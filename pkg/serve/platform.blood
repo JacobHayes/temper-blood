@@ -117,7 +117,7 @@ priv struct Named { tenant: Option<str> = .None, app: Option<str> = .None, is_ho
 
 priv fn named_in(path: str) -> Named {
     let parts = [percent_decode(part) ?? "" for part in path.split("/")]
-    if parts.len() > 3 && parts[1] == "tenants" && (is_automatons(parts[3]) || parts[3] == "status") {
+    if parts.len() > 3 && parts[1] == "tenants" && (is_automatons(parts[3]) || parts[3] is "status" | "search") {
         let app: Option<str> = if parts.len() > 4 { .Some(parts[4].clone()) } else { .None }
         return Named { tenant: .Some(parts[2].clone()), app, is_hook: is_automatons(parts[3]) && parts.len() > 6 && parts[5] == "hooks" }
     }

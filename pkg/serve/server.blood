@@ -105,6 +105,8 @@ pub enum Call {
     /// The automatons that are there for this caller.
     Health { caller: Caller },
     Status { ask: StatusAsk, caller: Caller },
+    /// Records of any automaton of a tenant, by the words in them.
+    Search { ask: SearchAsk, caller: Caller },
     /// What whoever runs this node asks, or who makes an automaton.
     Platform { work: PlatformWork, caller: Caller },
     /// What an automaton is at, once that is no longer what `after` names.
@@ -189,6 +191,11 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts.len() == 2 && parts[1] == "health" { return if r.method == "GET" { .Ok(.Health { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts.len() == 2 && parts[1] == "status" { return status_in(r, query, .None, caller) }
     if parts.len() == 4 && parts[1] == "tenants" && parts[3] == "status" { return match tenant_meant(.Some(parts[2].clone()), caller) { .Ok(tenant) => status_in(r, query, .Some(tenant.clone()), caller), .Err(a) => .Err(a.clone()) } }
+    if parts.len() == 2 && parts[1] == "search" || parts.len() == 4 && parts[1] == "tenants" && parts[3] == "search" {
+        if r.method != "GET" { return .Err(wrong_method("GET")) }
+        let tenant = match tenant_meant(if parts.len() == 4 { .Some(parts[2].clone()) } else { .None }, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
+        return match SearchAsk.parse(query, tenant) { .Ok(ask) => .Ok(.Search { ask: ask.clone(), caller: caller.clone() }), .Err(a) => .Err(a.clone()) }
+    }
     if parts.len() == 3 && parts[1] == "api" && parts[2] == "authorize" {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
         let tenant = match tenant_meant(.None, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
@@ -873,6 +880,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
             }
             its.answer
         },
+        .Search { ask, caller } => s.engine.search(ask, caller),
         .Admit { source, modules, tenant, caller } => return s.have_judged(i, s.engine.propose(source, modules, tenant, caller), keep_alive),
         .Evolve { app, base, source, caller, modules, break_imports } => match move s.engine.propose_next(app, base, source, caller, modules, break_imports) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),

@@ -267,7 +267,7 @@ fn Engine.answer_about(mut e: Engine, what: str, why: temper_sqldb.StoreError) -
 }
 
 /// The automatons that run and are there for this caller. One who names no tenant is shown those of none.
-priv fn Engine.shown_to(mut e: Engine, all: Vec<temper_sqldb.Automaton>, caller: Caller) -> Vec<temper_sqldb.Automaton> needs { Outside } {
+fn Engine.shown_to(mut e: Engine, all: Vec<temper_sqldb.Automaton>, caller: Caller) -> Vec<temper_sqldb.Automaton> needs { Outside } {
     let shown: Vec<temper_sqldb.Automaton> = []
     for a in all { if !a.deleted && a.version > 0 && caller.reaches(a.at()) && (!caller.tenant.is_empty() || caller.is_platform || caller.everywhere) && caller.is_let_into(a.tenant) && !e.is_hidden(a, caller) { shown.push(a.clone()) } }
     shown

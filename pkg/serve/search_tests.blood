@@ -1,0 +1,196 @@
+/// A search of all the automatons of a tenant: what it finds, in which order, and what it tells nobody. On SQLite, and on
+/// Postgres if `TEMPER_PG_URL` names one.
+namespace temper_serve
+
+/// Memos that their writer reads whole and shares with some, who see no more than the name and the body.
+priv const MEMOS: str = r#"
+@temper.automaton(name: "@NAME@", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit person on Memo moves [write]")
+@temper.statement("permit person on Memo read * when is_writer")
+@temper.statement("permit person on Memo read [place, name, body] when is_shared")
+
+pub enum MemoPlace {
+    Open,
+    Filed,
+}
+
+@derive(temper.Entity)
+pub struct Memo {
+    pub place: MemoPlace,
+    pub body: String,
+    pub name: String,
+    pub aside: Option<String>,
+    pub shared: Vec<User>,
+    pub writer: User,
+}
+
+@derive(temper.Transitions)
+impl Memo {
+    @temper.predicate
+    pub fn is_writer(self, ctx: temper.Context) -> bool {
+        Some(self.writer) == ctx.acting_for()
+    }
+
+    @temper.predicate
+    pub fn is_shared(self, ctx: temper.Context) -> bool {
+        match ctx.acting_for() {
+            Some(u) => self.shared.contains(u),
+            None => false,
+        }
+    }
+
+    @temper.action
+    pub fn write(name: String, body: String, aside: Option<String>, shared: Vec<User>, ctx: temper.Context) -> Memo {
+        Memo {
+            place: MemoPlace.Open,
+            body: body,
+            name: name,
+            aside: aside,
+            shared: shared,
+            writer: ctx.user(),
+        }
+    }
+}
+"#
+
+priv fn memos(name: str) -> str { MEMOS.replace("@NAME@", name) }
+
+/// Have `who` write a memo in the automaton that `said` names, a little later than the one before.
+priv fn write_memo(mut e: Engine, said: str, id: str, who: str, name: str, body: str, more: str = "") needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
+    let .Some(app) = temper_sqldb.Address.read(said) else { std.test.fail_msg("$said names no automaton"); return }
+    let inputs: str = "{\"name\":${std.json.encode(name)},\"body\":${std.json.encode(body)},\"aside\":null,\"shared\":[]}"
+    if !more.is_empty() { inputs = inputs.replace("\"aside\":null,\"shared\":[]", more) }
+    let got = e.ask(Place { app, record: "Memo", id: id.clone() }, .Move { caller: Caller { person: .Some(who.clone()) }, move_name: "write", req_id: .None, inputs })
+    std.test.assert_eq("$id: ${got.body}", got.status, 200)
+    pass(mut e, 100)
+}
+
+/// What a search says to a person, whole.
+priv fn searched(mut e: Engine, who: str, query: str, tenant: str = "t1") -> str needs { Outside, std.test.Asserts } {
+    let got = web(mut e, Gate {}, sent("GET /tenants/$tenant/search?$query", "X-Caller-Person: $who\r\nX-Caller-Tenant: $tenant", ""))
+    std.test.assert_eq("${got.body} to $query", got.status, 200)
+    got.body
+}
+
+/// The hits of a search in their order, each as its automaton and its id, or with `part` as that member of it.
+priv fn hits_of(text: str, part: str = "") -> str {
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return "not JSON" }
+    let .Some(hits) = doc.root().get("hits") else { return "no hits" }
+    let all: Vec<str> = []
+    let each = hits.elems()
+    while each.next(hits) is .Some(hit) { all.push(if part.is_empty() { "${member(hit.encode(), "app")}/${member(hit.encode(), "id")}" } else { member(hit.encode(), part) }) }
+    std.text.join(all, " ")
+}
+
+priv fn hits_for(mut e: Engine, who: str, query: str, tenant: str = "t1") -> str needs { Outside, std.test.Asserts } { hits_of(searched(mut e, who, query, tenant)) }
+
+test "a search finds the records of every automaton of a tenant that a person may read, by what they may read of them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        for (tenant, name) in [("t1", "memos"), ("t1", "plans"), ("t2", "memos")] { std.test.assert_eq(name, a.admit(tenant, memos(name)).status, 200) }
+        write_memo(mut a, "t1/memos", "trip", "kim", "Boat trip", "The budget for the harbour is small.")
+        write_memo(mut a, "t1/plans", "sums", "kim", "Budget", "Boats and nets.", "\"aside\":\"lantern\",\"shared\":[\"lee\"]")
+        write_memo(mut a, "t1/memos", "lees", "lee", "A boat of my own", "budget: none")
+        write_memo(mut a, "t2/memos", "far", "kim", "Boat budget", "")
+
+        // Each word has to be in the record, in any case and in any of its texts. One in the name goes first.
+        std.test.assert_eq("both words", hits_for(mut a, "kim", "q=BOAT+budg"), "plans/sums memos/trip")
+        std.test.assert_eq("the start of a word alone", hits_for(mut a, "kim", "q=udget"), "")
+        std.test.assert_eq("a word that is nowhere", hits_for(mut a, "kim", "q=boat+whale"), "")
+        std.test.assert_eq("a text that may be missing", hits_for(mut a, "kim", "q=lantern"), "plans/sums")
+        std.test.assert_eq("no words", hits_for(mut a, "kim", "q=+%22+"), "")
+
+        // The letters inside a word of a name are no reason to go first, nor to be found.
+        write_memo(mut a, "t2/memos", "old", "ann", "Harbour", "arbitrary")
+        for i in 0..70 { write_memo(mut a, "t2/memos", "m$i", "ann", "Harbour $i", if i == 3 { "carbon arbour" } else { "carbon" }) }
+        write_memo(mut a, "t2/memos", "new", "ann", "Trees", "An arboretum")
+        std.test.assert_eq("inside words", hits_for(mut a, "ann", "q=arb", "t2"), "memos/new memos/m3 memos/old")
+        std.test.assert_eq("the first of them", hits_for(mut a, "ann", "q=arb&top=1", "t2"), "memos/new")
+        std.test.assert_eq("that there are more", member(searched(mut a, "ann", "q=arb&each=2", "t2"), "more"), "[\"memos\"]")
+
+        // What is not for somebody is not found by them, and neither is what is shared by a field that is not.
+        std.test.assert_eq("lee's", hits_for(mut a, "lee", "q=boat"), "memos/lees plans/sums")
+        std.test.assert_eq("a field that is not shared", hits_for(mut a, "lee", "q=lantern"), "")
+        std.test.assert_eq("a shared record's", member(searched(mut a, "lee", "q=lantern+budget"), "more"), "[]")
+        std.test.assert_eq("a stranger's", searched(mut a, "ann", "q=boat"), searched(mut a, "ann", "q=whale"))
+        // Another tenant's are found there and nowhere else.
+        std.test.assert_eq("t2's", hits_for(mut a, "kim", "q=boat", "t2"), "memos/far")
+        assert web(mut a, Gate {}, sent("GET /tenants/t2/search?q=boat", "X-Caller-Person: kim\r\nX-Caller-Tenant: t1", "")).status == 403
+
+        // Which automatons, which one first, and how many.
+        std.test.assert_eq("one automaton", hits_for(mut a, "kim", "q=boat&apps=memos"), "memos/trip")
+        std.test.assert_eq("the open one first", hits_for(mut a, "lee", "q=budget&first=memos&apps=memos,plans"), "plans/sums memos/lees")
+        write_memo(mut a, "t1/plans", "last", "kim", "Boat paint", "")
+        std.test.assert_eq("the newest first", hits_for(mut a, "kim", "q=boat&top=2"), "plans/last memos/trip")
+        std.test.assert_eq("the open one before it", hits_for(mut a, "kim", "q=boat&top=2&first=memos"), "memos/trip plans/last")
+        let cut_off = searched(mut a, "kim", "q=boat&each=1")
+        assert hits_of(cut_off) == "plans/last memos/trip" && member(cut_off, "more") == "[\"plans\"]" && member(cut_off, "unread") == "[]"
+        // Out of time it ends after one automaton, and whoever asks again for the rest gets it.
+        let hasty = searched(mut a, "kim", "q=boat&timeout_ms=0&first=plans")
+        assert hits_of(hasty) == "plans/last plans/sums" && member(hasty, "unread") == "[\"memos\"]"
+        std.test.assert_eq("the rest", hits_for(mut a, "kim", "q=boat&timeout_ms=0&first=plans&apps=memos"), "memos/trip")
+        for odd in ["", "top=3", "q=a&top=0", "q=a&each=x", "q=a&more=1", "q=a&timeout_ms=soon", "q=${"a+b+c+d+e+f+g+".repeat(1)}h+i+j+k+l+m", "q=${"x".repeat(TYPED_MAX + 1)}"] {
+            std.test.assert_eq(odd, web(mut a, Gate {}, sent("GET /tenants/t1/search?$odd", "X-Caller-Person: kim\r\nX-Caller-Tenant: t1", "")).status, 400)
+        }
+        assert web(mut a, Gate {}, sent("POST /tenants/t1/search?q=boat", "X-Caller-Person: kim\r\nX-Caller-Tenant: t1", "")).status == 405
+        assert a.take_troubles().is_empty()
+    }
+}
+
+test "a search looks only into the automatons that a token names, and not into one that is for others" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        for name in ["memos", "plans"] { std.test.assert_eq(name, a.admit("t1", memos(name)).status, 200) }
+        let secret = memos("vaulted").replace("roles: [\"owner\"])", "roles: [\"owner\"], visibility: \"private\")").replace("permit person on", "permit role(owner) on")
+        std.test.assert_eq("a private one", a.admit("t1", secret).status, 200)
+        for name in ["memos", "plans"] { write_memo(mut a, "t1/$name", "m", "kim", "Boat", "") }
+        // A token for the tenant, one for an automaton of it, and one that makes no moves.
+        for (more, found) in [("", "plans/m memos/m"), (",\"only_automatons\":[\"memos\"]", "memos/m"), (",\"only_moves\":[]", "plans/m memos/m"), (",\"only_automatons\":[]", "")] {
+            let got = web(mut a, gate_of("k"), sent("GET /search?q=boat", bearer("kim", ",\"tenant\":\"t1\"$more"), ""))
+            std.test.assert_eq("${got.body} with $more", hits_of(got.body), found)
+            // Nor is there a word of the one that is not there for them.
+            assert got.status == 200 && !got.body.contains("vaulted")
+        }
+    }
+}
+
+test "a hit says where its words are, and nothing that is no text for people" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-words")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            let e = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move e)
+            forget(at, ["memos"])?
+            std.test.assert_eq("admitted", e.admit("t1", memos("memos")).status, 200)
+            let long = "${"far away ".repeat(60)}the budget\nfor the harbour ${"and so on ".repeat(60)}"
+            let all: Vec<(str, str, str)> = [("long", "Boat trip", long), ("odd", "100%_sure", "a\\b of it"), ("pic", "Red kite", "${"kiteAAA/".repeat(60)}"), ("kana", "Reise", "東京タワーへ行く"), ("umlaut", "Übergröße", "“Quoted” words")]
+            for (id, name, body) in all {
+                let inputs = "{\"name\":${std.json.encode(name)},\"body\":${std.json.encode(body)},\"aside\":null,\"shared\":[]}"
+                let got = e.ask(Place { app: t1("memos"), record: "Memo", id: id.clone() }, .Move { caller: Caller { person: .Some("kim") }, move_name: "write", req_id: .None, inputs })
+                std.test.assert_eq("${got.body}", got.status, 200)
+            }
+            let kept = e.ask(Place { app: t1("memos"), record: "Memo", id: "note" }, .Move { caller: Caller { person: .Some("kim") }, move_name: "write", req_id: .None, inputs: "{\"name\":\"Plain\",\"body\":\"\",\"aside\":\"Ahoy\\\\there O\\\"Neil 5%\",\"shared\":[]}" })
+            std.test.assert_eq("${kept.body}", kept.status, 200)
+            for (typed, found) in [("ahoy", "note"), ("ahoy\\there", "note"), ("o\"neil", "note"), ("5%", "note"), ("harbour budget", "long"), ("%_s", "odd"), ("100%", "odd"), ("a%b", ""), ("a\\b", "odd"), ("kiteaaa", ""), ("kite", "pic"), ("タワー", "kana"), ("größe", ""), ("quoted", "umlaut")] {
+                let q = typed.replace("%", "%25").replace(" ", "+")
+                std.test.assert_eq(typed, hits_of(searched(mut e, "kim", "q=$q"), "id"), found)
+            }
+            // The title shows the one word, so what is shown of the text is where the other one is.
+            let said = searched(mut e, "kim", "q=trip+harbour")
+            std.test.assert_eq("title", hits_of(said, "title"), "Boat trip")
+            std.test.assert_eq("field", hits_of(said, "where"), "body")
+            let words = hits_of(said, "words")
+            assert words.contains("the budget for the harbour") && words.len() < 200 && words.starts_with("…") && words.ends_with("…")
+            std.test.assert_eq("in the title", "${hits_of(said, "in_title")} ${hits_of(searched(mut e, "kim", "q=trip"), "in_title")}", "false true")
+            std.test.assert_eq("nothing more to show", hits_of(searched(mut e, "kim", "q=trip"), "words"), "")
+            forget(at, ["memos"])?
+        }
+    }
+}

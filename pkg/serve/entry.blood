@@ -61,7 +61,7 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     }
     if hidden { app = .None }
     // They tell of every tenant's automatons.
-    if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
+    if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } | .Search { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
     if (gate.creators.is_some() || gate.makers.is_some()) && e.makes_new(call)? {
         if gate.creators is .Some(creators) && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }

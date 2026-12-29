@@ -298,6 +298,11 @@ pub fn Stores.list_records(mut s: Stores, app: temper_sqldb.Address, a: temper_a
     }
 }
 
+/// The records of a type that have all of `words`, for a caller and everyone they read for.
+pub fn Stores.search(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, record: str, words: Vec<str>, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx>) -> temper_sqldb.Found needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(app, a)? { .Some(i) => s.files[i].store.search(record, words, top, ctx, also)?, .None => s.lines[0].search(record, words, top, ctx, also)? }
+}
+
 pub fn Stores.read_history(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx>) -> temper_sqldb.History needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(place.app, a)? {
         .Some(i) => s.files[i].store.read_history(place.record, place.id, top, ctx, also)?,

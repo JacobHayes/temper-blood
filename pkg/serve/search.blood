@@ -1,0 +1,152 @@
+/// Finding records of all the automatons of a tenant at once, by the words in them.
+///
+/// Whose automatons and records those are is asked as for any other read: what is not there for the caller is not
+/// searched, and a record is found by what they may read of it alone. The node does nothing else meanwhile, so a search
+/// ends in good time and says which automatons it did not get to.
+namespace temper_serve
+
+/// How long a search goes on to the next type of record. The first automaton is searched whole, however long that takes,
+/// so that whoever asks again for the rest gets there.
+priv const SEARCH_MS: u64 = 50
+
+/// The most hits one answer holds, and how many it holds if nobody says.
+priv const HITS_MAX: u64 = 200
+priv const HITS_USUAL: u64 = 30
+
+/// The longest text to search for, and the most words in it.
+priv const TYPED_MAX: u64 = 400
+priv const WORDS_MAX: u64 = 12
+
+/// What to look for in the automatons of `tenant`, or in those of them that `apps` names.
+@derive(Eq, Show)
+pub struct SearchAsk {
+    pub tenant: str,
+    /// As `temper_sqldb.search_words` gives them.
+    pub words: Vec<str> = [],
+    pub apps: Option<Vec<str>> = .None,
+    /// The automaton that is searched first, and whose hits go before those of others that are as good.
+    pub first: str = "",
+    /// How many hits to give, in all and of one automaton.
+    pub top: u64 = HITS_USUAL,
+    pub each: u64 = HITS_MAX,
+    pub within_ms: u64 = SEARCH_MS,
+}
+
+/// Read the query of a search. A part this server does not know is refused, as in a list.
+pub fn SearchAsk.parse(query: str, tenant: str) -> Result<SearchAsk, Answer> {
+    let ask = SearchAsk { tenant: tenant.clone() }
+    let asks = false
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let at = std.text.find(part, "=") catch { std.NotFound => part.len() }
+        let (.Some(name), .Some(value)) = (query_text(part[0..at]), query_text(part[std.num.min(at + 1, part.len())..part.len()])) else {
+            return .Err(Answer.refuse(400, "the query has a broken % in it"))
+        }
+        match name {
+            "q" => {
+                asks = true
+                if value.len() > TYPED_MAX { return .Err(coded(400, "bad_query_value", "`q` is $TYPED_MAX bytes at most", name)) }
+                ask.words = temper_sqldb.search_words(value)
+                if ask.words.len() > WORDS_MAX { return .Err(coded(400, "bad_query_value", "`q` is $WORDS_MAX words at most", name)) }
+            },
+            "apps" => { ask.apps = .Some(names_in(value)) },
+            "first" => { ask.first = value },
+            "top" | "each" => {
+                let n = (try std.num.parse_u64(value)).ok() ?? 0
+                if n == 0 || n > HITS_MAX { return .Err(coded(400, "bad_query_value", "`$name` should be a number from 1 to $HITS_MAX", name)) }
+                if name == "top" { ask.top = n } else { ask.each = n }
+            },
+            "timeout_ms" => {
+                let .Some(n) = (try std.num.parse_u64(value)).ok() else { return .Err(coded(400, "bad_query_value", "`timeout_ms` should be a number of milliseconds", name)) }
+                ask.within_ms = std.num.min(n, SEARCH_MS)
+            },
+            _ => return .Err(coded(400, "unknown_query_option", "a search takes no `$name`", name)),
+        }
+    }
+    if asks { .Ok(ask) } else { .Err(coded(400, "bad_query_value", "say in `q` which words to look for", "q")) }
+}
+
+/// A record that was found, as clients read it. `where` is the field that `words` is from. `in_title` says that the title
+/// has every word, so that whoever puts two answers together knows which go first.
+@derive(std.Json)
+priv struct HitShown {
+    app: str,
+    record: str,
+    id: str,
+    title: str,
+    status: Option<str>,
+    updated: i64,
+    @std.Json(rename: "where")
+    field: str,
+    words: str,
+    in_title: bool,
+}
+
+/// `more` names the automatons that have hits which are not here, and `unread` those that were not searched.
+@derive(std.Json)
+priv struct SearchShown { ok: bool = true, hits: Vec<HitShown>, more: Vec<str>, unread: Vec<str> }
+
+/// The records that have every word somewhere, in the automatons that are there for this caller: those that are called by
+/// the words first, then the ones of the automaton `ask.first`, and then the last changed.
+pub fn Engine.search(mut e: Engine, ask: SearchAsk, caller: Caller) -> Answer needs { Outside } {
+    let all = e.stores.all() catch { why => return e.answer_about("the registry", why) }
+    all.retain { a => a.tenant == ask.tenant && (ask.apps is .None || ask.apps is .Some(names) && names.contains(a.name)) }
+    let apps = [a.at() for a in e.shown_to(all, caller)]
+    // This keeps the order of the others.
+    apps.sort_by_key { a => a.name != ask.first }
+    let hits: Vec<(str, temper_sqldb.Hit)> = []
+    let more: Vec<str> = []
+    let unread: Vec<str> = []
+    let until = elapsed_ms() + ask.within_ms
+    let begun = false
+    if ask.words.is_empty() { apps.clear() }
+    for app in apps {
+        if begun && elapsed_ms() >= until { unread.push(app.name.clone()); continue }
+        match move e.search_in(app, ask, caller, if begun { .Some(until) } else { .None }) {
+            .Read { found } => {
+                begun = true
+                if found.more { more.push(app.name.clone()) }
+                for hit in found.hits { hits.push((app.name.clone(), hit.clone())) }
+            },
+            .NotFor => {},
+            .Unread => unread.push(app.name.clone()),
+        }
+    }
+    hits.sort_by { a, b => if a.1.in_title != b.1.in_title { b.1.in_title.cmp(a.1.in_title) } else if (a.0 == ask.first) != (b.0 == ask.first) { (b.0 == ask.first).cmp(a.0 == ask.first) } else { b.1.updated.cmp(a.1.updated) } }
+    for (app, _) in hits.slice(std.num.min(ask.top, hits.len()), hits.len()) { if !more.contains(app) { more.push(app.clone()) } }
+    let shown = [HitShown { app: app.clone(), record: hit.record.clone(), id: hit.id.clone(), title: hit.title.clone(), status: hit.status.clone(), updated: hit.updated, field: hit.field.clone(), words: hit.words.clone(), in_title: hit.in_title } for (app, hit) in hits.slice(0, std.num.min(ask.top, hits.len()))]
+    Answer { status: 200, body: std.json.encode(SearchShown { hits: shown, more, unread }) }
+}
+
+/// What came of searching one automaton: its hits, that it has nothing for this caller, or nothing now.
+priv enum Searched { Read { found: temper_sqldb.Found }, NotFor, Unread }
+
+priv fn Engine.search_in(mut e: Engine, app: temper_sqldb.Address, ask: SearchAsk, caller: Caller, until_ms: Option<u64>) -> Searched needs { Outside } {
+    for _ in 0..TURNS {
+        return e.search_once(app, ask, caller, until_ms) catch {
+            // One that is being changed can be searched another time, and one that turns this caller away can't.
+            Turned { answer } => if answer.status == 503 { .Unread } else { .NotFor },
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            // Whoever runs this node is told why.
+            why => { let _ = e.answer_for(app, why); .Unread },
+        }
+    }
+    .Unread
+}
+
+priv fn Engine.search_once(mut e: Engine, app: temper_sqldb.Address, ask: SearchAsk, caller: Caller, until_ms: Option<u64>) -> Searched needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
+    let now = e.now()
+    let who = e.let_among(i, caller, now)?
+    let its = e.loaded[i].admitted
+    let found = temper_sqldb.Found { hits: [], more: false }
+    for rec in its.app.records {
+        if until_ms is .Some(end) && elapsed_ms() >= end { return .Unread }
+        let one = e.stores.search(app, its, rec.name, ask.words, ask.each, who.ctx(now, ""), who.others(now, ""))?
+        found.more = found.more || one.more
+        found.hits.append_cloned(one.hits)
+    }
+    found.hits.sort_by { a, b => if a.in_title != b.in_title { b.in_title.cmp(a.in_title) } else { b.updated.cmp(a.updated) } }
+    if found.hits.len() > ask.each { found = temper_sqldb.Found { hits: found.hits.slice(0, ask.each), more: true } }
+    .Read { found }
+}
