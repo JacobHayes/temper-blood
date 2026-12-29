@@ -465,7 +465,11 @@ priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { 
     }
     if r.method != "GET" { return Answer.refuse(405, "this path takes GET") }
     if r.path == "/healthz" { return Answer.text(200, "ok") }
-    if parts.len() == 3 && parts[1] == ".well-known" { return g.describe(parts[2], r.asked("nonce")) }
+    if parts.len() >= 3 && parts[1] == ".well-known" {
+        if parts.len() == 3 && g.config.descriptors.any({ d => d.name == parts[2] }) { return g.describe(parts[2], r.asked("nonce")) }
+        let .Some(dir) = g.config.well_known.clone() else { return not_found() }
+        return known_file(dir, std.text.join(parts.slice(2, parts.len()), "/"), r.wants().gzip)
+    }
     if r.path == "/" {
         if g.config.uis.is_empty() { return not_found() }
         return Answer.redirect(302, "/apps/${g.config.uis[0].name}/ui/")

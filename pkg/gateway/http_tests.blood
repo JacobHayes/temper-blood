@@ -109,6 +109,9 @@ test "a page of the automaton is its index, and a missing file is missing" {
             let answer = ui_file(ui, page)
             assert answer.status == 200 && answer.body == std.bytes.of_str("<p>") && answer.headers.contains(("Cache-Control", "no-cache"))
         }
+        // Beside a UI a name with no file is one of its pages. Under /.well-known/ it is nothing.
+        assert known_file(ui, "assets/x-1.js").body == asset.body
+        for missing in ["", "somewhere", "../secret.txt", "%2e%2e/secret.txt"] { assert known_file(ui, missing).status == 404 }
         for missing in ["assets/x-2.js", "../secret.txt", "%2e%2e/secret.txt", "secret.txt"] { assert ui_file(ui, missing).status == 404 }
     }
 }

@@ -38,6 +38,8 @@ pub struct Config {
     pub sandbox_pages: bool = false,
     /// What this address says of itself before anybody signs in, by the name it is asked under.
     pub descriptors: Vec<Descriptor> = [],
+    /// The directory of the other files that are served under `/.well-known/`.
+    pub well_known: Option<str> = .None,
 }
 
 /// A JSON object that is served at `/.well-known/<name>`, as its members and their JSON.
@@ -92,6 +94,7 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
                 if says.any({ m => m.0 is "server_id" | "key" | "proof" }) { fail BadArgs { why: "$flag $name may not say `server_id`, `key` or `proof`, which this gateway does itself" } }
                 c.descriptors.push(Descriptor { name, says })
             },
+            "--well-known-dir" => { c.well_known = .Some(value) },
             "--issuer" => { c.realm.issuer = value },
             "--audience" => { c.realm.audience = value },
             "--kid" => { c.realm.kid = value },
