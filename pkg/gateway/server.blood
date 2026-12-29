@@ -72,17 +72,13 @@ priv enum Why {
     /// To answer a request with what Temper says. After one that `changes` something, look again. With `is_page`
     /// the answer is a page that Temper keeps.
     Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool, is_page: bool },
-    /// To know which place an automaton is in, and then who is in that place, for a token with a person's role.
-    RoleApp { conn: u64, keep_alive: bool, subject: str, app: str },
-    RolePlace { conn: u64, keep_alive: bool, subject: str, app: str, place: str },
-    /// To know that each automaton an agent's token is asked for is in the place, and then who is in that place.
-    AgentApp { conn: u64, keep_alive: bool, ask: AgentAsk, at: u64, unbuilt: Vec<str>, then: Option<Passing> },
-    AgentPlace { conn: u64, keep_alive: bool, ask: AgentAsk, unbuilt: Vec<str>, then: Option<Passing> },
+    /// To know who is in a tenant, for a token of a person's or of their agent's.
+    RoleTenant { conn: u64, keep_alive: bool, subject: str, app: str, tenant: str },
+    AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
+    /// To know whose the record behind an agent's key is.
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
     /// To know whether the record behind an agent's key stands, for the next key.
     KeyRenew { conn: u64, keep_alive: bool, key: str },
-    AgentNew { conn: u64, keep_alive: bool, given: GivenAgent },
-    /// To know who is in a place now, for the sockets that are open with a role in it.
     /// To use up a link that signs one more device in.
     Device { conn: u64, keep_alive: bool, over_tls: bool },
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
@@ -187,13 +183,11 @@ pub linear struct Gateway {
     priv held: u64,
     priv asked: Map<u64, Why>,
     priv next_n: u64,
-    /// The token this gateway reads with, and when to make another.
-    priv reader_token: str,
-    priv reader_secs: u64,
+    /// The tokens this gateway reads with, one for each tenant, and when to make each again.
+    priv readers: Map<str, (str, u64)>,
     /// The token it asks with for `--sessions`, which has its own role.
     priv own_token: str,
     priv own_secs: u64,
-    /// The places that a socket is open with a role in.
     priv live: Live,
     /// Keys that wait to be fetched with a code, each once.
     priv codes: Vec<KeyCode>,
@@ -226,8 +220,7 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
         held: 0,
         asked: Map.new(),
         next_n: BELL + 1,
-        reader_token: "",
-        reader_secs: 0,
+        readers: Map.new(),
         own_token: "",
         own_secs: 0,
         live: Live {},
@@ -442,15 +435,7 @@ fn Gateway.reply_to(mut g: Gateway, conn: u64, a: Answer, keep_alive: bool) need
 
 /// Answer a request, or start on what it asks for.
 priv fn Gateway.route(mut g: Gateway, i: u64, r: Request) needs { Loop } {
-    let parts = r.path.split("/")
-    if g.is_news(parts, r) { g.hold(i, r) } else { g.route_known(i, parts, r) }
-}
-
-/// Whether this part of a path stands for the automatons. Temper takes both words too.
-priv fn is_automatons(part: str) -> bool { part is "apps" | "automatons" }
-
-/// `route`, once it is known which automatons there are.
-fn Gateway.route_known(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) needs { Loop } {
+    let parts = at_home(r.path.split("/"))
     if r.method == "GET" && g.config.rules.boards.find_index({ b => b.path == r.path }) is .Some(at) { g.read_board(i, at, r); return }
     if parts.len() == 6 && is_automatons(parts[1]) && parts[3] == "ws" {
         if r.method != "GET" { g.conns[i].answer(Answer.refuse(405, "this path takes GET"), r.keep_alive); return }
@@ -465,13 +450,17 @@ fn Gateway.route_known(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) need
     g.conns[i].answer(g.page(parts, r), r.keep_alive)
 }
 
+/// Whether this part of a path stands for the automatons. Temper takes both words too.
+fn is_automatons(part: str) -> bool { part is "apps" | "automatons" }
+
 /// The answer to a request that takes no more than this machine to answer.
 priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { Loop } {
     if parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "auth" && parts[4] == "guest" {
-        if g.known_as(parts[2]).is_none() { return Answer.refuse(404, "there is no automaton `${parts[2]}`") }
+        let .Some(app) = g.known_as(parts[2]) else { return Answer.refuse(404, "there is no automaton `${parts[2]}`") }
+        let (tenant, _) = sides_of(g.temper_name(app))
         if r.method != "POST" { return Answer.refuse(405, "this path takes POST") }
         let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => return Answer.refuse(502, "this machine has no random numbers") }
-        return g.issuer.guest(r.body, std.enc.hex_str(fresh.view_of()), wall_ms() / 1_000, g.config.guest_secs)
+        return g.issuer.guest(tenant, r.body, std.enc.hex_str(fresh.view_of()), wall_ms() / 1_000, g.config.guest_secs)
     }
     if r.method != "GET" { return Answer.refuse(405, "this path takes GET") }
     if r.path == "/healthz" { return Answer.text(200, "ok") }
@@ -516,17 +505,21 @@ priv fn Gateway.hand_out(mut g: Gateway, orders: std.sync.Channel<Order>) {
     }
 }
 
-/// The record as Temper knows it. Every key here has an automaton that a flag names.
-fn Gateway.at_temper(g: Gateway, key: Key) -> Key { Key { app: g.config.temper_name(key.app) ?? key.app, ..key.clone() } }
+/// The record as Temper knows it.
+fn Gateway.at_temper(g: Gateway, key: Key) -> Key { Key { app: g.temper_name(key.app), ..key.clone() } }
 
-/// A read that this gateway makes for itself.
+/// A read that this gateway makes for itself, as somebody of the automaton's own tenant.
 priv fn Gateway.read_as_reader(mut g: Gateway, key: Key, beyond: Option<u64>) -> Errand needs { std.sys.Clock } {
     let now = wall_ms() / 1_000
-    if now >= g.reader_secs {
-        g.reader_token = g.issuer.sign(g.config.reader, now, 3_600)
-        g.reader_secs = now + 3_000
+    let its = g.at_temper(key)
+    let (tenant, _) = sides_of(its.app)
+    let none: (str, u64) = ("", 0)
+    let (token, until) = g.readers.get(tenant) catch { std.NotFound => none }
+    if now >= until {
+        token = g.issuer.sign(tenant, g.config.reader, now, 3_600)
+        g.readers.insert(tenant, (token.clone(), now + 3_000))
     }
-    .Read { key: g.at_temper(key), token: g.reader_token.clone(), beyond, patience_ms: g.config.patience_ms }
+    .Read { key: its, token, beyond, patience_ms: g.config.patience_ms }
 }
 
 /// Take an answer of Temper's to what asked for it.
@@ -579,13 +572,10 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
                 g.hand_back(conn, keep_alive, reply, g.headers_for(false))
             }
         },
-        .AgentApp { conn, keep_alive, ask, at, unbuilt, then } => g.agent_app(conn, keep_alive, ask, at, unbuilt, then, reply),
-        .AgentPlace { conn, keep_alive, ask, unbuilt, then } => g.agent_place(conn, keep_alive, ask, unbuilt, then, reply),
+        .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, reply),
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, reply),
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, reply),
-        .AgentNew { conn, keep_alive, given } => g.agent_new(conn, keep_alive, given, .Some(reply.clone())),
-        .RoleApp { conn, keep_alive, subject, app } => g.role_app(conn, keep_alive, subject, app, reply),
-        .RolePlace { conn, keep_alive, subject, app, place } => g.role_place(conn, keep_alive, subject, app, place, reply),
+        .RoleTenant { conn, keep_alive, subject, app, tenant } => g.role_tenant(conn, keep_alive, subject, app, tenant, reply),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
     }
 }
@@ -604,7 +594,7 @@ priv fn words_of(reply: Reply) -> str {
 /// The record a socket may open, or what turns it away. What the browser wants to know is in the query,
 /// because it can set no headers on a WebSocket.
 priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -> Result<Key, Answer> {
-    let known = g.named_as(app, r.asked("token").is_some())
+    let known = g.known_as(app)
     if known.is_none() || !is_id(record) || !is_id(id) { return .Err(Answer.refuse(404, "there is no such record")) }
     if r.asked("token").is_none() { return .Err(Answer.refuse(401, "token required")) }
     .Ok(Key { app: known ?? app, record: record.clone(), id: id.clone() })
@@ -918,7 +908,7 @@ priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
             let is_held = after.is_some() && g.held < HELD_MAX
             if is_held { g.held += 1 }
             let from: str = if after is .Some(n) { "&after=$n${if is_held { "" } else { "&timeout_ms=0" }}" } else { "" }
-            let path = "/apps/${g.temper_name(g.sockets[k].own.app)}/tdata/$$events?set=$set$from"
+            let path = "${g.temper_path(g.sockets[k].own.app)}/tdata/$$events?set=$set$from"
             let errand = Errand.Pass { method: "GET", path, headers: [("Authorization", "Bearer ${g.sockets[k].token}")], body: [], is_held }
             g.ask(errand, .Changes { socket: g.sockets[k].at, set, is_held })
         }
@@ -1079,8 +1069,9 @@ priv fn Gateway.tell_records(mut g: Gateway) needs { std.sys.Clock, std.sys.Rand
         let raw = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => return }
         let .Some((is_there, once)) = g.seats[i].next(now, "presence-${std.enc.hex_str(raw.view_of())}") else { continue }
         let name = if is_there { g.config.rules.presence[at].connect.clone() } else { g.config.rules.presence[at].disconnect.clone() }
+        let at_temper = g.at_temper(key)
         // The player's own token may have ended while they were here.
-        let token = g.issuer.sign(subject, wall_ms() / 1_000, 120)
-        g.ask(.Move { key: g.at_temper(key), token, name, input: "{}", once }, .Tell { key, subject })
+        let token = g.issuer.sign(sides_of(at_temper.app).0, subject, wall_ms() / 1_000, 120)
+        g.ask(.Move { key: at_temper, token, name, input: "{}", once }, .Tell { key, subject })
     }
 }

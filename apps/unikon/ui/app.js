@@ -1,9 +1,10 @@
 import { addBrokenCredit, addCheers, automatonIn, nameTemplate } from "./blood.js";
-import { HOME, Line, api, freshId, me, rename, signIn, wordsOf } from "./net.js";
+import { BASE, HOME, Line, api, freshId, me, pathOf, rename, signIn, wordsOf } from "./net.js";
 import { columnsOf, movesFrom, pairsOf, readInput, readSheet, readShape, short } from "./shape.js";
 
 const ROOM = { record: "Workspace", id: "main" };
 const FOLLOWED = 7;
+const HOME_API = BASE.replace("/apps/", "/automatons/");
 const at = (id) => document.getElementById(id);
 
 const state = {
@@ -38,13 +39,13 @@ const told = (value) => (pairsOf(state.roomFields?.p_name)?.find(([who]) => who 
 const online = () => (pairsOf(state.roomFields?.p_online) ?? []).filter(([, here]) => here).map(([who]) => who);
 
 async function refreshList() {
-  const { ok, said } = await api("GET", "");
+  const { ok, said } = await api("GET", "/automatons");
   if (!ok) { at("line").textContent = "Temper does not answer"; return; }
   const before = state.list;
-  state.list = said.automatons;
+  state.list = said.automatons.map((a) => (a.tenant === me.tenant ? a : { ...a, name: `${a.tenant}/${a.name}` }));
   state.backend = said.backend;
   state.constructor = said.constructor === true;
-  for (const a of said.automatons) if (before && !before.some((b) => b.name === a.name)) toast(`${a.name} is live`);
+  for (const a of state.list) if (before && !before.some((b) => b.name === a.name)) toast(`${a.name} is live`);
   drawList(before);
   drawTop();
 }
@@ -95,14 +96,14 @@ async function select(name, { tab = state.tab, record = "" } = {}) {
   drawTop();
   look();
   if (!(await loadShape(name))) return;
-  state.line = new Line(name, { record: state.record, id: freshId("tab") }, (said) => { if (state.name === name) hearRecord(said); });
+  state.line = new Line(pathOf(name, "apps"), { record: state.record, id: freshId("tab") }, (said) => { if (state.name === name) hearRecord(said); });
   await loadRows();
   draw();
   if (tab === "evolve") loadBench();
 }
 
 async function loadShape(name) {
-  const [doc, sheet] = await Promise.all([api("GET", `/${name}/openapi`), api("GET", `/${name}/sheet`)]);
+  const [doc, sheet] = await Promise.all([api("GET", `${pathOf(name)}/openapi`), api("GET", `${pathOf(name)}/sheet`)]);
   if (state.name !== name) return false;
   if (!doc.ok || !doc.said.components) { at("stage").replaceChildren(h("p", { className: "empty" }, `${name} can't be read now. ${wordsOf(doc.said)}`)); return false; }
   state.shaped = selected()?.bundle_hash ?? "";
@@ -114,7 +115,7 @@ async function loadShape(name) {
 
 async function loadRows() {
   const { name, record } = state;
-  const { ok, said } = await api("GET", `/${name}/tdata/${record}?$top=50&$orderby=updated%20desc`);
+  const { ok, said } = await api("GET", `${pathOf(name)}/tdata/${record}?$top=50&$orderby=updated%20desc`);
   if (state.name !== name || state.record !== record) return;
   state.refused = ok ? "" : wordsOf(said);
   const rows = new Map();
@@ -308,9 +309,9 @@ function drawProof() {
 async function loadBench() {
   const { name } = state;
   const [entry, changes, page] = await Promise.all([
-    api("GET", `/${HOME}/tdata/CatalogEntry('${name}')`),
-    api("GET", `/${HOME}/tdata/Proposal?$top=12&$orderby=proposed_at%20desc&$select=status,author_name,kind,rationale,result_note,resulting_version&$filter=${encodeURIComponent(`target_slug eq '${name}'`)}`),
-    api("GET", `/${name}/surface`),
+    api("GET", `${HOME_API}/tdata/CatalogEntry('${encodeURIComponent(name)}')`),
+    api("GET", `${HOME_API}/tdata/Proposal?$top=12&$orderby=proposed_at%20desc&$select=status,author_name,kind,rationale,result_note,resulting_version&$filter=${encodeURIComponent(`target_slug eq '${name}'`)}`),
+    api("GET", `${pathOf(name)}/surface`),
   ]);
   if (state.name !== name) return;
   state.changes = changes.ok ? changes.said.rows : [];
@@ -409,7 +410,7 @@ async function starterPage() {
   drawBench();
 }
 
-const homeMove = (record, id, move, input) => api("POST", `/${HOME}/tdata/${record}('${id}')/App.${move}`, input);
+const homeMove = (record, id, move, input) => api("POST", `${HOME_API}/tdata/${record}('${encodeURIComponent(id)}')/App.${move}`, input);
 const pulse = (summary) => state.room?.move("post_pulse", { summary: summary.slice(0, 280) });
 
 async function propose(slug, kind, rationale, code) {
@@ -424,7 +425,7 @@ async function evolve() {
   Object.assign(state, { busy: true, verdict: null });
   drawBench();
   const settle = await propose(name, "Spec", why, draft.text);
-  const { ok, status, said } = await api("POST", `/${name}/evolve`, { base_version: draft.base, source: draft.text });
+  const { ok, status, said } = await api("POST", `${pathOf(name)}/evolve`, { base_version: draft.base, source: draft.text });
   state.busy = false;
   const words = ok ? `Proved in ${Math.round(said.admit_ms)} ms` : wordsOf(said);
   if (ok) {
@@ -449,7 +450,7 @@ async function dress() {
   Object.assign(state, { busy: true, verdict: null });
   drawBench();
   const settle = await propose(name, "Surface", "Change its page", page.text);
-  const { ok, said } = await api("POST", `/${name}/surface`, page.text);
+  const { ok, said } = await api("POST", `${pathOf(name)}/surface`, page.text);
   state.busy = false;
   const words = ok ? "Everyone who has it open sees the new page." : wordsOf(said);
   if (ok) {
@@ -503,12 +504,12 @@ async function openMaker() {
 }
 
 async function spawn(source, what) {
-  const made = await api("POST", "", { source });
+  const made = await api("POST", "/automatons", { source });
   if (!made.ok) return made;
   const { app, version, bundle_hash } = made.said;
   const [proof] = made.said.proofs ?? [];
   await homeMove("CatalogEntry", app, "register", { slug: app, title: app, summary: what, spec_source: source, surface_title: "", live_version: version, bundle_hash, owner_label: me.name });
-  if (proof && what !== KINDS.at(-1)[1]) await api("POST", `/${app}/surface`, await starter(app, proof.record));
+  if (proof && what !== KINDS.at(-1)[1]) await api("POST", `${pathOf(app)}/surface`, await starter(app, proof.record));
   await refreshList();
   pulse(`started ${app}`);
   return made;
@@ -549,7 +550,7 @@ async function hearRoom(said) {
 }
 
 async function drawFeed() {
-  const { ok, said } = await api("GET", `/${HOME}/tdata/${ROOM.record}('${ROOM.id}')/$history?$top=60`);
+  const { ok, said } = await api("GET", `${HOME_API}/tdata/${ROOM.record}('${ROOM.id}')/$history?$top=60`);
   const pulses = ok ? said.moves.filter((m) => m.action === "post_pulse").slice(0, 30).reverse() : [];
   at("feed").replaceChildren(...(pulses.length ? pulses.map((m) => {
     const who = short(m.fields.last_move_by);
@@ -598,9 +599,10 @@ async function start() {
     at("stage").replaceChildren(h("p", { className: "empty" }, `Temper does not run ${HOME} yet, so nobody can sign in. Trying again.`));
     await new Promise((done) => setTimeout(done, 2000));
   }
-  state.room = new Line(HOME, ROOM, hearRoom);
+  state.room = new Line(BASE, ROOM, hearRoom);
   await refreshList();
-  const [, name, tab] = decodeURIComponent(location.hash).split("/");
+  const parts = decodeURIComponent(location.hash).split("/").slice(1);
+  const [name, tab] = [parts.slice(0, -1).join("/"), parts.at(-1)];
   const first = state.list?.find((a) => a.name === name) ?? state.list?.find((a) => a.name === HOME) ?? state.list?.[0];
   if (first) await select(first.name, { tab: ["live", "proof", "evolve"].includes(tab) ? tab : "live" });
   setInterval(() => {

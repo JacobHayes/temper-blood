@@ -24,13 +24,14 @@ const APP = "automaton_name";
 const RECORD = "record_name";
 const ID = "main";
 const at = (id) => document.getElementById(id);
-const base = `${location.origin}/automatons/${APP}`;
+const path = location.pathname.split("/ui/")[0];
+const base = `${location.origin}${path}`;
 const { token } = await (await fetch(`${base}/auth/guest`, { method: "POST" })).json();
 let page = null;
 let line;
 
 async function moves() {
-  const doc = await (await fetch(`/api/automatons/${APP}/openapi`)).json();
+  const doc = await (await fetch(`/api${path.replace("/apps/", "/automatons/")}/openapi`)).json();
   const found = Object.entries(doc.paths).flatMap(([path, item]) => {
     const name = path.startsWith(`/tdata/${RECORD}(`) ? path.split("/App.")[1] : null;
     return name ? [{ name, input: item.post.requestBody.content["application/json"].schema.properties }] : [];
@@ -67,8 +68,8 @@ function connect() {
   };
 }
 
-const list = await (await fetch("/api/automatons")).json();
-page = list.automatons.find((one) => one.name === APP)?.surface_version ?? null;
+const list = await (await fetch("/api/automatons", { headers: { Authorization: `Bearer ${token}` } })).json();
+page = list.automatons.find((one) => one.ui === `${path}/ui/`)?.surface_version ?? null;
 await moves();
 connect();
 </script>

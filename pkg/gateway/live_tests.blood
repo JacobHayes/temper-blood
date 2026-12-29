@@ -5,7 +5,7 @@ priv fn status_in(text: str) -> Status {
     Status.read(std.bytes.of_str(text)) ?? Status { said: [], automatons: [] }
 }
 
-priv const TWO: str = r#"{"ok":true,"backend":"sqlite","automatons":[{"name":"desk","version":1,"bundle_hash":"aa","admitted_at":5},{"name":"hall","version":3,"bundle_hash":"bb","surface_version":2}]}"#
+priv const TWO: str = r#"{"ok":true,"backend":"sqlite","automatons":[{"tenant":"home","name":"desk","version":1,"bundle_hash":"aa","admitted_at":5},{"tenant":"home","name":"hall","version":3,"bundle_hash":"bb","surface_version":2}]}"#
 
 test "a status is read with the page of each automaton, and what else it says is kept" {
     let s = status_in(TWO)
@@ -20,7 +20,7 @@ test "a status is read with the page of each automaton, and what else it says is
 
 test "what is no status is none, and a name that can't go in a path is left out" {
     for text in ["", "[]", "{}", r#"{"ok":false}"#] { assert Status.read(std.bytes.of_str(text)).is_none() }
-    assert status_in(r#"{"automatons":[{"name":"a/b","version":1},{"version":1}]}"#).automatons.is_empty()
+    assert status_in(r#"{"automatons":[{"tenant":"home","name":"a/b","version":1},{"version":1}]}"#).automatons.is_empty()
 }
 
 test "an automaton has changed if its version, its bundle or its page has, and a new one has not" {
@@ -45,14 +45,14 @@ priv fn accepts(flags: str) -> bool {
 }
 
 test "with --dynamic no automaton has to be named, and nothing else needs it but its own flags" {
-    assert accepts(" --dynamic") && accepts(" --dynamic --allow-constructor --ui desk=dist")
-    assert accepts(" --app desk=desk") && accepts(" --app desk=desk --ui desk=dist")
-    for flags in ["", " --ui desk=dist", " --app desk=desk --ui hall=dist", " --app desk=desk --allow-constructor", " --dynamic --temper-token t"] { assert !accepts(flags) }
+    assert accepts(" --dynamic") && accepts(" --dynamic --allow-constructor --app desk=home/desk --ui desk=dist")
+    assert accepts(" --app desk=home/desk") && accepts(" --app desk=home/desk --ui desk=dist")
+    for flags in ["", " --ui desk=dist", " --app desk=home/desk --ui hall=dist", " --app desk=home/desk --allow-constructor", " --dynamic --temper-token t"] { assert !accepts(flags) }
 }
 
 test "the operator's token has to be asked for by a name that says what it is for" {
     assert accepts(" --dynamic --allow-constructor --dev-constructor-token t")
-    assert !accepts(" --dynamic --dev-constructor-token t") && !accepts(" --app desk=desk --dev-constructor-token t")
+    assert !accepts(" --dynamic --dev-constructor-token t") && !accepts(" --app desk=home/desk --dev-constructor-token t")
     assert HELP.contains("--dev-constructor-token is for development and labs ONLY")
 }
 
@@ -83,4 +83,22 @@ test "a file for a record may be as long as Temper takes one, and nothing else m
         assert !(parse_request(std.bytes.of_str("$line HTTP/1.1\r\n$long")) is .Partial)
     }
     assert !(parse_request(std.bytes.of_str("PUT /api/automatons/desk/tdata/Doc('d')/$$value HTTP/1.1\r\nContent-Length: ${RECORD_FILE_MAX + 1}\r\n\r\n")) is .Partial)
+}
+
+priv fn at_home_text(path: str) -> str { std.text.join(at_home(path.split("/")), "|") }
+
+test "an automaton of a tenant is named with its tenant, and nothing else is taken for one" {
+    assert at_home_text("/tenants/home/apps/desk/ui/") == "|apps|home/desk|ui|"
+    assert at_home_text("/api/tenants/home/automatons/desk/tdata/Task") == "|api|automatons|home/desk|tdata|Task"
+    for path in ["/apps/desk/ui/", "/api/automatons/desk", "/api/tenants/home/automatons", "/tenants/home/apps", "/tenants/ho%2Fme/apps/desk/ui/", "/tenants/home/things/desk"] { assert at_home_text(path) == std.text.join(path.split("/"), "|") }
+}
+
+test "a name in a path is what a flag names, or an automaton of a tenant, and never one of no tenant" {
+    provide { std.sys.Host } {
+        let g = Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer x --dynamic --app desk=home/inner --listen 127.0.0.1:0".split(" "))?, issuer()?)?
+        defer Gateway.close(move g)
+        assert g.known_as("desk") == .Some("desk") && g.known_as("home/inner") == .Some("desk") && g.temper_path("desk") == "/tenants/home/automatons/inner"
+        assert g.known_as("work/inner") == .Some("work/inner") && g.temper_path("work/inner") == "/tenants/work/automatons/inner"
+        for none in ["inner", "", "home/", "/inner", "a/b/c"] { assert g.known_as(none).is_none() }
+    }
 }

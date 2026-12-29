@@ -11,8 +11,8 @@ priv struct VeiledTemper {
 }
 
 priv fn veiled_status(with_diary: bool) -> Vec<u8> {
-    let diary = if with_diary { ",{\"name\":\"diary\",\"version\":1,\"bundle_hash\":\"d\",\"surface_version\":0}" } else { "" }
-    std.bytes.of_str("{\"ok\":true,\"automatons\":[{\"name\":\"chores\",\"version\":1,\"bundle_hash\":\"c\",\"surface_version\":0}$diary]}")
+    let diary = if with_diary { ",{\"tenant\":\"home\",\"name\":\"diary\",\"version\":1,\"bundle_hash\":\"d\",\"surface_version\":0}" } else { "" }
+    std.bytes.of_str("{\"ok\":true,\"automatons\":[{\"tenant\":\"home\",\"name\":\"chores\",\"version\":1,\"bundle_hash\":\"c\",\"surface_version\":0}$diary]}")
 }
 
 /// Whose token this is, if it is one of the callers'.
@@ -24,8 +24,8 @@ priv fn VeiledTemper.is_caller(t: VeiledTemper, token: str) -> Option<str> needs
 priv fn VeiledTemper.answer(t: VeiledTemper, errand: Errand) -> Reply needs { std.sys.Clock } {
     match errand {
         // To anyone else there is no such record, which a read says as the record being none.
-        .Read { key, token, .. } => .Seen { snapshot: if key.app == "diary" && t.is_caller(token) is .Some(who) { Snapshot { position: t.position, body: "{\"shown_to\":\"$who\"}" } } else { Snapshot { position: 0, body: "null" } } },
-        .Look => if Status.read(veiled_status(false)) is .Some(status) { .Found { status } } else { .Lost { why: "no status" } },
+        .Read { key, token, .. } => .Seen { snapshot: if key.app == "home/diary" && t.is_caller(token) is .Some(who) { Snapshot { position: t.position, body: "{\"shown_to\":\"$who\"}" } } else { Snapshot { position: 0, body: "null" } } },
+        .Look { .. } => if Status.read(veiled_status(false)) is .Some(status) { .Found { status } } else { .Lost { why: "no status" } },
         .Pass { path, headers, .. } => {
             let token: str = if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() }
             if path != "/status" { return .Passed { status: 404, kind: "application/json", body: std.bytes.of_str("{}") } }
@@ -73,7 +73,7 @@ priv fn veiled_call(g: Gateway, request: str) -> std.os.Fd needs { Loop } fails 
 
 /// A socket on the diary's record, with this in the address after its path.
 priv fn veiled_socket(g: Gateway, query: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
-    veiled_call(g, "GET /apps/diary/ws/Entry/e1$query HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+    veiled_call(g, "GET /tenants/home/apps/diary/ws/Entry/e1$query HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
 }
 
 test "a socket opens a record of a private automaton for its callers, and anyone else hears nothing of it" {
@@ -87,16 +87,16 @@ test "a socket opens a record of a private automaton for its callers, and anyone
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         let now = wall_ms() / 1_000
-        let theirs = veiled_socket(g, "?token=${t.issuer.sign("vera", now, 600)}")?
+        let theirs = veiled_socket(g, "?token=${t.issuer.sign("home", "vera", now, 600)}")?
         defer std.sys.Net.close_quiet(move theirs)
-        let other = veiled_socket(g, "?token=${t.issuer.sign("olga", now, 600)}")?
+        let other = veiled_socket(g, "?token=${t.issuer.sign("home", "olga", now, 600)}")?
         defer std.sys.Net.close_quiet(move other)
         let nobody = veiled_socket(g, "")?
         defer std.sys.Net.close_quiet(move nobody)
         assert veiled_turns(mut g, t, orders, done, theirs, "\"position\":1,", 5_000)?.contains("\"shown_to\":\"vera\"")
         let none = veiled_turns(mut g, t, orders, done, other, "\"SNAPSHOT\"", 5_000)?
         assert none.contains("\"SNAPSHOT\"") && !none.contains("shown_to")
-        assert veiled_turns(mut g, t, orders, done, nobody, "\r\n\r\n", 5_000)?.starts_with("HTTP/1.1 404")
+        assert veiled_turns(mut g, t, orders, done, nobody, "\r\n\r\n", 5_000)?.starts_with("HTTP/1.1 401")
 
         // Its moves are for the caller. Whoever Temper has no such record for is told nothing, not even that it moved.
         t.position = 2
@@ -121,7 +121,7 @@ test "the list of automatons is Temper's for whoever asks with a token, and has 
         defer std.sync.Channel.release(move done)
         let now = wall_ms() / 1_000
         let lists: Vec<str> = []
-        for said in ["Authorization: Bearer ${t.issuer.sign("vera", now, 600)}\r\n", "Authorization: Bearer ${t.issuer.sign("olga", now, 600)}\r\n", "", "Authorization: Bearer not.a.token\r\n"] {
+        for said in ["Authorization: Bearer ${t.issuer.sign("home", "vera", now, 600)}\r\n", "Authorization: Bearer ${t.issuer.sign("home", "olga", now, 600)}\r\n", "", "Authorization: Bearer not.a.token\r\n"] {
             let asking = veiled_call(g, "GET /api/automatons HTTP/1.1\r\nHost: gateway\r\n$said\r\n")?
             defer std.sys.Net.close_quiet(move asking)
             lists.push(veiled_turns(mut g, t, orders, done, asking, "}", 5_000)?)
@@ -145,7 +145,7 @@ priv fn veiled_site(listener: std.os.Fd, token: str, stop: std.sync.Channel<bool
         let asked = std.text.from_utf8_lossy(got.view_of())
         let body = if !asked.contains("Bearer $token\r\n") {
             ""
-        } else if asked.starts_with("GET /apps/diary/openapi.json ") {
+        } else if asked.starts_with("GET /tenants/home/automatons/diary/openapi.json ") {
             "{\"components\":{\"schemas\":{\"Entry\":{\"properties\":{\"tags\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}}}}}}"
         } else {
             "{\"position\":4,\"fields\":{\"tags\":{\"mood\":\"calm\"}}}"
@@ -165,7 +165,7 @@ test "a record of a private automaton is written by the document that Temper has
         defer std.sync.Channel.release(move stop)
         let shapes = std.sync.Mutex.new(Shapes.new())
         defer { let _ = std.sync.Mutex.into_inner(move shapes) }
-        let key = Key { app: "diary", record: "Entry", id: "e1" }
+        let key = Key { app: "home/diary", record: "Entry", id: "e1" }
         let (theirs, others) = scope {
             let site = fork { veiled_site(listener, "veras-token", stop) }
             let theirs = run_errand(shapes, base, .Read { key: key.clone(), token: "veras-token", beyond: .None, patience_ms: 0 })

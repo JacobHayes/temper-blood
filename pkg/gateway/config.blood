@@ -10,7 +10,7 @@ pub struct Config {
     pub listen: std.sys.SocketAddr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 8790 },
     /// Where Temper is, with no slash at the end.
     pub temper: str = "",
-    /// What browsers call each automaton, and what Temper does.
+    /// What browsers call each automaton, and what Temper does, `<tenant>/<name>`.
     pub apps: Vec<Named> = [],
     /// The directory of each automaton's built UI.
     pub uis: Vec<Named> = [],
@@ -52,18 +52,16 @@ priv fn named(all: Vec<Named>, name: str) -> Option<str> {
 /// Read `serve`'s flags. Each is `--name value` but for the first few here, which have no value.
 pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     let c = Config {}
-    let building: Option<str> = .None
     let wide: Option<WideRule> = .None
     let i: u64 = 0
     while i < args.len() {
         let flag = args[i]
-        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" | "--sessions" | "--sandbox-pages" | "--tenant-tokens" {
+        if flag is "--print-pubkey" | "--dynamic" | "--allow-constructor" | "--sessions" | "--sandbox-pages" {
             match flag {
                 "--print-pubkey" => { c.print_pubkey = true },
                 "--dynamic" => { c.dynamic = true },
                 "--sessions" => { c.sessions.on = true },
                 "--sandbox-pages" => { c.sandbox_pages = true },
-                "--tenant-tokens" => { c.sessions.tenants = true },
                 _ => { c.may_construct = true },
             }
             i += 1
@@ -96,18 +94,17 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
             "--runner" => { c.sessions.runner = .Some(value) },
             "--agent-ttl-secs" => { c.sessions.agent_secs = number_in(flag, value)? },
             "--roles-from" => {
-                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<place field>,<place Record>,<members field>", 3)?
-                c.sessions.roles = .Some(RolesRule { kind, place: p[0].clone(), place_record: p[1].clone(), members: p[2].clone() })
+                let (kind, p) = kind_and_parts(flag, value, "<tenant>/<name>/<Record>=<members field>", 1)?
+                c.sessions.roles = .Some(RolesRule { kind, members: p[0].clone() })
             },
-            "--building-field" => { building = .Some(value) },
             "--agent-key" => {
                 let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<who field>", 1)?
                 c.sessions.keys = .Some(KeyRule { kind, who: p[0].clone() })
             },
             "--agent-key-wide" => {
                 let parts = value.split(",")
-                if parts.len() != 3 || parts.any({ p => p.is_empty() }) { fail BadArgs { why: "$flag should be <wide field>,<approved field>,<place's automatons field>" } }
-                wide = .Some(WideRule { wide: parts[0].clone(), approved: parts[1].clone(), apps: parts[2].clone() })
+                if parts.len() != 2 || parts.any({ p => p.is_empty() }) { fail BadArgs { why: "$flag should be <wide field>,<approved field>" } }
+                wide = .Some(WideRule { wide: parts[0].clone(), approved: parts[1].clone() })
             },
             "--agent-key-ttl-secs" => { c.sessions.key_secs = number_in(flag, value)? },
             "--agent-key-kinds" => { c.sessions.key_kinds = [kind.trim().clone() for kind in value.split(",") if !kind.trim().is_empty()] },
@@ -128,15 +125,8 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
         let .Some(rule) = c.sessions.keys.clone() else { fail BadArgs { why: "--agent-key-wide needs --agent-key" } }
         c.sessions.keys = .Some(KeyRule { wide, ..rule })
     }
-    if c.sessions.tenants && c.sessions.roles.is_none() { fail BadArgs { why: "--tenant-tokens needs --roles-from" } }
-    if building is .Some(field) {
-        let .Some(rule) = c.sessions.roles.clone() else { fail BadArgs { why: "--building-field needs --roles-from" } }
-        if !is_id(field) { fail BadArgs { why: "--building-field should name a field" } }
-        c.sessions.roles = .Some(RolesRule { building: .Some(field.clone()), ..rule })
-    }
     if c.sandbox_pages && !c.dynamic { fail BadArgs { why: "--sandbox-pages needs --dynamic" } }
-    // With --dynamic a name that no --app gives may be that of an automaton to come.
-    if !c.dynamic { c.check_names()? }
+    c.check_names()?
     c
 }
 
@@ -168,11 +158,11 @@ priv fn pair_in(flag: str, value: str, shape: str) -> (str, str) fails { BadArgs
 priv fn app_in(flag: str, value: str) -> Named fails { BadArgs } {
     let (name, its) = pair_in(flag, value, "<name>=<value>")?
     if !is_id(name) { fail BadArgs { why: "$flag should start with an automaton's name" } }
-    if flag == "--app" && !is_id(its) { fail BadArgs { why: "--app $name should give the name that Temper knows it by" } }
+    if flag == "--app" && !is_address(its) { fail BadArgs { why: "--app $name should give its tenant and its name at Temper, as <tenant>/<name>" } }
     Named { name, value: its }
 }
 
-/// `<name>/<Record>=<rest>` with so many parts in the rest.
+/// `<name>/<Record>=<rest>`, or `<tenant>/<name>/<Record>=<rest>`, with so many parts in the rest.
 priv fn kind_and_parts(flag: str, value: str, shape: str, count: u64) -> (Kind, Vec<str>) fails { BadArgs } {
     let (name, rest) = pair_in(flag, value, shape)?
     let parts = rest.split(",")
@@ -182,8 +172,8 @@ priv fn kind_and_parts(flag: str, value: str, shape: str, count: u64) -> (Kind, 
 
 priv fn kind_in(flag: str, name: str) -> Kind fails { BadArgs } {
     let parts = name.split("/")
-    if parts.len() != 2 || !parts.all({ p => is_id(p) }) { fail BadArgs { why: "$flag should name a record as <name>/<Record>" } }
-    Kind { app: parts[0].clone(), record: parts[1].clone() }
+    if parts.len() < 2 || parts.len() > 3 || !parts.all({ p => is_id(p) }) { fail BadArgs { why: "$flag should name a record as <name>/<Record> or <tenant>/<name>/<Record>" } }
+    Kind { app: std.text.join(parts.slice(0, parts.len() - 1), "/"), record: parts[parts.len() - 1].clone() }
 }
 
 /// Add the rule that a flag asks for.
@@ -223,12 +213,13 @@ priv fn Rules.add(mut r: Rules, flag: str, value: str) fails { BadArgs } {
             let (path, rest) = pair_in(flag, value, shape)?
             let p = rest.split(",")
             let source = p[0].split("/")
-            if !path.starts_with("/") || p.len() != 5 || source.len() != 3 || !source.all({ s => is_id(s) }) { fail BadArgs { why: "$flag should be $shape" } }
+            let last = source.len() - 1
+            if !path.starts_with("/") || p.len() != 5 || source.len() < 3 || source.len() > 4 || !source.all({ s => is_id(s) }) { fail BadArgs { why: "$flag should be $shape" } }
             r.boards.push(Board {
                 path,
-                app: source[0].clone(),
-                record: source[1].clone(),
-                id: source[2].clone(),
+                app: std.text.join(source.slice(0, last - 1), "/"),
+                record: source[last - 1].clone(),
+                id: source[last].clone(),
                 games: p[1].clone(),
                 wins: p[2].clone(),
                 score: p[3].clone(),
@@ -249,7 +240,9 @@ priv fn Rules.add(mut r: Rules, flag: str, value: str) fails { BadArgs } {
     }
 }
 
-/// A flag about an automaton that no `--app` names would do nothing, which is not what anyone who wrote it meant.
+/// A flag about an automaton that no `--app` names would do nothing, which is not what anyone who wrote it meant. With
+/// `--dynamic` it may name one by its tenant too, which may be yet to come. What `--sessions` asks is of the system tenant:
+/// a token of every tenant names its records.
 priv fn Config.check_names(c: Config) fails { BadArgs } {
     let r = c.rules
     let names: Vec<(str, str)> = []
@@ -263,5 +256,10 @@ priv fn Config.check_names(c: Config) fails { BadArgs } {
     for x in r.learn { names.push(("--learn", x.kind.app.clone())) }
     if c.sessions.roles is .Some(x) { names.push(("--roles-from", x.kind.app.clone())) }
     if c.sessions.device is .Some(x) { names.push(("--device-link", x.kind.app.clone())) }
-    for (flag, name) in names { if c.temper_name(name).is_none() { fail BadArgs { why: "$flag is about $name, which no --app names" } } }
+    if c.sessions.keys is .Some(x) { names.push(("--agent-key", x.kind.app.clone())) }
+    for (flag, name) in names {
+        if c.apps.any({ a => a.value == name }) { fail BadArgs { why: "$flag is about $name, which an --app has another name for" } }
+        if c.temper_name(name).is_none() && !(c.dynamic && is_address(name)) { fail BadArgs { why: "$flag is about $name, which no --app names" } }
+        if flag is "--roles-from" | "--device-link" | "--agent-key" && sides_of(c.temper_name(name) ?? name).0 != SYSTEM { fail BadArgs { why: "$flag should be about an automaton of the tenant $SYSTEM" } }
+    }
 }

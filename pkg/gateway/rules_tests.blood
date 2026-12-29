@@ -3,7 +3,7 @@ namespace temper_gateway
 
 /// Flags for an automaton that is no automaton anyone made.
 priv fn flags(more: Vec<str>) -> Vec<str> {
-    let all: Vec<str> = ["--temper", "http://127.0.0.1:1/", "--issuer", "https://site.test/", "--app", "pub=inner"]
+    let all: Vec<str> = ["--temper", "http://127.0.0.1:1/", "--issuer", "https://site.test/", "--app", "pub=home/inner"]
     for m in more { all.push(m.clone()) }
     all
 }
@@ -95,7 +95,7 @@ test "a board has the best first, by the names of the automaton's other records"
 test "every flag is read, and what is left out is as the help says" {
     let c = Config.parse(flags(["--listen", "0.0.0.0:80", "--ui", "pub=/srv/ui", "--ephemeral-min-ms", "5", "--print-pubkey", "--presence", "pub/Table=in,out", "--replace", "pub/Table"]))?
     assert c.listen is .V4 { ip, port } && ip == std.sys.Ipv4Addr.UNSPECIFIED && port == 80
-    assert c.temper == "http://127.0.0.1:1" && c.temper_name("pub") == .Some("inner") && c.temper_name("inner") == .None
+    assert c.temper == "http://127.0.0.1:1" && c.temper_name("pub") == .Some("home/inner") && c.temper_name("home/inner") == .None
     assert c.gap_ms == 5 && c.print_pubkey && c.realm.audience == "records" && c.realm.kid == "k1" && c.guest_secs == 43_200
     assert c.rules.presence == [PresenceRule { kind: table(), connect: "in", disconnect: "out" }] && c.rules.replace == [table()]
     assert Config.parse(flags(["--listen", "[::1]:8790"]))?.listen is .V6 { ip, port, .. } && ip == std.sys.Ipv6Addr.LOCALHOST && port == 8790
@@ -107,6 +107,7 @@ test "a flag that says nothing useful is refused by name" {
         ["--listen", "nowhere:1"],
         ["--app", "a/b=c"],
         ["--app", "x"],
+        ["--app", "x=inner"],
         ["--ui", "nobody=/srv"],
         ["--presence", "pub/Table=in"],
         ["--presence", "Table=in,out"],
@@ -126,5 +127,5 @@ test "a flag that says nothing useful is refused by name" {
         let read = try Config.parse(flags(more))
         assert read is .Err(e) && e.why.contains(more[0])
     }
-    assert (try Config.parse(["--app", "a=b"])).is_err()
+    assert (try Config.parse(["--app", "a=home/b"])).is_err()
 }

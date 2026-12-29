@@ -1,4 +1,6 @@
-export const HOME = location.pathname.split("/")[2] || "unikon";
+/** Where this gateway has UniKon itself: `/apps/<name>`, or `/tenants/<tenant>/apps/<name>`. */
+export const BASE = location.pathname.split("/ui/")[0];
+export const HOME = BASE.split("/").at(-1);
 
 const memory = new Map();
 const keep = {
@@ -14,6 +16,7 @@ export function freshId(prefix) {
 export const me = {
   token: keep.get("token") ?? "",
   subject: "",
+  tenant: "",
   name: keep.get("name") ?? `Guest ${Math.floor(100 + Math.random() * 900)}`,
 };
 
@@ -22,18 +25,27 @@ export function rename(name) {
   keep.set("name", name);
 }
 
+/** The tenant that a token is for. */
+const tenantIn = (token) => JSON.parse(atob(token.split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).tenant;
+
+/** The path of an automaton: one of this tenant by its name, and one of another by `<tenant>/<name>`. */
+export function pathOf(name, kind = "automatons") {
+  const [tenant, its] = name.includes("/") ? name.split("/") : [me.tenant, name];
+  return `/tenants/${tenant}/${kind}/${its}`;
+}
+
 let signing = null;
 export function signIn() {
   signing ??= (async () => {
     try {
-      const answer = await fetch(`/automatons/${HOME}/auth/guest`, {
+      const answer = await fetch(`${BASE}/auth/guest`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ previous: me.token || null }),
       });
       if (!answer.ok) return false;
       const { token, subject } = await answer.json();
-      Object.assign(me, { token, subject });
+      Object.assign(me, { token, subject, tenant: tenantIn(token) });
       keep.set("token", token);
       return true;
     } catch {
@@ -52,7 +64,7 @@ export function wordsOf(error) {
 
 export async function api(method, path, body, again = true) {
   try {
-    const answer = await fetch(`/api/automatons${path}`, {
+    const answer = await fetch(`/api${path}`, {
       method,
       headers: {
         Accept: "application/json",
@@ -72,13 +84,13 @@ export async function api(method, path, body, again = true) {
 }
 
 export class Line {
-  constructor(app, own, hear) {
-    Object.assign(this, { app, own, hear, followed: new Map(), waiting: new Map(), closed: false, misses: 0 });
+  constructor(base, own, hear) {
+    Object.assign(this, { base, own, hear, followed: new Map(), waiting: new Map(), closed: false, misses: 0 });
     this.open();
   }
 
   open() {
-    const url = `${location.origin.replace(/^http/, "ws")}/automatons/${this.app}/ws/${this.own.record}/${this.own.id}?token=${encodeURIComponent(me.token)}`;
+    const url = `${location.origin.replace(/^http/, "ws")}${this.base}/ws/${this.own.record}/${this.own.id}?token=${encodeURIComponent(me.token)}`;
     const socket = new WebSocket(url);
     this.socket = socket;
     let opened = false;

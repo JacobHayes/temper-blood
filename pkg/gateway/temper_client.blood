@@ -4,7 +4,10 @@
 /// takes any key. Which fields are maps is what the automaton's OpenAPI document says and nothing else is.
 namespace temper_gateway
 
-/// A record of an automaton. `app` is the name that Temper knows it by.
+/// The tenant whose automatons every tenant's callers may ask.
+pub const SYSTEM: str = "system"
+
+/// A record of an automaton. `app` is what Temper knows it by, `<tenant>/<name>`.
 @derive(Eq, Show)
 pub struct Key { pub app: str, pub record: str, pub id: str }
 
@@ -20,7 +23,7 @@ pub enum Errand {
     /// Make a move. One with the same `once` as an earlier one is not made again.
     Move { key: Key, token: str, name: str, input: str, once: str },
     /// Ask which automatons there are, and read again what the fields of those that have changed are.
-    Look,
+    Look { token: str },
     /// Send a request on as it came, to this path. With `is_held` Temper may take its time to answer.
     Pass { method: str, path: str, headers: Vec<(str, str)>, body: Vec<u8>, is_held: bool },
 }
@@ -73,7 +76,7 @@ priv fn schemas_of(shapes: std.sync.Mutex<Shapes>, base: str, app: str, after_ms
     let found: Option<Shape> = shapes.with { s => s.known.find { one => one.app == app } }
     if found is .Some(one) && one.read_ms >= after_ms { return .Some(one.schemas.clone()) }
     let headers: Vec<(str, str)> = if token is .Some(theirs) { [("Authorization", "Bearer $theirs")] } else { [] }
-    let answer = ask("GET", "$base/apps/$app/openapi.json", headers, [], READ_MS) catch { Unanswered { .. } => return .None }
+    let answer = ask("GET", "$base${app_path(app)}/openapi.json", headers, [], READ_MS) catch { Unanswered { .. } => return .None }
     if answer.status != 200 { return .None }
     let doc = std.json.Doc.parse_bytes(answer.body) catch { std.json.Bad { .. } => return .None }
     let schemas = doc.root().get("components")?.get("schemas")?.encode()
@@ -90,11 +93,11 @@ priv fn schemas_of(shapes: std.sync.Mutex<Shapes>, base: str, app: str, after_ms
 pub fn learn_shape(shapes: std.sync.Mutex<Shapes>, base: str, app: str) -> bool needs { Abroad } { schemas_of(shapes, base, app, 0, .None).is_some() }
 
 /// Read again the document of each automaton that has another version than when it was read.
-priv fn refresh_shapes(shapes: std.sync.Mutex<Shapes>, base: str, status: Status) needs { Abroad } {
+priv fn refresh_shapes(shapes: std.sync.Mutex<Shapes>, base: str, status: Status, token: str) needs { Abroad } {
     for a in status.automatons {
-        let is_old = shapes.with { s => s.known.any { one => one.app == a.name && one.bundle != a.bundle_hash } }
-        if !is_old || schemas_of(shapes, base, a.name, elapsed_ms(), .None).is_none() { continue }
-        shapes.with { s => { for one in mut s.known { if one.app == a.name { one.bundle = a.bundle_hash.clone() } } } }
+        let is_old = shapes.with { s => s.known.any { one => one.app == a.at() && one.bundle != a.bundle_hash } }
+        if !is_old || schemas_of(shapes, base, a.at(), elapsed_ms(), .Some(token.clone())).is_none() { continue }
+        shapes.with { s => { for one in mut s.known { if one.app == a.at() { one.bundle = a.bundle_hash.clone() } } } }
     }
 }
 
@@ -138,11 +141,11 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
             let answer = ask("POST", "${url_of(base, key)}/App.$name", headers, std.bytes.of_str(input), MOVE_MS) catch { Unanswered { why } => return .Lost { why } }
             if answer.status >= 200 && answer.status < 300 { seen(shapes, base, key, answer.body, token) } else { .Refused { status: answer.status, body: refusal(answer.body) } }
         },
-        .Look => {
-            let answer = ask("GET", "$base/status", [], [], READ_MS) catch { Unanswered { why } => return .Lost { why } }
+        .Look { token } => {
+            let answer = ask("GET", "$base/status", [("Authorization", "Bearer $token")], [], READ_MS) catch { Unanswered { why } => return .Lost { why } }
             if answer.status != 200 { return .Refused { status: answer.status, body: refusal(answer.body) } }
             let .Some(status) = Status.read(answer.body) else { return .Lost { why: "Temper does not say what it runs" } }
-            refresh_shapes(shapes, base, status)
+            refresh_shapes(shapes, base, status, token)
             .Found { status }
         },
         .Pass { method, path, headers, body, is_held } => {
@@ -153,7 +156,25 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
 }
 
 /// Every part of a key is checked by `is_id` before it gets here, so none can end the quotes.
-priv fn url_of(base: str, key: Key) -> str { "$base/apps/${key.app}/tdata/${key.record}('${key.id}')" }
+priv fn url_of(base: str, key: Key) -> str { "$base${app_path(key.app)}/tdata/${key.record}('${key.id}')" }
+
+/// Where Temper has the automaton `app`, which is `<tenant>/<name>`.
+fn app_path(app: str) -> str {
+    let (tenant, name) = sides_of(app)
+    "/tenants/$tenant/automatons/$name"
+}
+
+/// The tenant and the name in `<tenant>/<name>`. One without a tenant has "" for it, and Temper takes no such path.
+fn sides_of(app: str) -> (str, str) {
+    let at = std.text.find(app, "/") catch { std.NotFound => return ("", app.clone()) }
+    (app[0..at].clone(), app[at + 1..app.len()].clone())
+}
+
+/// Whether a text is `<tenant>/<name>`.
+fn is_address(text: str) -> bool {
+    let (tenant, name) = sides_of(text)
+    is_id(tenant) && is_id(name)
+}
 
 /// The record in an answer to a call with this token, as the browsers read it.
 priv fn seen(shapes: std.sync.Mutex<Shapes>, base: str, key: Key, body: Vec<u8>, token: str) -> Reply needs { Abroad } {

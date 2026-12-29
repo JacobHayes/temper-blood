@@ -40,9 +40,11 @@ pub fn new_key_hex() -> str needs { std.sys.Random } fails { std.os.Errno } {
 /// The public key as `temper-blood serve` reads it from `TEMPER_JWT_ES256_PUBLIC_KEY`.
 pub fn Issuer.public_hex(i: Issuer) -> str { std.enc.hex_str(i.point.view_of()) }
 
-/// A token for `subject`, good for `ttl_secs` from `now_secs`. It has no `kind`: Temper takes that for the kind
-/// of an agent, and would then not know the guest for a person.
-pub fn Issuer.sign(i: Issuer, subject: str, now_secs: u64, ttl_secs: u64) -> str { i.sign_for(subject, i.realm.audience, [], now_secs, ttl_secs) }
+/// A token of `tenant` for `subject`, good for `ttl_secs` from `now_secs`. It has no `kind`: Temper takes that for the
+/// kind of an agent, and would then not know the guest for a person.
+pub fn Issuer.sign(i: Issuer, tenant: str, subject: str, now_secs: u64, ttl_secs: u64) -> str {
+    i.sign_for(subject, i.realm.audience, [("tenant", std.json.encode(tenant))], now_secs, ttl_secs)
+}
 
 /// A token for `subject` and for `audience`, which says `more` besides, each value as JSON.
 pub fn Issuer.sign_for(i: Issuer, subject: str, audience: str, more: Vec<(str, str)>, now_secs: u64, ttl_secs: u64) -> str {
@@ -62,13 +64,7 @@ pub fn Issuer.sign_for(i: Issuer, subject: str, audience: str, more: Vec<(str, s
 
 /// What a token of this issuer's says of whom it is for.
 @derive(Eq, Show)
-pub struct Bearer {
-    pub subject: str,
-    /// The place and the role in it that a token for one automaton was given for.
-    pub place: Option<str> = .None,
-    pub role: Option<str> = .None,
-}
-
+pub struct Bearer { pub subject: str }
 
 /// Who a token of this issuer's is for, if it still holds. A token of anyone else's says nothing.
 pub fn Issuer.verify(i: Issuer, token: str, now_secs: u64) -> Option<str> { .Some(i.read(token, i.realm.audience, now_secs)?.subject) }
@@ -86,7 +82,7 @@ pub fn Issuer.read(i: Issuer, token: str, audience: str, now_secs: u64) -> Optio
     let claims = doc.root()
     if claims.get("iss")?.as_str() != .Some(i.realm.issuer.clone()) || claims.get("aud")?.as_str() != .Some(audience.clone()) { return .None }
     if claims.get("exp")?.as_i64()? <= now_secs.to_i64() { return .None }
-    .Some(Bearer { subject: claims.get("sub")?.as_str()?, place: claim_in(claims, "place"), role: claim_in(claims, "role") })
+    .Some(Bearer { subject: claims.get("sub")?.as_str()? })
 }
 
 /// What a token says, as the JSON it holds. Whether it is to be believed is for `read` to say.
@@ -103,8 +99,6 @@ pub fn ends_secs(token: str) -> Option<u64> {
     let doc = std.json.Doc.parse_bytes(unwrapped(parts[1])?) catch { std.json.Bad { .. } => return .None }
     .Some(std.num.max(doc.root().get("exp")?.as_i64()?, 0).to_u64())
 }
-
-priv fn claim_in(claims: std.json.DocNode, name: str) -> Option<str> { if claims.get(name) is .Some(named) { named.as_str() } else { .None } }
 
 priv fn wrapped(bytes: Vec<u8>) -> str { std.enc.base64_str(bytes.view_of(), .UrlNoPad) }
 
@@ -153,8 +147,8 @@ priv struct GuestAsk { previous: Option<str> = .None }
 /// What every guest's name starts with. No other subject this gateway signs for does.
 priv const GUEST: str = "guest-"
 
-/// Sign a guest in: the one an earlier token of this gateway's names, or a new one called `fresh`.
-pub fn Issuer.guest(i: Issuer, body: Vec<u8>, fresh: str, now_secs: u64, ttl_secs: u64) -> Answer {
+/// Sign a guest in to an automaton of `tenant`: the one an earlier token of this gateway's names, or a new one called `fresh`.
+pub fn Issuer.guest(i: Issuer, tenant: str, body: Vec<u8>, fresh: str, now_secs: u64, ttl_secs: u64) -> Answer {
     let ask = GuestAsk {}
     if !body.is_empty() {
         ask = std.json.decode_bytes(body) catch { std.json.Bad { .. } => return Answer.refuse(400, "the body should be a JSON object, and may have a previous token") }
@@ -162,7 +156,7 @@ pub fn Issuer.guest(i: Issuer, body: Vec<u8>, fresh: str, now_secs: u64, ttl_sec
     let known: Option<str> = if ask.previous is .Some(token) { i.verify(token, now_secs) } else { .None }
     let subject: str = if known is .Some(one) && one.starts_with(GUEST) { one.clone() } else { "$GUEST$fresh" }
     Answer.json(200, object([
-        ("token", std.json.encode(i.sign(subject, now_secs, ttl_secs))),
+        ("token", std.json.encode(i.sign(tenant, subject, now_secs, ttl_secs))),
         ("subject", std.json.encode(subject)),
         ("expiresAt", "${(now_secs + ttl_secs) * 1_000}"),
     ]))

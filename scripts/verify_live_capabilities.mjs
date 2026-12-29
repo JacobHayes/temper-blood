@@ -84,7 +84,7 @@ function wants(answer, status, code) {
 
 function token(claims) {
   const packed = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: "records", iss: ISSUER, exp: Math.floor(Date.now() / 1000) + 900, ...claims })}`;
+  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: "records", iss: ISSUER, tenant: "lab", exp: Math.floor(Date.now() / 1000) + 900, ...claims })}`;
   return `${signed}.${crypto.createHmac("sha256", SECRET).update(signed).digest("base64url")}`;
 }
 const RITA = token({ sub: "rita", roles: ["owner"] });
@@ -104,8 +104,8 @@ const fixture = (name, called) => fs.readFileSync(path.join(ROOT, `fixtures/${na
 const [portA, portB, portGate] = [await freePort(), await freePort(), await freePort()];
 const A = `http://127.0.0.1:${portA}`, B = `http://127.0.0.1:${portB}`, GATE = `http://127.0.0.1:${portGate}`;
 const WAYS = [
-  { way: "node", tag: "direct", at: (app, rest) => `${A}/automatons/${app}${rest}`, api: `${A}/api`, other: B },
-  { way: "gateway", tag: "gated", at: (app, rest) => `${GATE}/api/automatons/${app}${rest}`, api: `${GATE}/api`, other: A },
+  { way: "node", tag: "direct", at: (app, rest) => `${A}/tenants/lab/automatons/${app}${rest}`, api: `${A}/api`, other: B },
+  { way: "gateway", tag: "gated", at: (app, rest) => `${GATE}/api/tenants/lab/automatons/${app}${rest}`, api: `${GATE}/api`, other: A },
 ];
 const written = { title: "one", mark: 2 };
 const note = (id) => `/tdata/Note('${id}')`;
@@ -233,7 +233,7 @@ async function run({ way, tag, at, api, other }) {
     await until("more calls", async () => egressKeys.length > from + 1);
     assert.ok(!egressKeys.slice(from + 1).includes(canaries[0]), "the first key went out again");
     const listed = wants(await ask(at(watch, "/vault"), { token: RITA }), 200);
-    assert.deepEqual(listed.keys.map((k) => Object.keys(k).join()), ["handle,version,updated_at"]);
+    assert.deepEqual(listed.keys.map((k) => Object.keys(k).join()), ["handle,version,updated_at,for"]);
     wants(await ask(at(watch, "/vault"), { token: KIM }), 403, "not_allowed");
     assert.equal(wants(await key(2, undefined, { method: "DELETE" }), 200).version, 3);
     await sleep(700);
@@ -280,8 +280,8 @@ async function run({ way, tag, at, api, other }) {
     wants(await go(note("c1"), { token: NED }), 404);
     assert.equal(wants(await ask(at(copy, "/versions"), { token: RITA }), 200).current_version, 1);
     if (way === "gateway") {
-      const row = (await ask(`${GATE}/api/automatons`)).json.automatons.find((a) => a.name === copy);
-      assert.equal(row?.ui, `/apps/${copy}/ui/`);
+      const row = (await ask(`${GATE}/api/automatons`, { token: RITA })).json.automatons.find((a) => a.name === copy);
+      assert.deepEqual([row?.tenant, row?.ui], ["lab", `/tenants/lab/apps/${copy}/ui/`]);
     }
   });
 
@@ -325,7 +325,7 @@ try {
     if (PG_URL) {
       places.push(["the dump", execFileSync(process.env.PG_DUMP ?? "pg_dump", ["--inserts", PG_URL], { maxBuffer: 1 << 30 })]);
     } else {
-      for (const name of fs.readdirSync(path.join(DIR, "sql"))) places.push([name, fs.readFileSync(path.join(DIR, "sql", name))]);
+      for (const name of fs.readdirSync(path.join(DIR, "sql/lab"))) places.push([name, fs.readFileSync(path.join(DIR, "sql/lab", name))]);
     }
     // The names of keys are in there, so the keys would be found.
     assert.ok(places.slice(4).some(([, bytes]) => bytes.includes("probe_token")));

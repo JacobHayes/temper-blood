@@ -35,7 +35,7 @@ priv fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { st
 
 /// A gateway for `chores` that listens on a port of its own.
 priv fn played_gateway() -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
-    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=chores --listen 127.0.0.1:0".split(" "))?, issuer()?)?
+    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --listen 127.0.0.1:0".split(" "))?, issuer()?)?
 }
 
 /// What a browser's connection has been sent, and the code it was closed with if it was.
@@ -68,7 +68,7 @@ priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> s
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
-    let token = t.issuer.sign(subject, wall_ms() / 1_000, secs)
+    let token = t.issuer.sign("home", subject, wall_ms() / 1_000, secs)
     played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1?token=$token HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
     fd
 }
