@@ -4503,9 +4503,9 @@ priv fn bl_lower_entity_policies(
             for cl in bl_parse_policy_expr(mut l, pexpr, rec, global_policies, a.pos)? {
                 l.statements.push(temper_ir.PolicyStmt {
                     decide: if is_permit { .Permit } else { .Forbid },
-                    who: cl.who,
+                    who: cl.who.clone(),
                     what: .MovesOf { record: rec.name.clone(), moves: [mname.clone()] },
-                    when: cl.when,
+                    when: cl.when.clone(),
                     when_temporal: wt.clone(),
                     unless_temporal: ut.clone(),
                 })
