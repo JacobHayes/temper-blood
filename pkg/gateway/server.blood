@@ -80,6 +80,8 @@ priv enum Why {
     KeyRenew { conn: u64, keep_alive: bool, key: str },
     /// To use up a link that signs one more device in.
     Device { conn: u64, keep_alive: bool, over_tls: bool },
+    /// To know who somebody is by a way to sign in. `once` names them if nobody does.
+    Way { conn: u64, keep_alive: bool, over_tls: bool, once: str },
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
     List { conn: u64, keep_alive: bool, is_held: bool },
 }
@@ -88,6 +90,8 @@ priv enum Why {
 
 priv linear struct Conn {
     fd: std.os.Fd,
+    /// The IPv4 address at the other end, if it has one.
+    peer: Option<u32>,
     token: u64,
     received: std.bytes.Bytes,
     sending: std.bytes.Bytes,
@@ -196,7 +200,7 @@ pub linear struct Gateway {
 }
 
 /// What the loop itself needs from the system.
-pub bundle Loop = { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random }
+pub bundle Loop = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random }
 
 pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(config.listen, .{})?
@@ -307,14 +311,16 @@ fn Gateway.conn_at(g: Gateway, token: u64) -> Option<u64> { g.conns.find_index {
 priv fn Gateway.socket_at(g: Gateway, token: u64) -> Option<u64> { g.sockets.find_index { k => k.at == token } }
 
 /// Take every connection that is waiting to be let in.
-priv fn Gateway.accept(mut g: Gateway) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn Gateway.accept(mut g: Gateway) needs { std.os.Libc, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     loop {
         // Whatever goes wrong with one connection, the next turn asks again.
         let fd = std.sys.Net.accept_nonblocking(g.listener) catch { std.sys.IoError { .. } => return }
         let token = g.new_number()
         let watched = (try std.sys.Poll.register_fd(mut g.poller, fd.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))).is_ok()
+        let peer = peer_of(fd)
         g.conns.push_linear(Conn {
             fd,
+            peer,
             token,
             received: std.bytes.Bytes.new(),
             sending: std.bytes.Bytes.new(),
@@ -329,6 +335,9 @@ priv fn Gateway.accept(mut g: Gateway) needs { std.sys.Clock, std.sys.Net, std.s
         })
     }
 }
+
+/// Who a connection comes from, by the connection and not by anything it says.
+priv fn peer_of(fd: std.os.Fd) -> Option<u32> needs { std.os.Libc } { (try std.os.peer_addr(fd)).ok() }
 
 /// A number that nothing else in this gateway has.
 priv fn Gateway.new_number(mut g: Gateway) -> u64 {
@@ -598,13 +607,14 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
         .RoleTenant { conn, keep_alive, subject, ask } => g.role_tenant(conn, keep_alive, subject, ask, found),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
+        .Way { conn, keep_alive, over_tls, once } => g.way_done(conn, keep_alive, over_tls, once, reply),
     }
 }
 
 /// What went wrong, for whoever runs this gateway.
 priv fn words_of(reply: Reply) -> str {
     match reply {
-        .Seen { .. } | .Found { .. } | .Passed { .. } => "",
+        .Seen { .. } | .Found { .. } | .Passed { .. } | .Way { .. } => "",
         .Refused { status, body } => "$status $body",
         .Lost { why } => why.clone(),
     }

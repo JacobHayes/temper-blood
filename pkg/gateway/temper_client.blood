@@ -27,6 +27,8 @@ pub enum Errand {
     Look { token: str, after: Option<str> },
     /// Send a request on as it came, to this path. With `is_held` Temper may take its time to answer.
     Pass { method: str, path: str, headers: Vec<(str, str)>, body: Vec<u8>, is_held: bool },
+    /// Find out who somebody is by a way to sign in, or change one.
+    Way { errand: WayErrand },
 }
 
 @derive(Eq, Show)
@@ -41,10 +43,12 @@ pub enum Reply {
     Refused { status: u64, body: str },
     /// There is no answer, and a move may have been made all the same.
     Lost { why: str },
+    /// How a question about a way to sign in ended.
+    Way { end: WayEnd },
 }
 
 /// What a call needs from the system.
-pub bundle Abroad = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
+pub bundle Abroad = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Unix }
 
 /// How long a move may take, and a read that waits for nothing.
 priv const MOVE_MS: u64 = 60_000
@@ -179,6 +183,7 @@ pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> 
             let answer = ask(method, "$base$path", headers, body, if is_held { CHANGES_MS } else if method == "GET" { READ_MS } else { MOVE_MS }) catch { Unanswered { why } => return .Lost { why } }
             .Passed { status: answer.status, kind: answer.header("Content-Type") ?? "application/json", body: answer.body }
         },
+        .Way { errand } => .Way { end: run_way(shapes, base, errand) },
     }
 }
 

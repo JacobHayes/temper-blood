@@ -46,9 +46,15 @@ pub struct Sessions {
     /// The kinds of agent that a person may say their own key is for. A policy may let a kind do what its person may
     /// not, so none is taken on the person's word unless it is named here.
     pub key_kinds: Vec<str> = [],
+    /// Where the other ways to sign in are, and where Tailscale's own program listens.
+    pub ways: Option<WaysRule> = .None,
+    pub tailscale_socket: str = "/var/run/tailscale/tailscaled.sock",
 }
 
 priv const COOKIE: str = "temper_session"
+
+/// What the cookie holds once somebody has signed out, where they could be signed in again without being asked.
+priv const OUT: str = "out"
 
 /// What the name of everyone who signs in here starts with.
 priv const PERSON: str = "p-"
@@ -81,6 +87,14 @@ priv fn Gateway.session_of(g: Gateway, r: Request, now_secs: u64) -> Option<str>
     .Some(g.issuer.read(r.cookie(COOKIE)?, g.session_audience(), now_secs)?.subject)
 }
 
+/// How whoever a good session is of signed in, as it says.
+priv fn Gateway.via_of(g: Gateway, r: Request) -> Option<Via> {
+    let .Some((_, said)) = says_more(r.cookie(COOKIE)?).find({ m => m.0 == "via" }) else { return .None }
+    let doc = read(said)
+    let root = doc.root()
+    .Some(Via { way: text_in(root, "way")?, provider: text_in(root, "provider")?, title: text_in(root, "title")? })
+}
+
 /// Whether the browser reached this address over TLS, as its own page's address says or whatever stands in front of
 /// this gateway. One that says so falsely gets a cookie that it does not send back.
 pub fn is_over_tls(r: Request) -> bool {
@@ -93,14 +107,18 @@ pub fn cookie_for(value: str, secs: u64, over_tls: bool) -> (str, str) {
 }
 
 /// Sign a browser in as this person from now on, and give it a token that says who they are and no more. It is of the
-/// system tenant, so it reaches what the install has for everyone, and no tenant's own automatons.
-priv fn Gateway.signed_in_as(g: Gateway, subject: str, now_secs: u64, over_tls: bool) -> Answer {
+/// system tenant, so it reaches what the install has for everyone, and no tenant's own automatons. `via` is how they signed
+/// in, which the session says from then on.
+fn Gateway.signed_in_as(g: Gateway, subject: str, now_secs: u64, over_tls: bool, via: Option<Via> = .None) -> Answer {
     let s = g.config.sessions
-    let session = g.issuer.sign_for(subject, g.session_audience(), [], now_secs, s.session_secs)
+    let how: Option<str> = if via is .Some(v) { .Some(object([("way", std.json.encode(v.way)), ("provider", std.json.encode(v.provider)), ("title", std.json.encode(v.title))])) } else { .None }
+    let says: Vec<(str, str)> = if how is .Some(json) { [("via", json.clone())] } else { [] }
+    let session = g.issuer.sign_for(subject, g.session_audience(), says, now_secs, s.session_secs)
     let body = object([
         ("subject", std.json.encode(subject)),
         ("token", std.json.encode(g.issuer.sign(SYSTEM, subject, now_secs, s.token_secs))),
         ("expiresAt", "${(now_secs + s.token_secs) * 1_000}"),
+        ("via", how ?? "null"),
     ])
     Answer { headers: [("Cache-Control", "no-store"), cookie_for(session, s.session_secs, over_tls)], ..Answer.json(200, body) }
 }
@@ -175,13 +193,16 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
     let known = g.session_of(r, now)
     match what {
         "session" => {
+            // Who signed out stays out until they ask to come in, whatever a provider says of them.
+            if known.is_none() && g.config.sessions.ways.is_some() && r.cookie(COOKIE) != .Some(OUT) { g.ask_way(i, .Know, r); return }
             let subject: str = if known is .Some(one) { one.clone() } else {
                 let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
                 "$PERSON${std.enc.hex_str(fresh.view_of())}"
             }
-            g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r)), r.keep_alive)
+            g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r), if known.is_some() { g.via_of(r) } else { .None }), r.keep_alive)
         },
-        "leave" => g.reply_to(conn, Answer { headers: [("Cache-Control", "no-store"), cookie_for("", 0, is_over_tls(r))], ..Answer.json(200, "{\"ok\":true}") }, r.keep_alive),
+        "offers" | "tailscale" | "drop" => g.serve_way(i, what, known, r),
+        "leave" => g.reply_to(conn, Answer { headers: [("Cache-Control", "no-store"), if g.config.sessions.ways.is_some() { cookie_for(OUT, g.config.sessions.session_secs, is_over_tls(r)) } else { cookie_for("", 0, is_over_tls(r)) }], ..Answer.json(200, "{\"ok\":true}") }, r.keep_alive),
         "token" => {
             let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
             let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }

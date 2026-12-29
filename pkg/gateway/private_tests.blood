@@ -77,7 +77,7 @@ priv fn veiled_socket(g: Gateway, query: str) -> std.os.Fd needs { Loop } fails 
 }
 
 test "a socket opens a record of a private automaton for its callers, and anyone else hears nothing of it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = veiled_gateway()?
         defer Gateway.close(move g)
         // The gateway's own reader is one of the diary's callers, so its read finds every move.
@@ -111,7 +111,7 @@ test "a socket opens a record of a private automaton for its callers, and anyone
 }
 
 test "the list of automatons is Temper's for whoever asks with a token, and has no private automaton for anyone else" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = veiled_gateway()?
         defer Gateway.close(move g)
         let t = VeiledTemper { issuer: issuer()?, callers: ["vera"] }

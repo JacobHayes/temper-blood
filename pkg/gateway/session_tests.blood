@@ -130,7 +130,7 @@ priv fn roled_token_in(answer: str) -> str {
 priv fn roled_claims(answer: str) -> str { if roled_token_in(answer).is_empty() { "" } else { claims_of(roled_token_in(answer)) } }
 
 test "a runner is given an agent's token for its person, for automatons of their tenant alone, with no role and not for long" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --runner rex --agent-ttl-secs 90")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]" }
@@ -175,7 +175,7 @@ priv fn roled_answer(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Or
 }
 
 test "a request goes on to Temper with the token it came with, whoever is in the tenant now" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway("")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]" }
@@ -196,7 +196,7 @@ test "a request goes on to Temper with the token it came with, whoever is in the
 }
 
 test "a search of a tenant goes on to Temper with the token it came with" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway("")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[]" }
@@ -224,7 +224,7 @@ priv fn roled_role(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Orde
 }
 
 test "a person is given a token for an automaton of a tenant that they have a role in, and for none of another's" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway("")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]" }
@@ -267,7 +267,7 @@ priv fn roled_key_in(answer: str) -> str {
 }
 
 test "a person's key is a token that Temper takes from their agent, for as long as the key's record names them" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-ttl-secs 5000")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"],[\"p-2\",\"viewer\"]]", key_who: "\"p-1\"" }
@@ -295,7 +295,7 @@ test "a person's key is a token that Temper takes from their agent, for as long 
 }
 
 test "a key for some automatons may name one that the install has for everyone, and none of another tenant" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
@@ -324,7 +324,7 @@ priv fn roled_renew(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Ord
 }
 
 test "an agent gets its next key with the one it has, for as long as the key's record stands" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-wide wide,approved_by --agent-key-ttl-secs 5000")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"", key_more: ",\"wide\":true,\"approved_by\":\"p-9\"" }
@@ -372,7 +372,7 @@ priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Or
 }
 
 test "a key is given only for the tenant that its record names, where the gateway is told which field says so" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who,forge --agent-key-wide wide,approved_by")?
         defer Gateway.close(move g)
         let approved = ",\"wide\":true,\"approved_by\":\"p-9\""
@@ -395,7 +395,7 @@ test "a key is given only for the tenant that its record names, where the gatewa
 }
 
 test "whatever comes from Temper is sent as a page of no address, by each path that has pages" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --sandbox-pages")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[]" }
@@ -413,7 +413,7 @@ test "whatever comes from Temper is sent as a page of no address, by each path t
 }
 
 test "a key may be left for a code, which fetches it once and holds nothing itself" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
@@ -438,7 +438,7 @@ test "a key may be left for a code, which fetches it once and holds nothing itse
 }
 
 test "a key for the whole tenant is given only once its record says that somebody approved it, and is held to its tenant alone" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-wide wide,approved_by")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
@@ -462,7 +462,7 @@ test "a key for the whole tenant is given only once its record says that somebod
 }
 
 test "a key for the whole tenant is asked of a gateway that gives none as a key that says too little" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"", key_more: ",\"wide\":true,\"approved_by\":\"p-9\"" }

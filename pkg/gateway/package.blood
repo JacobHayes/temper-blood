@@ -3,6 +3,8 @@ Package {
     src: "."
     entry: "temper_gateway.main"
     caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    // `std.os.peer_addr` alone: who is at the other end of a connection.
+    ffi: Ffi {}
     deps: [
         Dep { name: "tls", caps: [.Fs] }
         Dep { name: "temper_remote", caps: [.Clock, .Fs, .Net, .Random] }

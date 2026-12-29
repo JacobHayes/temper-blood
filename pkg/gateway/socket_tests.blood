@@ -87,7 +87,7 @@ priv fn played_send(client: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Net } fai
 }
 
 test "a socket is sent a record's moves as its own caller may read them, also where the gateway's reader may not" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         // The record is for those with a role, which the gateway's own reader has not.
@@ -119,7 +119,7 @@ test "a socket is sent a record's moves as its own caller may read them, also wh
 priv fn cursor_frame(said: str) -> Vec<u8> { text_frame(0x81, "{\"type\":\"EPHEMERAL\",\"channel\":\"cursor\",\"data\":\"$said\"}") }
 
 test "a frame that no record keeps goes to those the record is there for, and comes from nobody else" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()?, none_for: ["lee"] }
@@ -147,7 +147,7 @@ test "a frame that no record keeps goes to those the record is there for, and co
 }
 
 test "a record that Temper has for a socket's caller and not for the gateway's reader is sent as that caller may read it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()?, none_for: ["temper-gateway", "lee"] }
@@ -173,7 +173,7 @@ test "a record that Temper has for a socket's caller and not for the gateway's r
 }
 
 test "a socket is told when a record that it was shown is there for its caller no more, and is shown it again once it is" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()?, none_for: ["temper-gateway"] }
@@ -199,7 +199,7 @@ test "a socket is told when a record that it was shown is there for its caller n
 }
 
 test "a socket ends when its token does, and is sent nothing after that" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()? }
@@ -224,7 +224,7 @@ test "a socket ends when its token does, and is sent nothing after that" {
 }
 
 test "a socket follows the records of a type, as Temper lists them for its own caller" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] }
@@ -255,7 +255,7 @@ test "a socket follows the records of a type, as Temper lists them for its own c
 }
 
 test "a socket is let go of once Temper takes its caller's token no more, or has the automaton for them no more" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let said: Vec<(u64, str)> = [(401, "delegation_ended"), (403, "not_a_member"), (404, "no_such_automaton")]
         for (status, code) in said {
             let g = played_gateway()?
@@ -285,7 +285,7 @@ test "a socket is let go of once Temper takes its caller's token no more, or has
 }
 
 test "a socket of an automaton that is not there yet stays, and is shown the record once it is" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?
         defer Gateway.close(move g)
         let t = PlayedTemper { issuer: issuer()?, out: ["temper-gateway", "vera"], out_status: 404, out_code: "no_such_automaton" }

@@ -1,0 +1,408 @@
+/// Ways to sign in, for `--ways-in`: what somebody is known as elsewhere, and whose it is here.
+///
+/// A provider says who is there: an `Outsider`, which is its own name and what it calls them. A record at Temper says
+/// which person that is, so one person may have several ways in and nobody's is guessed from a name or an address. What
+/// the people of this install may use is said by another record, which is read each time: whoever may change it needs
+/// nothing started again.
+///
+/// It all takes several questions, one after the other, so a worker asks them and the loop is told the end.
+namespace temper_gateway
+
+/// The type of record that ties one outside identity to a person, and the record that says which ways are on.
+///
+/// The first has `who`, `provider`, `subject`, `title`, `key` and `host`, and the moves `link`, `link_again` for one that
+/// was ended, and `end`. The second has `proxies`, `direct` and `owner`.
+@derive(Eq, Show)
+pub struct WaysRule { pub kind: Kind, pub settings: str, pub settings_id: str }
+
+/// Somebody as a provider knows them. `name` is what they are called there.
+@derive(Eq, Show)
+pub struct Outsider { pub provider: str, pub subject: str, pub name: str }
+
+/// How somebody signed in, which their session remembers: the record, its provider and what it is called.
+@derive(Eq, Show)
+pub struct Via { pub way: str, pub provider: str, pub title: str }
+
+priv const TAILSCALE: str = "tailscale"
+
+/// What a request says about where it comes from. `peer` is the address at the other end of its connection, which it
+/// cannot make up. All else here it can, unless a proxy that is trusted wrote it.
+@derive(Eq, Show)
+pub struct Whence {
+    pub peer: Option<u32> = .None,
+    /// Whether something passed the request on, by its own word: then the peer is a proxy and not who asks.
+    pub is_passed_on: bool = false,
+    pub login: Option<str> = .None,
+    pub name: Option<str> = .None,
+    /// Whether it comes from a machine that is nobody's, as Tailscale's tagged ones are.
+    pub is_machine: bool = false,
+}
+
+/// What is asked for. It is signed for already: `person` is who the browser's cookie says.
+@derive(Eq, Show)
+pub enum WayAsk {
+    /// Who this is, for a browser that is signed in as nobody.
+    Know,
+    /// What the sign-in screen has to offer.
+    Offers { person: Option<str> },
+    /// Sign in with what a proxy or Tailscale itself says. With `person` make it a way in of theirs instead.
+    Tailscale { person: Option<str> },
+    /// Take one way in away from this person.
+    Drop { person: str, way: str },
+}
+
+/// Something for a worker to find out about a way in. It holds this gateway's own token.
+pub struct WayErrand {
+    pub rule: WaysRule, pub token: str,
+    /// Where Tailscale's own program on this machine listens.
+    pub socket: str,
+    pub whence: Whence, pub ask: WayAsk,
+    /// What makes each move once.
+    pub once: str,
+}
+
+/// How that ended.
+@derive(Eq, Show)
+pub enum WayEnd {
+    /// Sign the browser in as this person.
+    SignedIn { person: str, via: Via },
+    /// No provider knows who this is, or nobody here is tied to who it says.
+    Nobody,
+    /// An answer to send, as JSON.
+    Said { body: str },
+    /// `code` is for a program, and `why` for a person.
+    No { status: u64, code: str, why: str },
+}
+
+/// Why an ask goes no further.
+@derive(Eq, Show)
+priv struct NoWay { status: u64, code: str, why: str }
+
+/// What the settings' record says.
+@derive(Eq, Show)
+pub struct WaysOn { proxies: Vec<str> = [], direct: bool = false, owner: Option<str> = .None }
+
+pub fn WaysOn.has_tailscale(s: WaysOn) -> bool { s.direct || !s.proxies.is_empty() }
+
+// ---- Where a request comes from
+
+/// The headers with which one proxy tells another that it passed a request on.
+priv const PASSED_ON: [str; 6] = ["Forwarded", "Via", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP"]
+
+/// A header that has something in it.
+priv fn Request.said(r: Request, name: str) -> Option<str> {
+    let text = r.header(name)?
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+fn whence_of(r: Request, peer: Option<u32>) -> Whence {
+    Whence {
+        peer,
+        is_passed_on: PASSED_ON.any({ name => r.header(name).is_some() }),
+        login: r.said("Tailscale-User-Login"),
+        name: r.said("Tailscale-User-Name"),
+        is_machine: r.said("Tailscale-Node-Tags").is_some(),
+    }
+}
+
+/// An IPv4 address, or a range of them as `10.0.0.0/8`: the first of them, and how many bits they share.
+fn range_in(text: str) -> Option<(u32, u32)> {
+    let parts = text.trim().split("/")
+    if parts.len() > 2 { return .None }
+    let bits: u32 = if parts.len() == 2 { (try std.num.parse_u32(parts[1])).ok()? } else { 32 }
+    let said = (try std.sys.IpAddr.parse(parts[0])).ok()?
+    let .V4(ip) = said else { return .None }
+    if bits > 32 { return .None }
+    .Some((ip.bits(), bits))
+}
+
+fn is_in_range(address: u32, range: (u32, u32)) -> bool {
+    let (from, bits) = range
+    bits == 0 || (address >> (32 - bits)) == (from >> (32 - bits))
+}
+
+/// An IPv4 address as it is written.
+fn address_text(ip: u32) -> str { "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}" }
+
+/// The addresses that Tailscale gives machines.
+priv const TAILNET: str = "100.64.0.0/10"
+
+fn is_of_tailnet(address: u32) -> bool { range_in(TAILNET) is .Some(range) && is_in_range(address, range) }
+
+/// Who a proxy's headers say this is, whether or not the proxy is to be believed.
+fn Whence.claimed(w: Whence) -> Option<Outsider> {
+    if w.is_machine { return .None }
+    tailscale_user(w.login ?? "", w.name ?? "")
+}
+
+/// Whether the one at the other end is a proxy that these settings trust.
+fn Whence.is_trusted(w: Whence, on: WaysOn) -> bool {
+    let .Some(peer) = w.peer else { return false }
+    on.proxies.any({ one => range_in(one) is .Some(range) && is_in_range(peer, range) })
+}
+
+/// Whether to ask Tailscale who the peer is. One that passes somebody else's request on is not who asks, and most say
+/// that they do: without that whoever comes through a proxy on somebody's machine would be that somebody.
+fn Whence.is_askable(w: Whence) -> bool { !w.is_passed_on && w.login.is_none() && !w.is_machine && w.peer is .Some(peer) && is_of_tailnet(peer) }
+
+/// A login of Tailscale's is one however it is written. A name that a proxy had to encode is no name to show.
+fn tailscale_user(login: str, name: str) -> Option<Outsider> {
+    let subject = login.trim().lower()
+    if subject.is_empty() || subject.len() > 256 { return .None }
+    let shown = name.trim()
+    .Some(Outsider { provider: TAILSCALE, subject: subject.clone(), name: if shown.is_empty() || shown.len() > 256 || shown.contains("=?") { subject } else { shown.clone() } })
+}
+
+/// The id of the record that ties this identity: every identity has one, and no two have the same.
+fn way_id(provider: str, subject: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(subject))
+    "$provider-${std.enc.hex_str(digest)}"
+}
+
+// ---- What a worker does
+
+/// Find out what `e` asks.
+fn run_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> WayEnd needs { Abroad } {
+    find_way(shapes, base, e) catch { NoWay { status, code, why } => WayEnd.No { status, code, why } }
+}
+
+priv fn find_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> WayEnd needs { Abroad } fails { NoWay } {
+    let on = ways_on(shapes, base, e)?
+    match e.ask {
+        .Know => {
+            let .Some(who) = tailscale_of(e, on) else { return .Nobody }
+            let way = way_id(who.provider, who.subject)
+            let its = way_fields(shapes, base, e, way)?
+            if its.who is .Some(person) { .SignedIn { person, via: Via { way, provider: who.provider, title: its.title } } } else { .Nobody }
+        },
+        .Offers { person } => .Said { body: offers(shapes, base, e, on, person)? },
+        .Tailscale { person } => {
+            if !on.has_tailscale() { fail NoWay { status: 404, code: "way_is_off", why: "this server signs nobody in through Tailscale" } }
+            let .Some(who) = tailscale_of(e, on) else { fail NoWay { status: 401, code: "no_identity", why: "Tailscale does not say who you are here" } }
+            if person is .Some(mine) { return link_way(shapes, base, e, mine, who, who.subject)? }
+            let way = way_id(who.provider, who.subject)
+            let its = way_fields(shapes, base, e, way)?
+            let .Some(theirs) = its.who else { fail NoWay { status: 403, code: "not_linked", why: "${who.subject} on Tailscale is nobody's way in here yet" } }
+            .SignedIn { person: theirs, via: Via { way, provider: who.provider, title: its.title } }
+        },
+        .Drop { person, way } => {
+            let mine = ways_of(base, e, person)?
+            if !mine.any({ w => w.0 == way }) { fail NoWay { status: 404, code: "no_such_way", why: "this is no way in of yours" } }
+            // One that is turned off lets nobody in, so it is not what is left.
+            if !mine.any({ w => w.0 != way && on.allows(w.1) }) { fail NoWay { status: 409, code: "last_way", why: "this is your last way in" } }
+            move_way(shapes, base, e, way, "end", "{}")?
+            .Said { body: "{\"ok\":true}" }
+        },
+    }
+}
+
+/// Whether a way in of this provider lets anybody in now.
+pub fn WaysOn.allows(s: WaysOn, provider: str) -> bool { provider == TAILSCALE && s.has_tailscale() }
+
+/// Who Tailscale says this is, if these settings believe it: a trusted proxy's headers, or its own program on this
+/// machine when they came here straight.
+priv fn tailscale_of(e: WayErrand, on: WaysOn) -> Option<Outsider> needs { Abroad } {
+    if e.whence.is_trusted(on) { return e.whence.claimed() }
+    if on.direct && e.whence.is_askable() { return whois(e.socket, e.whence.peer ?? 0) }
+    .None
+}
+
+/// What the sign-in screen and a person's settings show. `seen` is for the install's owner, who is to say which proxy is
+/// trusted: what came with their own request, believed or not.
+priv fn offers(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, on: WaysOn, person: Option<str>) -> str needs { Abroad } fails { NoWay } {
+    let you: str = "null"
+    if tailscale_of(e, on) is .Some(who) {
+        let its = way_fields(shapes, base, e, way_id(who.provider, who.subject))?
+        let linked = if its.who.is_none() { "nobody" } else if its.who == person { "you" } else { "other" }
+        you = object([("provider", std.json.encode(who.provider)), ("subject", std.json.encode(who.subject)), ("name", std.json.encode(who.name)), ("linked", std.json.encode(linked))])
+    }
+    let members: Vec<(str, str)> = [("tailscale", "${on.has_tailscale()}"), ("you", you)]
+    if person.is_some() && person == on.owner {
+        let straight = e.whence.is_askable()
+        let who = if straight { whois(e.socket, e.whence.peer ?? 0) } else { e.whence.claimed() }
+        members.push(("seen", object([
+            ("peer", if e.whence.peer is .Some(ip) { std.json.encode(address_text(ip)) } else { "null" }),
+            ("straight", "$straight"),
+            ("trusted", "${e.whence.is_trusted(on)}"),
+            ("subject", if who is .Some(one) { std.json.encode(one.subject) } else { "null" }),
+        ])))
+    }
+    object(members)
+}
+
+/// Tie an identity to `person`, or say whose it is.
+priv fn link_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, person: str, who: Outsider, title: str, key: str = "", host: str = "") -> WayEnd needs { Abroad } fails { NoWay } {
+    let way = way_id(who.provider, who.subject)
+    let its = way_fields(shapes, base, e, way)?
+    let said = WayEnd.Said { body: object([("way", std.json.encode(way)), ("provider", std.json.encode(who.provider)), ("title", std.json.encode(if its.who.is_some() { its.title } else { title }))]) }
+    if its.who is .Some(theirs) {
+        if theirs != person { fail NoWay { status: 409, code: "linked_to_another", why: "${who.subject} is somebody else's way in here" } }
+        return said
+    }
+    let input: Vec<(str, str)> = [("who", std.json.encode(person)), ("title", std.json.encode(title)), ("key", std.json.encode(key)), ("host", std.json.encode(host))]
+    if !its.is_there { input.push(("provider", std.json.encode(who.provider))); input.push(("subject", std.json.encode(who.subject))) }
+    move_way(shapes, base, e, way, if its.is_there { "link_again" } else { "link" }, object(input))?
+    said
+}
+
+// ---- What Temper has of it
+
+/// One way in, as its record has it.
+@derive(Eq, Show)
+priv struct WayIn { is_there: bool = false, who: Option<str> = .None, title: str = "", key: str = "", host: str = "" }
+
+priv fn no_answer(why: str) -> NoWay { NoWay { status: 502, code: "no_answer", why: why.clone() } }
+
+/// The fields of a record as JSON, `null` if there is none.
+priv fn asked_fields(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, record: str, id: str) -> str needs { Abroad } fails { NoWay } {
+    let key = Key { app: e.rule.kind.app.clone(), record: record.clone(), id: id.clone() }
+    match run_errand(shapes, base, .Read { key, token: e.token.clone(), beyond: .None, patience_ms: 0 }).or_no_record() {
+        .Seen { snapshot } => fields_in(snapshot.body),
+        _ => fail no_answer("Temper does not say who may sign in"),
+    }
+}
+
+priv fn ways_on(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand) -> WaysOn needs { Abroad } fails { NoWay } {
+    WaysOn.read(asked_fields(shapes, base, e, e.rule.settings, e.rule.settings_id)?)
+}
+
+/// What the settings' record says. One that is not there, or lacks a field, turns nothing on.
+pub fn WaysOn.read(fields: str) -> WaysOn {
+    let doc = read(fields)
+    let root = doc.root()
+    let on = WaysOn { direct: root.get("direct") is .Some(said) && said.as_bool() == .Some(true) }
+    if root.get("owner") is .Some(owner) { on.owner = user_in(owner) }
+    if root.get("proxies") is .Some(all) && all.is_array() {
+        let each = all.elems()
+        while each.next(all) is .Some(one) { if one.as_str() is .Some(text) { on.proxies.push(text) } }
+    }
+    on
+}
+
+priv fn way_fields(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, way: str) -> WayIn needs { Abroad } fails { NoWay } {
+    let text = asked_fields(shapes, base, e, e.rule.kind.record, way)?
+    let doc = read(text)
+    let root = doc.root()
+    if !root.is_object() { return WayIn {} }
+    WayIn {
+        is_there: true,
+        who: if root.get("who") is .Some(who) { user_in(who) } else { .None },
+        title: text_in(root, "title") ?? "",
+        key: text_in(root, "key") ?? "",
+        host: text_in(root, "host") ?? "",
+    }
+}
+
+/// Every way in that this person has, as its id and its provider.
+priv fn ways_of(base: str, e: WayErrand, person: str) -> Vec<(str, str)> needs { Abroad } fails { NoWay } {
+    if !is_id(person) { fail NoWay { status: 400, code: "bad_person", why: "there is no such person" } }
+    let url = "$base${app_path(e.rule.kind.app)}/tdata/${e.rule.kind.record}?$$filter=who%20eq%20'$person'&$$top=500"
+    let answer = ask("GET", url, [("Authorization", "Bearer ${e.token}")], [], READ_MS) catch { Unanswered { .. } => fail no_answer("Temper gave no answer") }
+    if answer.status != 200 { fail no_answer("Temper does not say which ways in you have") }
+    ways_in_rows(answer.body)
+}
+
+/// The ids and the providers in Temper's list.
+fn ways_in_rows(body: Vec<u8>) -> Vec<(str, str)> {
+    let ways: Vec<(str, str)> = []
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return ways }
+    let .Some(rows) = doc.root().get("rows") else { return ways }
+    if !rows.is_array() { return ways }
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) {
+        if text_in(row, "id") is .Some(id) && row.get("fields") is .Some(its) && text_in(its, "provider") is .Some(provider) { ways.push((id, provider)) }
+    }
+    ways
+}
+
+priv fn move_way(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, way: str, name: str, input: str) needs { Abroad } fails { NoWay } {
+    let key = Key { app: e.rule.kind.app.clone(), record: e.rule.kind.record.clone(), id: way.clone() }
+    match run_errand(shapes, base, .Move { key, token: e.token.clone(), name: name.clone(), input: input.clone(), once: "way-${e.once}" }) {
+        .Seen { .. } => {},
+        .Refused { status, .. } if status < 500 => fail NoWay { status: 409, code: "refused", why: "Temper did not take this" },
+        _ => fail no_answer("Temper gave no answer"),
+    }
+}
+
+// ---- Asking Tailscale
+
+/// How long Tailscale's program may take, and the most it may say.
+priv const WHOIS_MS: u64 = 3_000
+priv const WHOIS_MAX: u64 = 262_144
+
+/// Whose machine has this address, as Tailscale's own program on this machine says over its socket. A tagged machine is
+/// nobody's, and so is one it does not know.
+fn whois(socket: str, address: u32) -> Option<Outsider> needs { std.sys.Clock, std.sys.Net, std.sys.Unix } {
+    let fd = std.sys.Unix.connect(socket) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    let out = std.bytes.of_str("GET /localapi/v0/whois?addr=${address_text(address)}:1 HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n")
+    if (try std.sys.Net.send(fd, out.view_of())).is_err() || (try std.sys.Net.set_nonblocking(fd, true)).is_err() { return .None }
+    let heard = std.bytes.Bytes.new()
+    let until = elapsed_ms() + WHOIS_MS
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut heard, 65_536) catch { e => {
+            if !would_block(e) || elapsed_ms() > until { return .None }
+            std.sys.Clock.sleep(std.time.millis(2))
+            continue
+        } }
+        if n == 0 { break }
+        if heard.len() > WHOIS_MAX { return .None }
+    }
+    whois_in(heard.to_str() ?? "")
+}
+
+/// Who an answer of Tailscale's names, with its head.
+fn whois_in(answer: str) -> Option<Outsider> {
+    let at = (try std.text.find(answer, "\r\n\r\n")).ok()?
+    let line = answer.split("\r\n")[0].split(" ")
+    if line.len() < 2 || line[1] != "200" { return .None }
+    let doc = std.json.Doc.parse(answer[at + 4..answer.len()]) catch { std.json.Bad { .. } => return .None }
+    if doc.root().get("Node")?.get("Tags") is .Some(tags) && tags.is_array() && tags.at(0).is_some() { return .None }
+    let user = doc.root().get("UserProfile")?
+    tailscale_user(text_in(user, "LoginName")?, text_in(user, "DisplayName") ?? "")
+}
+
+// ---- What the loop does
+
+@derive(std.Json)
+priv struct WayBody { add: bool = false, way: str = "" }
+
+/// The three paths of `--ways-in`, and what a browser without a session is known as.
+fn Gateway.serve_way(mut g: Gateway, i: u64, what: str, known: Option<str>, r: Request) needs { Loop } {
+    let conn = g.conns[i].token
+    if g.config.sessions.ways.is_none() { g.reply_to(conn, Answer.refuse(404, "this gateway has no other ways to sign in"), r.keep_alive); return }
+    let body: WayBody = if r.body.is_empty() { WayBody {} } else { std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => { g.reply_to(conn, Answer.refuse(400, "the body should be a JSON object"), r.keep_alive); return } } }
+    let ask: WayAsk = match what {
+        "offers" => .Offers { person: known.clone() },
+        "tailscale" if !body.add => .Tailscale { person: .None },
+        _ => {
+            let .Some(person) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
+            if what == "drop" { .Drop { person: person.clone(), way: body.way.clone() } } else { .Tailscale { person: .Some(person.clone()) } }
+        },
+    }
+    g.ask_way(i, ask, r)
+}
+
+/// Have a worker find a way in out.
+fn Gateway.ask_way(mut g: Gateway, i: u64, move ask: WayAsk, r: Request) needs { Loop } {
+    let conn = g.conns[i].token
+    let .Some(rule) = g.config.sessions.ways.clone() else { return }
+    let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
+    g.conns[i].waiting = true
+    let at = WaysRule { kind: Kind { app: g.temper_name(rule.kind.app), ..rule.kind.clone() }, ..rule.clone() }
+    let errand = WayErrand { rule: at, token: g.own_token(wall_ms() / 1_000), socket: g.config.sessions.tailscale_socket.clone(), whence: whence_of(r, g.conns[i].peer), ask, once: std.enc.hex_str(fresh.view_of()) }
+    g.ask(.Way { errand }, .Way { conn, keep_alive: r.keep_alive, over_tls: is_over_tls(r), once: std.enc.hex_str(fresh.view_of()) })
+}
+
+/// A worker has found it out. A browser that nobody knows is a new person, and a refusal leaves it who it was.
+fn Gateway.way_done(mut g: Gateway, conn: u64, keep_alive: bool, over_tls: bool, once: str, reply: Reply) needs { std.sys.Clock } {
+    let end = if reply is .Way { end } { end.clone() } else { WayEnd.No { status: 502, code: "no_answer", why: "Temper gave no answer" } }
+    let now = wall_ms() / 1_000
+    let answer = match end {
+        .SignedIn { person, via } => g.signed_in_as(person, now, over_tls, .Some(via)),
+        .Nobody => g.signed_in_as("$PERSON$once", now, over_tls),
+        .Said { body } => Answer.json(200, body),
+        .No { status, code, why } => coded(status, code, why),
+    }
+    g.reply_to(conn, answer, keep_alive)
+}

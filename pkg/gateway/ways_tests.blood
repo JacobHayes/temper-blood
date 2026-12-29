@@ -1,0 +1,292 @@
+/// Ways to sign in: who a request may say it is from, whose way in that is, and what nobody can do about another's.
+namespace temper_gateway
+
+priv fn whence_said(peer: Option<u32>, headers: Vec<(str, str)>) -> Whence { whence_of(Request { method: "POST", path: "/auth/session", query: "", headers: headers.clone(), body: [], keep_alive: true }, peer) }
+
+priv fn ip(text: str) -> Option<u32> { .Some(range_in(text)?.0) }
+
+test "a range of addresses is what its bits say" {
+    let range = range_in("10.10.0.0/16")
+    assert range is .Some(all) && is_in_range(ip("10.10.255.1") ?? 0, all) && !is_in_range(ip("10.11.0.1") ?? 0, all)
+    assert range_in(" 10.10.10.2 ") is .Some(one) && is_in_range(ip("10.10.10.2") ?? 0, one) && !is_in_range(ip("10.10.10.3") ?? 0, one)
+    assert range_in("0.0.0.0/0") is .Some(any) && is_in_range(ip("8.8.8.8") ?? 0, any)
+    for bad in ["", "x", "10.0.0.1/33", "10.0.0.1/", "10.0.0.1/8/8", "::1", "10.0.0"] { std.test.assert_eq(bad, range_in(bad).is_none(), true) }
+    assert address_text(ip("100.64.3.9") ?? 0) == "100.64.3.9"
+}
+
+test "a proxy's word is taken only at an address that is trusted, and never for a machine" {
+    let on = WaysOn { proxies: ["127.0.0.1", "10.10.10.0/24"] }
+    let mine: Vec<(str, str)> = [("Tailscale-User-Login", "Ada@Example.test"), ("Tailscale-User-Name", "Ada L")]
+    let known = Outsider { provider: "tailscale", subject: "ada@example.test", name: "Ada L" }
+    for peer in ["127.0.0.1", "10.10.10.2"] { assert whence_said(ip(peer), mine).is_trusted(on) }
+    for peer in ["10.10.11.2", "100.64.0.1", "127.0.0.2"] { assert !whence_said(ip(peer), mine).is_trusted(on) }
+    // An address that cannot be told is trusted by nobody.
+    assert !whence_said(.None, mine).is_trusted(WaysOn { proxies: ["0.0.0.0/0"] })
+    assert whence_said(.None, mine).claimed() == .Some(known)
+    assert whence_said(.None, [("Tailscale-User-Login", "a@b"), ("Tailscale-Node-Tags", "tag:ci")]).claimed() == .None
+    // A name that was encoded on its way is not shown as it came.
+    assert whence_said(.None, [("Tailscale-User-Login", "a@b"), ("Tailscale-User-Name", "=?utf-8?q?Ad=C3=A1?=")]).claimed() is .Some(who) && who.name == "a@b"
+}
+
+test "Tailscale is asked only about whoever is there themselves" {
+    assert whence_said(ip("100.64.3.9"), []).is_askable()
+    assert !whence_said(ip("10.0.0.9"), []).is_askable() && !whence_said(.None, []).is_askable()
+    // Whoever comes through a proxy on somebody's machine is not that somebody, and a header is no way to look like one.
+    for name in ["X-Forwarded-For", "X-Forwarded-Proto", "Forwarded", "Via", "Tailscale-User-Login"] { assert !whence_said(ip("100.64.3.9"), [(name.clone(), "x")]).is_askable() }
+}
+
+test "what Tailscale says of an address is somebody, unless it is a machine's" {
+    let ok = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
+    let user = r#""UserProfile":{"LoginName":"Ada@example.test","DisplayName":"Ada"}"#
+    assert whois_in("$ok{\"Node\":{\"Tags\":null},$user}") == .Some(Outsider { provider: "tailscale", subject: "ada@example.test", name: "Ada" })
+    assert whois_in("$ok{\"Node\":{},$user}").is_some()
+    assert whois_in("$ok{\"Node\":{\"Tags\":[\"tag:ci\"]},$user}") == .None
+    assert whois_in("HTTP/1.0 404 Not Found\r\n\r\n{\"Node\":{},$user}") == .None
+    for odd in ["", "$ok", "$ok[]", "$ok{\"UserProfile\":{}}", "{\"Node\":{},$user}"] { assert whois_in(odd) == .None }
+}
+
+test "settings that say nothing turn nothing on" {
+    for none in ["null", "{}", "[]", r#"{"direct":"yes","proxies":"127.0.0.1"}"#] { assert !WaysOn.read(none).has_tailscale() }
+    assert WaysOn.read(r#"{"direct":true,"owner":{"Human":"p-1"}}"#) == WaysOn { direct: true, owner: .Some("p-1") }
+    assert WaysOn.read(r#"{"proxies":["10.0.0.1"]}"#).has_tailscale()
+}
+
+test "the flag names the record, and the one with the settings" {
+    let c = parsed_flags(" --sessions --ways-in system/molten/WayIn=Install/main")?
+    assert c.sessions.ways == .Some(WaysRule { kind: Kind { app: "system/molten", record: "WayIn" }, settings: "Install", settings_id: "main" })
+    for flags in [" --ways-in system/molten/WayIn=Install/main", " --sessions --ways-in home/molten/WayIn=Install/main", " --sessions --ways-in system/molten/WayIn=Install", " --sessions --ways-in system/molten/WayIn=Install/"] { assert parsed_flags(flags).is_err() }
+}
+
+// ---- Against a Temper on a port of this machine
+
+/// One way in as this Temper has it. `who` is "" once it was ended.
+priv struct KeptWay { id: str, who: str, provider: str, subject: str, title: str, key: str, host: str }
+
+/// What it has: the fields of the settings as JSON, and the ways.
+priv struct WaySite { settings: str, ways: Vec<KeptWay> = [] }
+
+priv fn KeptWay.fields(w: KeptWay) -> str {
+    let who = if w.who.is_empty() { "null" } else { "{\"Human\":${std.json.encode(w.who)}}" }
+    "{\"who\":$who,\"provider\":${std.json.encode(w.provider)},\"subject\":${std.json.encode(w.subject)},\"title\":${std.json.encode(w.title)},\"key\":${std.json.encode(w.key)},\"host\":${std.json.encode(w.host)}}"
+}
+
+/// Its answer to a request, as a status and a body.
+priv fn WaySite.answer(mut s: WaySite, line: str, body: str) -> (u64, str) {
+    let home = "/tenants/system/automatons/molten"
+    if line.starts_with("GET $home/openapi.json ") {
+        let names = ["who", "provider", "subject", "title", "key", "host", "proxies", "direct", "owner"]
+        let all = std.text.join([ "\"$name\":{}" for name in names ], ",")
+        return (200, "{\"components\":{\"schemas\":{\"WayIn\":{\"properties\":{$all}},\"Install\":{\"properties\":{$all}}}}}")
+    }
+    if line.starts_with("GET $home/tdata/Install('main') ") { return (200, "{\"position\":1,\"fields\":${s.settings}}") }
+    if line.starts_with("GET $home/tdata/WayIn?") {
+        let rows = std.text.join([ "{\"id\":\"${w.id}\",\"fields\":${w.fields()}}" for w in s.ways if !w.who.is_empty() && line.contains("'${w.who}'") ], ",")
+        return (200, "{\"rows\":[$rows]}")
+    }
+    let parts = line.split("'")
+    if parts.len() < 3 { return (404, "{}") }
+    let at = s.ways.find_index({ w => w.id == parts[1] })
+    if line.starts_with("GET ") { return if at is .Some(i) { (200, "{\"position\":1,\"fields\":${s.ways[i].fields()}}") } else { (404, "{}") } }
+    let doc = read(body)
+    let said = doc.root()
+    if parts[2].starts_with(")/App.link ") && at.is_none() {
+        s.ways.push(KeptWay { id: parts[1].clone(), who: text_in(said, "who") ?? "", provider: text_in(said, "provider") ?? "", subject: text_in(said, "subject") ?? "", title: text_in(said, "title") ?? "", key: text_in(said, "key") ?? "", host: text_in(said, "host") ?? "" })
+        return (200, "{\"position\":1,\"fields\":${s.ways[s.ways.len() - 1].fields()}}")
+    }
+    if at is .Some(i) && parts[2].starts_with(")/App.link_again ") && s.ways[i].who.is_empty() {
+        s.ways[i].who = text_in(said, "who") ?? ""
+        return (200, "{\"position\":2,\"fields\":${s.ways[i].fields()}}")
+    }
+    if at is .Some(i) && parts[2].starts_with(")/App.end ") {
+        s.ways[i].who = ""
+        return (200, "{\"position\":3,\"fields\":${s.ways[i].fields()}}")
+    }
+    (409, "{\"why\":\"not now\"}")
+}
+
+/// Answer what comes until `stop` has something. `site` is shared with the test, which changes it.
+priv fn way_site(listener: std.os.Fd, site: std.sync.Mutex<WaySite>, stop: std.sync.Channel<bool>) needs { std.sys.Clock, std.sys.Net } {
+    while stop.try_recv() is .Err(_) {
+        let fd = std.sys.Net.accept(listener) catch { _ => { std.sys.Clock.sleep(std.time.millis(1)); continue } }
+        defer std.sys.Net.close_quiet(move fd)
+        let got = std.bytes.Bytes.new()
+        let request: Option<Request> = .None
+        while request.is_none() {
+            if (std.sys.Net.recv_upto(fd, mut got, 65_536) ?? 0) == 0 { break }
+            if parse_request(got.view_of()) is .Whole { request: r, .. } { request = .Some(r) }
+        }
+        let .Some(r) = request else { continue }
+        let line = "${r.method} ${r.path}${if r.query.is_empty() { "" } else { "?${r.query}" }} "
+        let (status, body) = site.with { s => s.answer(line, std.Vec.to_str(r.body) ?? "") }
+        let _ = (try std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body").view_of())).is_ok()
+    }
+}
+
+/// What a worker finds for each of these asks, one after the other. `before` is what the settings say from that ask on.
+priv fn ways_found(settings: str, ways: Vec<KeptWay>, asks: Vec<(Whence, WayAsk)>) -> Vec<WayEnd> needs { Abroad, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let stop = std.sync.Channel.unbounded<bool>()
+    defer std.sync.Channel.release(move stop)
+    let shapes = std.sync.Mutex.new(Shapes.new())
+    defer { let _ = std.sync.Mutex.into_inner(move shapes) }
+    let site = std.sync.Mutex.new(WaySite { settings: settings.clone(), ways: ways.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move site) }
+    let rule = WaysRule { kind: Kind { app: "system/molten", record: "WayIn" }, settings: "Install", settings_id: "main" }
+    scope {
+        let temper = fork { way_site(listener, site, stop) }
+        let ends: Vec<WayEnd> = []
+        for (whence, ask) in asks {
+            ends.push(run_way(shapes, base, WayErrand { rule: rule.clone(), token: "t", socket: "/nowhere", whence: whence.clone(), ask: ask.clone(), once: "${ends.len()}" }))
+        }
+        let _ = stop.send(true).is_ok()
+        std.tasks.Task.join_ok(move temper)
+        ends
+    }
+}
+
+priv const PROXIED: str = r#"{"proxies":["10.0.0.1"],"direct":false,"owner":{"Human":"p-owner"}}"#
+
+priv fn by_proxy(login: str) -> Whence { whence_said(ip("10.0.0.1"), [("Tailscale-User-Login", login.clone())]) }
+
+priv fn is_no(end: WayEnd, code: str) -> bool { end is .No { code: said, .. } && said == code }
+
+test "a login of Tailscale's signs in whoever it was linked to, and nobody until then" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let forged = whence_said(ip("10.0.0.7"), [("Tailscale-User-Login", "ada@x")])
+        let ends = ways_found(PROXIED, [], [
+            (by_proxy("ada@x"), .Know),
+            (by_proxy("ada@x"), .Tailscale { person: .None }),
+            (by_proxy("Ada@X"), .Tailscale { person: .Some("p-ada") }),
+            (by_proxy("ada@x"), .Know),
+            // The same header from an address that is not trusted is nobody.
+            (forged.clone(), .Know),
+            (forged, .Tailscale { person: .None }),
+            // One login is one person's.
+            (by_proxy("ada@x"), .Tailscale { person: .Some("p-bo") }),
+            (by_proxy("ada@x"), .Tailscale { person: .Some("p-ada") }),
+        ])?
+        assert ends[0] == .Nobody && is_no(ends[1], "not_linked") && ends[2] is .Said { .. }
+        assert ends[3] is .SignedIn { person, via } && person == "p-ada" && via.provider == "tailscale" && via.title == "ada@x"
+        assert ends[4] == .Nobody && is_no(ends[5], "no_identity") && is_no(ends[6], "linked_to_another") && ends[7] is .Said { .. }
+    }
+}
+
+test "one person may have several ways in, and never none" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let first = way_id("tailscale", "ada@x")
+        let second = way_id("tailscale", "ada@y")
+        let ends = ways_found(PROXIED, [], [
+            (by_proxy("ada@x"), .Tailscale { person: .Some("p-ada") }),
+            (by_proxy("ada@x"), .Drop { person: "p-ada", way: first.clone() }),
+            (by_proxy("ada@y"), .Tailscale { person: .Some("p-ada") }),
+            // Nobody takes another's away.
+            (by_proxy("bo@x"), .Drop { person: "p-bo", way: first.clone() }),
+            (by_proxy("ada@x"), .Drop { person: "p-ada", way: first.clone() }),
+            (by_proxy("ada@x"), .Know),
+            (by_proxy("ada@y"), .Know),
+            (by_proxy("ada@y"), .Drop { person: "p-ada", way: second }),
+            // One that was ended may be linked again, to anybody.
+            (by_proxy("ada@x"), .Tailscale { person: .Some("p-bo") }),
+            (by_proxy("ada@x"), .Know),
+        ])?
+        assert is_no(ends[1], "last_way") && is_no(ends[3], "no_such_way") && ends[4] is .Said { .. }
+        assert ends[5] == .Nobody && ends[6] is .SignedIn { .. } && is_no(ends[7], "last_way")
+        assert ends[9] is .SignedIn { person, .. } && person == "p-bo"
+    }
+}
+
+test "a server that has it off takes no word of Tailscale's, and only its owner is told what came" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let off = r#"{"proxies":[],"direct":false,"owner":{"Human":"p-owner"}}"#
+        let kept = KeptWay { id: way_id("tailscale", "ada@x"), who: "p-ada", provider: "tailscale", subject: "ada@x", title: "ada@x", key: "", host: "" }
+        let ends = ways_found(off, [kept], [
+            (by_proxy("ada@x"), .Know),
+            (by_proxy("ada@x"), .Tailscale { person: .None }),
+            (by_proxy("ada@x"), .Offers { person: .Some("p-ada") }),
+            (by_proxy("ada@x"), .Offers { person: .Some("p-owner") }),
+        ])?
+        assert ends[0] == .Nobody && is_no(ends[1], "way_is_off")
+        assert ends[2] is .Said { body } && !body.contains("seen") && !body.contains("ada@x") && body.contains("\"tailscale\":false")
+        assert ends[3] is .Said { body } && body.contains("\"peer\":\"10.0.0.1\"") && body.contains("\"trusted\":false") && body.contains("ada@x")
+    }
+}
+
+test "the sign-in screen is told whose a login is only as far as whether it is theirs" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let kept = KeptWay { id: way_id("tailscale", "ada@x"), who: "p-ada", provider: "tailscale", subject: "ada@x", title: "ada@x", key: "", host: "" }
+        let ends = ways_found(PROXIED, [kept], [(by_proxy("ada@x"), .Offers { person: .None }), (by_proxy("ada@x"), .Offers { person: .Some("p-ada") }), (by_proxy("bo@x"), .Offers { person: .None })])?
+        for (k, linked) in [(0u64, "other"), (1, "you"), (2, "nobody")] { assert ends[k] is .Said { body } && body.contains("\"linked\":\"$linked\"") && !body.contains("p-ada") }
+    }
+}
+
+/// Tailscale's own program, for one question.
+priv fn tailscaled_once(listener: std.os.Fd, says: str) -> str needs { std.sys.Net, std.sys.Unix } {
+    let fd = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return "" }
+    defer std.sys.Net.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    while std.bytes.find(got.view_of(), 0, got.len(), "\r\n\r\n") == got.len() && (std.sys.Net.recv_upto(fd, mut got, 65_536) ?? 0) > 0 {}
+    let _ = (try std.sys.Net.send(fd, std.bytes.of_str(says).view_of())).is_ok()
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+test "Tailscale's own program is asked over its socket" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let fresh = std.sys.Random.bytes(6)?
+        let path = "/tmp/ways-${std.enc.hex_str(fresh.view_of())}.sock"
+        let listener = std.sys.Unix.listen(path, 4)?
+        defer { std.sys.Net.close_quiet(move listener); let _ = (try std.sys.Fs.remove(path)).is_ok() }
+        let (who, asked) = scope {
+            let daemon = fork { tailscaled_once(listener, "HTTP/1.0 200 OK\r\n\r\n{\"Node\":{},\"UserProfile\":{\"LoginName\":\"ada@x\",\"DisplayName\":\"Ada\"}}") }
+            let who = whois(path, ip("100.64.3.9") ?? 0)
+            (who, std.tasks.Task.join_ok(move daemon))
+        }
+        assert who == .Some(Outsider { provider: "tailscale", subject: "ada@x", name: "Ada" }) && asked.contains("addr=100.64.3.9:1 ")
+        assert whois("$path-none", 1) == .None
+    }
+}
+
+test "a browser is told how it signed in for as long as it is, and one that signed out is not signed in unasked" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway(" --ways-in system/molten/WayIn=Install/main")?
+        defer Gateway.close(move g)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let first = linked_call(mut g, orders, done, "session", "")?
+        assert first.starts_with("HTTP/1.1 200") && first.contains("\"subject\":\"p-ada\"") && first.contains("\"title\":\"ada@x\"")
+        let cookie = session_cookie(first)
+        let again = linked_call(mut g, orders, done, "session", cookie)?
+        assert again.contains("\"subject\":\"p-ada\"") && again.contains("\"title\":\"ada@x\"")
+        let out = session_cookie(linked_call(mut g, orders, done, "leave", cookie)?)
+        let stranger = linked_call(mut g, orders, done, "session", out)?
+        assert stranger.starts_with("HTTP/1.1 200") && !stranger.contains("p-ada") && stranger.contains("\"via\":null")
+    }
+}
+
+priv fn session_cookie(answer: str) -> str {
+    let at = std.text.find(answer, "Set-Cookie: ") catch { std.NotFound => return "" }
+    let rest: str = answer[at + 12..answer.len()].clone()
+    let parts = rest.split(";")
+    parts[0].clone()
+}
+
+/// What the gateway answers on one of its paths, where the worker finds that this is p-ada.
+priv fn linked_call(mut g: Gateway, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, what: str, cookie: str) -> str needs { Loop } fails { std.sys.IoError } {
+    let fd = roled_call(g, "POST /auth/$what HTTP/1.1\r\nHost: gateway\r\nCookie: $cookie\r\nContent-Length: 0\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move fd)
+    let until = elapsed_ms() + 5_000
+    let heard = std.bytes.Bytes.new()
+    while elapsed_ms() < until && std.bytes.find(heard.view_of(), 0, heard.len(), "}") == heard.len() {
+        g.turn(orders, done)?
+        while orders.try_recv() is .Ok(order) {
+            let reply = if order.errand is .Way { errand } && errand.ask is .Know { Reply.Way { end: .SignedIn { person: "p-ada", via: Via { way: "w", provider: "tailscale", title: "ada@x" } } } } else { Reply.Refused { status: 404, body: "{}" } }
+            let _ = done.send(Finished { n: order.n, reply }).is_ok()
+        }
+        let _ = std.sys.Net.recv_upto(fd, mut heard, 65_536) catch { e => { if would_block(e) { continue } else { fail e } } }
+    }
+    heard.to_str() ?? ""
+}
