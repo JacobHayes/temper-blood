@@ -29,7 +29,7 @@ priv const JUDGED_MAX: u64 = 64
 priv const ROWS_NS: u64 = 45_000_000_000
 
 /// The names of the tools.
-pub fn is_tool(name: str) -> bool { name is "whoami" | "find_app" | "inspect_app" | "use_app" | "construct_app" | "evolve_app" | "set_app_interface" | "construction_manual" | "app_history" | "replicate_app" | "delete_app" | "set_app_hook" }
+pub fn is_tool(name: str) -> bool { name is "whoami" | "find_app" | "search" | "inspect_app" | "use_app" | "construct_app" | "evolve_app" | "set_app_interface" | "construction_manual" | "app_history" | "replicate_app" | "delete_app" | "set_app_hook" }
 
 /// Do what a call asks. The answer is a JSON object.
 pub fn run_tool(t: Temper, links: Links, ask: Ask) -> str needs { Reach, std.tasks.Tasks } fails { Stop } {
@@ -39,6 +39,7 @@ pub fn run_tool(t: Temper, links: Links, ask: Ask) -> str needs { Reach, std.tas
     match ask.tool {
         "whoami" => { takes(args, [])?; whoami(t, ask.token)? },
         "find_app" => { takes(args, ["ask", "cursor"])?; find_app(t, links, ask.token, args)? },
+        "search" => { takes(args, ["ask", "app", "limit"])?; search(t, ask.token, args)? },
         "inspect_app" => { takes(args, ["app", "thing", "id", "place", "find", "where", "limit", "cursor", "full", "part", "why"])?; inspect_app(t, links, ask.token, args)? },
         "use_app" => { takes(args, ["app", "thing", "move", "id", "input", "many", "why"])?; use_app(t, ask, args)? },
         "construct_app" => { takes(args, ["temper", "why"])?; construct_app(t, links, ask.token, args)? },
@@ -221,6 +222,70 @@ priv fn find_app(t: Temper, links: Links, token: str, args: std.json.DocNode) ->
         ("cursor", if more { quoted("$end") } else { "null" }),
         ("next", quoted(if all.is_empty() { "There is no app yet. Make one with construct_app." } else { "If one of these does the job, read it with inspect_app and use it. If one should grow to do it, evolve_app. Otherwise construct_app." })),
     ])
+}
+
+// ---- search
+
+/// How many records a search tells of if nobody says.
+priv const FOUND_USUAL: u64 = 20
+
+/// How long a search goes on asking for the apps that Temper did not get to.
+priv const SEARCH_NS: u64 = 10_000_000_000
+
+/// A record that was found, as the answer tells it, with what it is put in order by.
+priv struct FoundRecord { in_title: bool, updated: u64, told: str }
+
+/// The records of every app that hold the words, or of one app.
+priv fn search(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
+    let .Some(words) = said(args, "ask")? else { fail bad_input("This call has no words to look for.", "Send them in ask: a name, or a few words that the record has in it.") }
+    let limit = number(args, "limit")? ?? FOUND_USUAL
+    if limit == 0 || limit > RECORDS_MAX { fail bad_input("`limit` should be from 1 to $RECORDS_MAX.", "Send a smaller one, and more words.") }
+    let app: str = if said(args, "app")?.is_some() { app_named(args)? } else { "" }
+    let (tenant, name) = sides_of(app)
+    let path = "${if tenant.is_empty() { "" } else { "/tenants/$tenant" }}/search?q=${escaped(words)}&top=$limit"
+    let left: Vec<str> = if name.is_empty() { [] } else { [name.clone()] }
+    let found: Vec<FoundRecord> = []
+    let more: Vec<str> = []
+    let until = std.sys.Clock.now() + SEARCH_NS
+    // Temper answers soon and says which apps it did not get to. Each time it gets to one more at least, or to none ever.
+    loop (asked: u64 = 0) {
+        let some = if left.is_empty() { "" } else { "&apps=${escaped(std.text.join(left, ","))}" }
+        let doc = doc_of(t.ask(Call { path: "$path$some", token: token.clone() })?.body)?
+        if doc.root().get("hits") is .Some(hits) {
+            let each = hits.elems()
+            while each.next(hits) is .Some(hit) { found.push(FoundRecord { in_title: member_of(hit, "in_title") == "true", updated: count_in(hit, "updated"), told: found_told(hit, tenant) }) }
+        }
+        more.append_move(texts_in(doc.root(), "more"))
+        let before = left.len()
+        left = texts_in(doc.root(), "unread")
+        if left.is_empty() || (asked > 0 && left.len() >= before) || std.sys.Clock.now() >= until { break }
+        continue(asked + 1)
+    }
+    found.sort_by { a, b => if a.in_title != b.in_title { b.in_title.cmp(a.in_title) } else { b.updated.cmp(a.updated) } }
+    object([
+        ("records", array([r.told.clone() for r in found.slice(0, std.num.min(limit, found.len()))])),
+        ("more", "${!more.is_empty() || found.len() > limit}"),
+        ("not_searched", array([quoted(one) for one in left])),
+        ("next", quoted(if found.is_empty() { "No record that this caller may read has all of these words. Try fewer, or find_app for an app." } else { "Read one with inspect_app: its app, its thing and its id. If there are more, add a word, or send app." })),
+    ])
+}
+
+/// A hit in the words of the other tools. One of another tenant's app is said with the tenant.
+priv fn found_told(hit: std.json.DocNode, tenant: str) -> str {
+    let app = text_in(hit, "app") ?? ""
+    object([
+        ("app", quoted(if tenant.is_empty() { app } else { "$tenant/$app" })), ("thing", member_of(hit, "record")), ("id", member_of(hit, "id")), ("title", member_of(hit, "title")),
+        ("place", member_of(hit, "status")), ("updated", member_of(hit, "updated")), ("field", member_of(hit, "where")), ("words", member_of(hit, "words")),
+    ])
+}
+
+/// The texts of a list, or none.
+priv fn texts_in(n: std.json.DocNode, name: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let .Some(list) = n.get(name) else { return all }
+    let each = list.elems()
+    while each.next(list) is .Some(one) { if one.as_str() is .Some(text) { all.push(text) } }
+    all
 }
 
 // ---- inspect_app

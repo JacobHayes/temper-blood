@@ -316,9 +316,9 @@ try {
     assert.deepEqual([heardIt.status, heardIt.text], [202, ""]);
     assert.deepEqual((await rpc("ping")).json.result, {});
   });
-  await check("tools/list names the twelve tools, each with a schema that is JSON Schema's object", async () => {
+  await check("tools/list names the tools, each with a schema that is JSON Schema's object", async () => {
     const { tools } = (await rpc("tools/list")).json.result;
-    assert.deepEqual(tools.map((t) => t.name), ["whoami", "find_app", "inspect_app", "use_app", "construct_app", "evolve_app", "set_app_interface", "construction_manual", "app_history", "replicate_app", "delete_app", "set_app_hook"]);
+    assert.deepEqual(tools.map((t) => t.name), ["whoami", "find_app", "search", "inspect_app", "use_app", "construct_app", "evolve_app", "set_app_interface", "construction_manual", "app_history", "replicate_app", "delete_app", "set_app_hook"]);
     for (const tool of tools) assert.ok(tool.description && tool.inputSchema.type === "object" && tool.inputSchema.additionalProperties === false, tool.name);
   });
   await check("what every client is given at the start holds nothing of the guides", async () => {
@@ -443,7 +443,7 @@ try {
     const { automatons } = (await direct("/status")).json;
     for (const [what, token] of [["missing", ""], ["forged", FORGED], ["expired", EXPIRED], ["changed", raised], ["nonsense", "x"]]) {
       const theirs = token ? await direct("/status", { token }) : null;
-      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace('@temper.automaton("shop"', '@temper.automaton("evil"') } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
+      for (const [name, args] of [["whoami", {}], ["find_app", {}], ["search", { ask: "shop" }], ["inspect_app", { app: "shop" }], ["inspect_app", order({ id: "o1" })], ["use_app", order({ move: "add", id: "evil", input: { total_cents: 1, internal_margin: 1 } })], ["construct_app", { temper: { spec: SHOP.replace('@temper.automaton("shop"', '@temper.automaton("evil"') } }], ["evolve_app", { app: "shop", base: 1, temper: { spec: SHOP } }], ["set_app_interface", { app: "shop", files: { "index.html": "<p>evil</p>" } }],
         ["construction_manual", {}], ["app_history", { app: "shop" }], ["app_history", { app: "shop", record: "o1" }], ["app_history", { app: "shop", versions: true }], ["replicate_app", { from: "shop", name: "evil" }], ["delete_app", { app: "shop" }], ["set_app_hook", { app: "shop", hook: "orders" }]]) {
         const answer = await rpc("tools/call", { name, arguments: args }, { token });
         assert.equal(answer.status, 401, `${what} ${name}: ${answer.text.slice(0, 300)}`);
@@ -613,6 +613,18 @@ try {
       return `deployed in ${made.ms.toFixed(0)} ms with its module, ${wasm.length} bytes in the browser`;
     });
   } else skip("the module guide's module answers the same on the server and in a browser's WebAssembly", "no BLOOD_BIN");
+
+  await check("search finds a record in whichever app it is, by what its caller may read", async () => {
+    const found = await does("search", { ask: "LADD" });
+    assert.deepEqual(found.records.map((r) => [r.app, r.thing, r.id, r.title]), [["loans", "Loan", "l1", "Ladder"]]);
+    assert.deepEqual([found.more, found.not_searched], [false, []]);
+    const { app, thing, id } = found.records[0];
+    assert.equal((await does("inspect_app", { app, thing, id })).record.values.title, "Ladder");
+    assert.deepEqual((await does("search", { ask: "ladder", app: "shop" })).records, []);
+    assert.deepEqual((await does("search", { ask: "ladder", app: "lab/loans" })).records.map((r) => r.app), ["lab/loans"]);
+    await refuses("bad_input", "search", {});
+    await refuses("bad_input", "search", { ask: "ladder", limit: 0 });
+  });
 
   // ---- An app's life: its history, a copy, its hooks, its end
   await check("app_history tells what changed, every move of a record, and the versions", async () => {
@@ -847,6 +859,7 @@ try {
     await time("resources/read", () => rpc("resources/read", { uri: "unikon://skills/games" }, quiet));
     await time("whoami", () => does("whoami", {}, quiet));
     await time("find_app", () => does("find_app", { ask: "shop" }, quiet));
+    await time("search", () => does("search", { ask: "shop" }, quiet));
     await time("inspect_app, the app", () => does("inspect_app", { app: "shop" }, quiet));
     await time("inspect_app, 50 records", () => does("inspect_app", order({}), quiet));
     await time("inspect_app, one record", () => does("inspect_app", order({ id: "o1" }), quiet));
