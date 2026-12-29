@@ -154,6 +154,17 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
     out
 }
 
+/// As `granted`, for somebody who asks. An automaton that is for the people on its lists alone has nothing for anyone else,
+/// and says so by a word of its own: whoever was on one is told that from others' refusals, and has not to come again.
+pub fn Engine.let_among(mut e: Engine, at: u64, caller: Caller, now: u64) -> Caller needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let who = e.granted(at, caller, now)?
+    if who.is_left_out() { fail Turned { answer: coded(403, "not_a_member", "${e.loaded[at].at.name} is for the people on its lists alone, and none of them names this caller") } }
+    who
+}
+
+/// Whether the automaton they ask is for the people on its lists alone, and they are none of them, or someone they read for.
+priv fn Caller.is_left_out(c: Caller) -> bool { c.outside || c.also.any { other => other.is_left_out() } }
+
 /// The caller as one whom no list has named yet, and so everyone they read for. Whoever runs the node is never one.
 priv fn shut_out(c: Caller) -> Caller {
     let out = c.clone()

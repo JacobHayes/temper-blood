@@ -276,7 +276,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 
 | Request | Answer |
 | --- | --- |
-| `GET /status` | `{"ok","node","backend","automatons"}`. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]`. A private automaton is there for its own callers alone, here and in `/health`, and a token that is for some automatons alone is told of those |
+| `GET /status`, `GET /tenants/<tenant>/status` | `{"ok","node","backend","at","automatons"}`, of every tenant that the caller reaches or of one. `?after=<the at of the last answer>` is held until the list is another than that one, because an automaton or a page came, changed or went, for a minute at most or for `timeout_ms`. It has the whole list again, so what is no longer in it is gone. `backend` is `postgres` or `sqlite`, and each automaton has its `version`, its `surface_version`, and its named `pages` as `[{"name","version"}]`. A private automaton is there for its own callers alone, here and in `/health`, and a token that is for some automatons alone is told of those |
 | `GET /healthz` and `GET /readyz` | 200 while the node answers, and while it can reach its database. For anyone |
 | `GET /health` | This node and the automatons in the database, as `automatons` and once more as `apps` |
 | `POST /automatons` | The automaton as Blood source text (`.blood`), or `{"source","modules"}`, where `modules` is `{"<name>.blood":"<source>"}` and may be left out. 200 with the proofs, 422 with the counterexample, 409 if another automaton has the name, or 403 from a caller who is none of the node's `--creators` |
@@ -330,8 +330,8 @@ A refusal is `{"ok":false,"code","names","why","reason","retryable","would_pass"
 | --- | --- |
 | 400 | `bad_input`, `unknown_property`, `top_past_its_limit`, `no_idempotency_key`, `reserved_idempotency_key` (one that starts with `hook/`), `also_authorize_read_only` |
 | 401 | `no_credential`, `malformed`, `bad_signature`, `expired`, `unknown_issuer`, and `not_verified` for a hook |
-| 403 | `not_allowed`, by the policy. `would_pass` is `{"kind":"callers"}` |
-| 404 | `no_such_record`, `undeclared_action`, `undeclared_set` |
+| 403 | `not_allowed`, by the policy. `would_pass` is `{"kind":"callers"}`. `not_a_member` where the automaton is for the people on its lists alone and the caller is none of them |
+| 404 | `no_such_automaton`, `no_such_record`, `undeclared_action`, `undeclared_set` |
 | 409 | `wrong_status` with the statuses that would do in `would_pass`, `record_exists`, `key_conflict` for a key that was used for something else, `conflict` |
 | 410 | `gone` |
 | 422 | `guard` and `rule`, in the automaton's own words |
@@ -369,7 +369,7 @@ Without either the caller is named by `X-Caller-Role` and `X-Caller-Group` (seve
 
 **A delegation.** `delegation` in an agent's token is the id of whatever its issuer keeps of the leave it acts by. The log then names the agent `<agent>@<delegation>`, and so does a rule that counts what the same caller did.
 
-**A token that a record stands behind.** `delegation_in` in a token names a field of a record of an automaton of the token's tenant or of `system`, as `<automaton>/<Record>/<id>.<field>` or `system/<automaton>/<Record>/<id>.<field>`. The node reads it with every request, and takes the token only while that field names the token's person: as a user, in an option, or in a set, a list or the keys of a map. Otherwise the answer is a 401 with the code `delegation_ended`, on every path, and a stream or a socket that came with the token ends within a second. So an issuer signs such a token once and for as long as it likes, for a program that can't ask for a new one, and whoever the record's policy lets change that field ends it at once. The record's policy need not let the caller read the field, and the token still gives nothing: its caller is allowed what its person holds then, less what `only_roles`, `only_moves` and the automatons hold it to.
+**A token that a record stands behind.** `delegation_in` in a token names a field of a record of an automaton of the token's tenant or of `system`, as `<automaton>/<Record>/<id>.<field>` or `system/<automaton>/<Record>/<id>.<field>`. The node reads it with every request, and takes the token only while that field names the token's person: as a user, in an option, or in a set, a list or the keys of a map. Otherwise the answer is a 401 with the code `delegation_ended`, on every path, and whatever is held for the token ends within a second: a stream, a socket, and a request that waits, which is answered with that 401. So an issuer signs such a token once and for as long as it likes, for a program that can't ask for a new one, and whoever the record's policy lets change that field ends it at once. The record's policy need not let the caller read the field, and the token still gives nothing: its caller is allowed what its person holds then, less what `only_roles`, `only_moves` and the automatons hold it to.
 
 **A token's tenant.** A token reaches the automatons of its `tenant` and those of `system`, whose own policies say what for. Any other is a 403 `names_another_tenant` on every path, and no list names it. Its `roles` and `groups` count in its own tenant alone: in an automaton of `system` a caller of another tenant holds what they are granted there, and nothing else. What it deploys is of its tenant.
 

@@ -1,0 +1,139 @@
+/// Requests that a node holds: for the list of automatons to be another, and until whoever waits may wait no more.
+namespace temper_serve
+
+/// Send a request on a connection of its own, which waits for its answer.
+priv fn waits_sent(s: Server, text: str) -> std.os.Fd needs { Outside } fails { std.sys.IoError } {
+    let client = client_of(s)?
+    errdefer std.sys.Net.close_quiet(move client)
+    send_text(client, text)?
+    client
+}
+
+/// Turn the server for a while, and say whether the connection has been sent anything by then.
+priv fn waits_still(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd) -> bool needs { Outside } fails { std.sys.IoError } {
+    let until = elapsed_ms() + 200
+    while elapsed_ms() < until { s.turn(jobs, done, 5)? }
+    let got = std.bytes.Bytes.new()
+    let n = std.sys.Net.recv_upto(client, mut got, 4_096) catch { e => { if would_block(e) { return true } else { fail e } } }
+    n == 0
+}
+
+/// A question of rita's for the automatons of the tenant `t1`, with this query.
+priv fn waits_asking(query: str) -> str { sent("GET /tenants/t1/status$query", listed_as("rita", "owner, keeper"), "") }
+
+/// The headers of somebody whose token says this more.
+priv fn waits_as(person: str, more: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"$person\",\"exp\":4000000000$more}", "k")}" }
+
+/// A member of the JSON in an answer as it came.
+priv fn waits_member(answer: str, name: str) -> str {
+    let at = std.text.find(answer, "\r\n\r\n") catch { std.NotFound => return "" }
+    member(answer[at + 4..answer.len()], name)
+}
+
+test "whoever asks what automatons there are is held until a tenant of theirs has another, a changed one or one less" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-waits-status")?
+        defer std.r#test.TempDir.close(move dir)?
+        let server = Server.open(Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?, 0)?
+        defer Server.close(move server)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let roster = fixture("roster")?
+        assert server.engine.admit("t1", roster).status == 200
+        let first = waits_sent(server, waits_asking(""))?
+        defer std.sys.Net.close_quiet(move first)
+        let at = waits_member(hear(mut server, jobs, done, first, "}]}")?, "at")
+        assert !at.is_empty()
+
+        // One who knows another list, or names none, is told at once. One who knows this one waits, for as long as they say.
+        let stale = waits_sent(server, waits_asking("?after=0"))?
+        defer std.sys.Net.close_quiet(move stale)
+        assert has(hear(mut server, jobs, done, stale, "}]}")?, ["\"name\":\"roster\""])
+        let brief = waits_sent(server, waits_asking("?after=$at&timeout_ms=300"))?
+        defer std.sys.Net.close_quiet(move brief)
+        assert waits_still(mut server, jobs, done, brief)?
+        assert has(hear(mut server, jobs, done, brief, "}]}")?, [at.clone()])
+
+        // What happens in another tenant, and to a record, is no news of this one.
+        let held = waits_sent(server, waits_asking("?after=$at"))?
+        defer std.sys.Net.close_quiet(move held)
+        assert waits_still(mut server, jobs, done, held)?
+        assert server.engine.admit("t2", roster).status == 200
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/roster/Crew/c/muster", listed_as("kim"), "{}")? == "HTTP/1.1 200"
+        assert waits_still(mut server, jobs, done, held)?
+
+        // A new one, one with another version and one that goes each answer it.
+        assert server.engine.admit("t1", fixture("notes")?).status == 200
+        let more = hear(mut server, jobs, done, held, "}]}")?
+        assert has(more, ["\"name\":\"notes\"", "\"name\":\"roster\""])
+        for goes in [false, true] {
+            let next = waits_sent(server, waits_asking("?after=${waits_member(more, "at")}"))?
+            defer std.sys.Net.close_quiet(move next)
+            assert waits_still(mut server, jobs, done, next)?
+            // The node changes it itself: nobody takes the job of judging a version here.
+            let changed = if goes { server.engine.retire(t1("notes"), owner()) } else { server.engine.evolve(t1("notes"), 1, edited(fixture("notes")?, "\"L\"", "\"M\""), owner()) }
+            assert changed.status == 200
+            more = hear(mut server, jobs, done, next, "}]}")?
+            assert has(more, ["HTTP/1.1 200"])
+            std.test.assert_eq("is there still", more.contains("\"name\":\"notes\""), !goes)
+        }
+        for wrong in ["?since=$at", "?timeout_ms=soon"] {
+            let odd = waits_sent(server, waits_asking(wrong))?
+            defer std.sys.Net.close_quiet(move odd)
+            assert has(hear(mut server, jobs, done, odd, "}")?, ["HTTP/1.1 400"])
+        }
+    }
+}
+
+test "a request that waits ends with what let its caller in: the record behind a token, or their name on a list" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-waits-ended")?
+        defer std.r#test.TempDir.close(move dir)?
+        let server = Server.open_bound(Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?, std.sys.Ipv4Addr.LOCALHOST, 0, Gate { jwt_secret: .Some("k") })?
+        defer Server.close(move server)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let keeper = waits_as("rita", ",\"roles\":[\"owner\",\"keeper\"]")
+        for source in [fixture("roster")?, LEAVES, listed_open("waitnotes")?] { assert server.engine.admit("t1", source).status == 200 }
+        let asks: Vec<(str, str, str)> = [
+            ("POST /tenants/t1/automatons/roster/Crew/c/muster", waits_as("kim", ""), "{}"),
+            ("POST /tenants/t1/automatons/roster/Crew/c/enlist", keeper.clone(), "{\"who\":\"max\",\"rank\":\"scribe\"}"),
+            ("POST /tenants/t1/automatons/roster/Crew/c/enlist", keeper.clone(), "{\"who\":\"kim\",\"rank\":\"scribe\"}"),
+            ("POST /tenants/t1/automatons/waitnotes/grants", keeper.clone(), "{\"members\":\"roster/Crew/c.hands\"}"),
+            ("POST /tenants/t1/automatons/leaves/Leave/d1/give", waits_as("kim", ""), "{}"),
+            ("POST /tenants/t1/automatons/waitnotes/Note/n1/write", waits_as("kim", ""), "{\"title\":\"t\",\"mark\":1}"),
+        ]
+        for (line, who, body) in asks { std.test.assert_eq(line, listed_asks(mut server, jobs, done, line, who, body)?, "HTTP/1.1 200") }
+        let agent = waits_as("kim", ",\"agent\":\"bot\",\"delegation\":\"d1\",\"delegation_in\":\"leaves/Leave/d1.who\"")
+        let first = waits_sent(server, sent("GET /tenants/t1/automatons/waitnotes/tdata/$$events?set=Note", waits_as("kim", ""), ""))?
+        defer std.sys.Net.close_quiet(move first)
+        let after = waits_member(hear(mut server, jobs, done, first, "}")?, "after")
+        let events = "GET /tenants/t1/automatons/waitnotes/tdata/$$events?set=Note&after=$after"
+        let read = "GET /tenants/t1/automatons/waitnotes/tdata/Note('n1')"
+
+        let listed = waits_sent(server, sent(events, waits_as("max", ""), ""))?
+        defer std.sys.Net.close_quiet(move listed)
+        let stays = waits_sent(server, sent(events, waits_as("kim", ""), ""))?
+        defer std.sys.Net.close_quiet(move stays)
+        let polls = waits_sent(server, sent(events, agent, ""))?
+        defer std.sys.Net.close_quiet(move polls)
+        let reads = waits_sent(server, sent(read, "$agent\r\nx-temper-min-position: 9", ""))?
+        defer std.sys.Net.close_quiet(move reads)
+        assert waits_still(mut server, jobs, done, listed)? && waits_still(mut server, jobs, done, polls)? && waits_still(mut server, jobs, done, reads)?
+
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/leaves/Leave/d1/end", waits_as("kim", ""), "{}")? == "HTTP/1.1 200"
+        let ended: Vec<str> = ["HTTP/1.1 401", "\"delegation_ended\""]
+        assert has(hear(mut server, jobs, done, polls, "}")?, ended) && has(hear(mut server, jobs, done, reads, "}")?, ended)
+        assert waits_still(mut server, jobs, done, listed)?
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/roster/Crew/c/dismiss", keeper, "{\"who\":\"max\"}")? == "HTTP/1.1 200"
+        assert has(hear(mut server, jobs, done, listed, "}")?, ["HTTP/1.1 403", "\"not_a_member\""])
+        // Who is on the list still waits on, and hears of what they wait for.
+        assert waits_still(mut server, jobs, done, stays)?
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/waitnotes/Note/n2/write", waits_as("kim", ""), "{\"title\":\"t\",\"mark\":1}")? == "HTTP/1.1 200"
+        assert has(hear(mut server, jobs, done, stays, "}")?, ["HTTP/1.1 200", "\"id\":\"n2\""])
+    }
+}

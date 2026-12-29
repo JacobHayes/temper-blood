@@ -11,7 +11,7 @@ priv const ANSWER_MS: u64 = 10_000
 /// How long a read waits for its record to reach the position it names. A client that wants more asks again.
 priv const HOLD_MS: u64 = 5_000
 
-/// The longest that a request waits for an automaton's standing to change.
+/// The longest that a request waits for an automaton's standing to change, or for the list of automatons to.
 priv const STANDING_MS: u64 = 60_000
 
 /// How often a waiting read looks for the moves of other nodes. Those of its own node wake it at once.
@@ -104,7 +104,7 @@ pub enum Call {
     Ready,
     /// The automatons that are there for this caller.
     Health { caller: Caller },
-    Status { caller: Caller },
+    Status { ask: StatusAsk, caller: Caller },
     /// What whoever runs this node asks, or who makes an automaton.
     Platform { work: PlatformWork, caller: Caller },
     /// What an automaton is at, once that is no longer what `after` names.
@@ -187,7 +187,8 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         parts = parts.slice(2, parts.len())
     }
     if parts.len() == 2 && parts[1] == "health" { return if r.method == "GET" { .Ok(.Health { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
-    if parts.len() == 2 && parts[1] == "status" { return if r.method == "GET" { .Ok(.Status { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
+    if parts.len() == 2 && parts[1] == "status" { return status_in(r, query, .None, caller) }
+    if parts.len() == 4 && parts[1] == "tenants" && parts[3] == "status" { return match tenant_meant(.Some(parts[2].clone()), caller) { .Ok(tenant) => status_in(r, query, .Some(tenant.clone()), caller), .Err(a) => .Err(a.clone()) } }
     if parts.len() == 3 && parts[1] == "api" && parts[2] == "authorize" {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
         let tenant = match tenant_meant(.None, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
@@ -271,6 +272,11 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         .Ok((req_id, inputs)) => .Ok(.Tell { place, command: .Move { caller: caller.clone(), move_name: parts[5].clone(), req_id: req_id.clone(), inputs: inputs.clone() } }),
         .Err(a) => .Err(a.clone()),
     }
+}
+
+priv fn status_in(r: Request, query: str, tenant: Option<str>, caller: Caller) -> Result<Call, Answer> {
+    if r.method != "GET" { return .Err(wrong_method("GET")) }
+    match StatusAsk.parse(query, tenant) { .Ok(ask) => .Ok(.Status { ask: ask.clone(), caller: caller.clone() }), .Err(a) => .Err(a.clone()) }
 }
 
 /// Whether this part of a path stands for the automatons. `apps` is what clients from before that name say.
@@ -584,6 +590,8 @@ priv enum Wait {
     Changes { app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller, until_ms: u64, keep_alive: bool },
     /// An automaton to be at something else than what `after` names, or the time to be up.
     Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
+    /// The automatons that are there for its caller to be others than those they know of, or the time to be up.
+    Status { ask: StatusAsk, caller: Caller, until_ms: u64, keep_alive: bool },
     /// A worker to judge what it would deploy.
     Deploy { id: u64, until_ms: u64, keep_alive: bool },
 }
@@ -729,9 +737,10 @@ pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
     s.bring_back(done)
     s.reach_out(jobs)
     let moved = s.engine.take_moved()
-    s.read_again(moved)
+    let relisted = s.engine.take_relisted()
+    s.read_again(moved, relisted)
     s.tell_evolved()
-    s.tell_watchers(moved)
+    s.tell_watchers(moved, relisted)
     s.tend_sockets()
     for i in 0..s.conns.len_linear() {
         // An answer may have made room for the next request, which came in the same read.
@@ -841,7 +850,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Index => Answer { status: 200, body: INDEX_HTML.clone(), html: true },
         .Alive => Answer { status: 200, body: "{\"ok\":true}" },
         .Ready => s.engine.ready(),
-        .Platform { work, caller } => s.engine.look_after(work, caller),
+        .Platform { work, caller } => { s.stand_ms = 0; s.engine.look_after(work, caller) },
         .Standing { app, after } => {
             let its = s.engine.app_status(app)
             if its.answer.status == 200 && after == .Some(its.version.clone()) {
@@ -856,7 +865,14 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         },
         .Address { place, caller, origin, inputs } => s.engine.upload_address(place, caller, origin, inputs),
         .Health { caller } => Answer { status: 200, body: std.json.encode(s.engine.health(caller)) },
-        .Status { caller } => s.engine.status(caller),
+        .Status { ask, caller } => {
+            let its = s.engine.status_for(caller, ask)
+            if its.waits && ask.hold_ms > 0 {
+                s.conns[i].waiting = .Some(.Status { ask: ask.clone(), caller: caller.clone(), until_ms: elapsed_ms() + held_for(ask.hold_ms, until_ms), keep_alive })
+                return
+            }
+            its.answer
+        },
         .Admit { source, modules, tenant, caller } => return s.have_judged(i, s.engine.propose(source, modules, tenant, caller), keep_alive),
         .Evolve { app, base, source, caller, modules, break_imports } => match move s.engine.propose_next(app, base, source, caller, modules, break_imports) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
@@ -970,26 +986,43 @@ priv fn Server.retire(mut s: Server, app: temper_sqldb.Address, caller: Caller) 
     if answer.status != 200 { return answer }
     s.backlog.drop_app(app)
     for i in 0..s.conns.len_linear() { if s.conns[i].watcher is .Some(w) && w.app == app { s.conns[i].last = true } }
-    // Reads that wait for its records hear of it.
+    // Reads that wait for its records hear of it, and whoever waits for the list of automatons.
     s.peek_ms = 0
+    s.stand_ms = 0
     answer
 }
 
+/// Whether it is time to ask again if the record behind this caller's token still stands behind it: at once where this node
+/// moved a record there, and else at its next look.
+priv fn Server.asks_again(s: Server, caller: Caller, moved: Vec<temper_sqldb.Address>, now_ms: u64) -> bool {
+    caller.held_in.is_some() && (now_ms >= s.look_ms || caller.stands_on() is .Some(app) && moved.contains(app))
+}
+
 /// Read again for each connection that waits for a record to move, or whose time is up. What it reads
-/// then is what it may see now.
-priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>) needs { Outside } {
+/// then is what it may see now. `relisted` are automatons whose callers may hold other roles, so whoever waits there and
+/// was taken off a list is told at once, and so is whoever holds a token that a record stands behind no more.
+priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>, relisted: Vec<temper_sqldb.Address>) needs { Outside } {
     let start = elapsed_ms()
     let peeks = start >= s.peek_ms
+    let stands = start >= s.stand_ms
     for i in 0..s.conns.len_linear() {
         let .Some(wait) = s.conns[i].waiting.take() else { continue }
-        if wait is .Position { place, caller, min_position, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(place.app)) {
+        if wait is .Position { caller, keep_alive, .. } | .Changes { caller, keep_alive, .. } | .Status { caller, keep_alive, .. } && s.asks_again(caller, moved, start) && s.engine.ended(caller) is .Some(answer) {
+            s.reply(i, answer, keep_alive)
+            continue
+        }
+        if wait is .Status { ask, caller, until_ms, keep_alive } && (stands || start >= until_ms) {
+            let its = s.engine.status_for(caller, ask)
+            if start >= until_ms || !its.waits { s.reply(i, its.answer, keep_alive); continue }
+        }
+        if wait is .Position { place, caller, min_position, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(place.app) || relisted.contains(place.app)) {
             let answer = s.engine.ask(place, .Read { caller: caller.clone(), brief: true })
             if start >= until_ms || !is_early(s.engine, place, answer, min_position) {
                 s.reply(i, for_unikon(answer, s.engine.bundle_of(place.app)), keep_alive)
                 continue
             }
         }
-        if wait is .Changes { app, ask, seen, caller, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(app)) {
+        if wait is .Changes { app, ask, seen, caller, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(app) || relisted.contains(app)) {
             let got = s.engine.changes(app, ask, seen, caller)
             if start >= until_ms || !got.waits { s.reply(i, got.answer, keep_alive); continue }
             s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: got.seen, caller: caller.clone(), until_ms, keep_alive })
@@ -1006,7 +1039,7 @@ priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>) needs
 }
 
 /// Send each watcher the moves it may hear of, and let go of those whose token or automaton has ended.
-priv fn Server.tell_watchers(mut s: Server, moved: Vec<temper_sqldb.Address>) needs { Outside } {
+priv fn Server.tell_watchers(mut s: Server, moved: Vec<temper_sqldb.Address>, relisted: Vec<temper_sqldb.Address>) needs { Outside } {
     let now = elapsed_ms()
     let apps: Vec<temper_sqldb.Address> = []
     for i in 0..s.conns.len_linear() {
@@ -1017,10 +1050,10 @@ priv fn Server.tell_watchers(mut s: Server, moved: Vec<temper_sqldb.Address>) ne
     let gone: Vec<temper_sqldb.Address> = []
     // What this node did is told at once.
     let looks = now >= s.look_ms
+    let again = [s.conns[i].watcher is .Some(w) && s.asks_again(w.caller, moved, now) for i in 0..s.conns.len_linear()]
     if looks { s.look_ms = now + if s.hears ?? false { HEARING_MS } else { LOOK_MS } }
     for app in apps { if (looks || moved.contains(app)) && s.engine.look_around(app).is_some() { gone.push(app.clone()) } }
     let news = s.engine.take_news()
-    let relisted = s.engine.take_relisted()
     for i in 0..s.conns.len_linear() {
         let .Some(w) = s.conns[i].watcher.take() else { continue }
         // Whoever was taken off a list that let them watch is let go of: at once where this node hears of it, and else at its next look.
@@ -1034,7 +1067,7 @@ priv fn Server.tell_watchers(mut s: Server, moved: Vec<temper_sqldb.Address>) ne
         }
         let who: Option<Caller> = if news.any({ n => n.app == w.app }) { s.engine.held_now(w.app, w.caller) } else { .None }
         // So is whoever holds a token that a record stood behind and stands behind no more.
-        if looks && !s.engine.holds_still(w.caller) {
+        if again[i] && s.engine.ended(w.caller).is_some() {
             if w.socket.take() is .Some(k) {
                 say_goodbye(mut s.conns[i].sending, mut k, NOT_ALLOWED)
                 w.socket = .Some(k)

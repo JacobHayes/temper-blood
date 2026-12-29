@@ -133,7 +133,7 @@ priv fn tenants_hold(mut a: Engine, mut b: Engine, source: str) -> str needs { O
     let read = ask_run(mut b, 200, "", "GET /apps/$app/tdata/Memo('m')", ada)
     assert has(read.body, ["\"position\":0,", "\"first_event_via\":\"request\"", "\"first_event_by\":\"${temper_sqldb.person_hash("https://$ours.example", "ada")}\""])
     let _ = ask_run(mut b, 403, "names_another_tenant", "GET /tenants/$us/apps/$app/tdata/Memo('m')", tenants_word(theirs, "ada"))
-    let _ = ask_run(mut b, 404, "no_such", "POST /api/authorize", tenants_word(theirs, "ada"), "{\"app\":\"$app\",\"moves\":[]}")
+    let _ = ask_run(mut b, 404, "no_such_automaton", "POST /api/authorize", tenants_word(theirs, "ada"), "{\"app\":\"$app\",\"moves\":[]}")
     let _ = ask_run(mut b, 403, "names_another_tenant", "GET /tenants/$them/apps/$app/tdata/Memo('m')", ada)
     let _ = ask_run(mut b, 200, "", "GET /tenants/$us/apps/$app/tdata/Memo('m')", ada)
     let other = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "other"), "{\"readable_name\":\"Other\"}").body, "app")

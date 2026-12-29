@@ -69,7 +69,7 @@ pub fn Engine.changes(mut e: Engine, app: temper_sqldb.Address, ask: ChangesAsk,
 priv fn Engine.changes_once(mut e: Engine, app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller) -> Changed needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
-    let who = e.granted(i, caller, now)?
+    let who = e.let_among(i, caller, now)?
     let its = e.loaded[i].admitted
     let .Some(rec) = its.app.find_record(ask.record) else { return Changed { answer: coded(404, "undeclared_set", "${app.name} has no record type `${ask.record}`", ask.record) } }
     let found = e.stores.changes(app, its, ask.record, ask.after, seen, ask.top, who.ctx(now, ""), who.others(now, ""))?

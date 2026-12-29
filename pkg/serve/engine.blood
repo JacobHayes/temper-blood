@@ -88,9 +88,40 @@ pub linear struct Engine {
 @derive(Eq, Show, std.Json)
 pub struct Health { ok: bool = true, node: str, automatons: Vec<str>, apps: Vec<str> }
 
-/// What `GET /status` says.
+/// What `GET /status` says. `at` stands for all that is said of the automatons: it is another as soon as one of them comes,
+/// changes or goes, and whoever asks with it as `after` is answered then.
 @derive(Eq, Show, std.Json)
-pub struct Status { ok: bool = true, node: str, backend: str, automatons: Vec<Deployment> }
+pub struct Status { ok: bool = true, node: str, backend: str, at: str, automatons: Vec<Deployment> }
+
+/// Which automatons somebody asks of: those of `tenant`, or all that are there for them. With `after` the answer waits for
+/// up to `hold_ms` until it is another than the one that said this.
+@derive(Eq, Show)
+pub struct StatusAsk { pub tenant: Option<str> = .None, pub after: Option<str> = .None, pub hold_ms: u64 = STANDING_MS }
+
+/// Read the query of `GET /status`. A part this server does not know is refused, as in a list.
+pub fn StatusAsk.parse(query: str, tenant: Option<str>) -> Result<StatusAsk, Answer> {
+    let ask = StatusAsk { tenant: tenant.clone() }
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let at = std.text.find(part, "=") catch { std.NotFound => part.len() }
+        let (.Some(name), .Some(value)) = (query_text(part[0..at]), query_text(part[std.num.min(at + 1, part.len())..part.len()])) else {
+            return .Err(Answer.refuse(400, "the query has a broken % in it"))
+        }
+        match name {
+            "after" => { ask.after = if value.is_empty() { .None } else { .Some(value) } },
+            "timeout_ms" => {
+                let .Some(n) = (try std.num.parse_u64(value)).ok() else { return .Err(coded(400, "bad_query_value", "`$name` should be a whole number", name)) }
+                ask.hold_ms = std.num.min(n, STANDING_MS)
+            },
+            _ => return .Err(coded(400, "unknown_query_option", "`/status` takes no `$name`", name)),
+        }
+    }
+    .Ok(ask)
+}
+
+/// What there is to tell. With `waits` it is what whoever asked knows already.
+@derive(Eq, Show)
+pub struct StatusNow { pub answer: Answer, pub waits: bool = false }
 
 @derive(Eq, Show, std.Json)
 pub struct Deployment { tenant: str, name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt> }
@@ -141,7 +172,7 @@ fn Engine.now(mut e: Engine) -> u64 needs { std.sys.Clock } {
 
 // ---- Which automatons there are
 
-priv fn no_automaton(app: temper_sqldb.Address) -> Answer { Answer.refuse(404, "there is no automaton `${app.name}`") }
+priv fn no_automaton(app: temper_sqldb.Address) -> Answer { coded(404, "no_such_automaton", "there is no automaton `${app.name}`", app.name) }
 
 priv fn retired(app: temper_sqldb.Address) -> Answer { Answer.refuse(410, "the automaton `${app.name}` is retired") }
 
@@ -254,10 +285,16 @@ pub fn Engine.ready(mut e: Engine) -> Answer needs { Outside } {
     Answer { status: 200, body: "{\"ok\":true}" }
 }
 
-pub fn Engine.status(mut e: Engine, caller: Caller = Caller { everywhere: true }) -> Answer needs { Outside } {
-    let all = e.stores.all() catch { why => return e.answer_about("the registry", why) }
+pub fn Engine.status(mut e: Engine, caller: Caller = Caller { everywhere: true }) -> Answer needs { Outside } { e.status_for(caller, StatusAsk {}).answer }
+
+/// The status as `ask` wants it, and whether that is what its caller knows already.
+pub fn Engine.status_for(mut e: Engine, caller: Caller, ask: StatusAsk) -> StatusNow needs { Outside } {
+    let all = e.stores.all() catch { why => return StatusNow { answer: e.answer_about("the registry", why) } }
+    if ask.tenant is .Some(tenant) { all.retain { a => a.tenant == tenant } }
     let automatons = [Deployment { tenant: a.tenant.clone(), name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in e.shown_to(all, caller)]
-    Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), automatons }) }
+    let at = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(automatons)))[0..16])
+    let waits = ask.after == .Some(at.clone())
+    StatusNow { answer: Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), at, automatons }) }, waits }
 }
 
 /// What was proved of an automaton, for people to read: as text, or with `lines` as JSON.
@@ -308,11 +345,11 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
     let now = e.now()
     match command {
         .Move { caller, move_name, req_id, inputs } => {
-            let ctx = e.granted(i, caller, now)?.ctx(now, place.id)
+            let ctx = e.let_among(i, caller, now)?.ctx(now, place.id)
             e.make_move(i, place, ctx, move_name, inputs, true, client_key(req_id))?
         },
         .Upload { caller, req_id, body, inputs } => {
-            let ctx = e.granted(i, caller, now)?.ctx(now, place.id)
+            let ctx = e.let_among(i, caller, now)?.ctx(now, place.id)
             let its = e.loaded[i].admitted
             let .Some(rec) = its.app.find_record(place.record) else { fail Turned { answer: no_record_type(place) } }
             let .Some(taker) = rec.file_move() else { fail Turned { answer: no_file_here(place.record) } }
@@ -333,10 +370,10 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
             let ctx = temper_ir.Ctx { principal: .App(from_app.said_in(place.app.tenant)), sender_tenant, cause: .ByMessage, sender: sender.clone(), hops, origin: origin.clone(), ..(Caller {}).ctx(now, place.id) }
             e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
         },
-        .Read { caller, brief } => e.read(i, place, e.granted(i, caller, now)?, now, brief)?,
-        .Events { caller } => e.events(i, place, e.granted(i, caller, now)?, now)?,
+        .Read { caller, brief } => e.read(i, place, e.let_among(i, caller, now)?, now, brief)?,
+        .Events { caller } => e.events(i, place, e.let_among(i, caller, now)?, now)?,
         .History { caller, top, before } => {
-            let who = e.granted(i, caller, now)?
+            let who = e.let_among(i, caller, now)?
             let its = e.loaded[i].admitted
             let .Some(rec) = its.app.find_record(place.record) else { fail Turned { answer: no_record_type(place) } }
             // One more than are asked for says whether there are others.
@@ -513,7 +550,7 @@ pub fn Engine.list(mut e: Engine, app: temper_sqldb.Address, record: str, ask: L
 priv fn Engine.list_once(mut e: Engine, app: temper_sqldb.Address, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
-    let who = e.granted(i, caller, now)?
+    let who = e.let_among(i, caller, now)?
     let its = e.loaded[i].admitted
     let .Some(rec) = its.app.find_record(record) else { return no_record_type(Place { app: app.clone(), record: record.clone(), id: "" }) }
     if unknown_field(rec, ask.select) is .Some(name) { return coded(400, "unknown_property", "${rec.name} has no field `$name`", name) }
@@ -537,7 +574,7 @@ pub fn Engine.file(mut e: Engine, place: Place, caller: Caller) -> Result<temper
 priv fn Engine.file_once(mut e: Engine, place: Place, caller: Caller) -> temper_sqldb.StoredFile needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.record_type(place)?
     let now = e.now()
-    let who = e.granted(i, caller, now)?
+    let who = e.let_among(i, caller, now)?
     e.stores.read_file(e.loaded[i].admitted, place, who.ctx(now, place.id), who.others(now, place.id))?
 }
 
@@ -591,7 +628,7 @@ pub fn Engine.watch(mut e: Engine, app: temper_sqldb.Address, caller: Caller) ->
 fn Engine.may_watch(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Option<Answer> needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return .Some(answer) }
     let now = e.now()
-    let who = e.granted(i, caller, now) catch { why => return .Some(e.answer_for(app, why)) }
+    let who = e.let_among(i, caller, now) catch { Turned { answer } => return .Some(answer), why => return .Some(e.answer_for(app, why)) }
     let its = e.loaded[i].admitted.app
     if !its.records.any({ r => may_read_some(its, r, who) }) { return .Some(Answer.refuse(403, "NoMatchingPermit: nothing lets this caller read this.")) }
     // An automaton that says who may watch it is held to that. Any other shows each move to those who may read it.

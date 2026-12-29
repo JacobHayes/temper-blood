@@ -139,7 +139,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Replicate { app, new_name, caller, tenant } => match e.replicate(app, new_name, caller, tenant) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() },
         .Metadata { app } => e.metadata(app),
         .Health { caller } => Answer { status: 200, body: std.json.encode(e.health(caller)) },
-        .Status { caller } => e.status(caller),
+        .Status { ask, caller } => e.status_for(caller, ask).answer,
         .Sheet { app, lines } => e.sheet(app, lines),
         .OpenApi { app } => e.open_api(app),
         .Retire { app, caller } => e.retire(app, caller),

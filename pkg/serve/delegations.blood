@@ -26,11 +26,13 @@ priv fn Engine.named_now(mut e: Engine, tenant: str, said: str) -> Vec<str> need
     all
 }
 
-/// Whether a watcher's token is still good by the record it names, if it names one.
-pub fn Engine.holds_still(mut e: Engine, caller: Caller) -> bool needs { Outside } {
-    if caller.held_in.is_none() { return true }
+/// The automaton whose record this caller's token stands behind, if it names one.
+fn Caller.stands_on(c: Caller) -> Option<temper_sqldb.Address> { temper_sqldb.meant_in(c.tenant, temper_sqldb.ListedIn.of(c.held_in.clone()?)?.app) }
+
+/// The answer to a caller who came some time ago, if the record behind their token stands behind it no more.
+pub fn Engine.ended(mut e: Engine, caller: Caller) -> Option<Answer> needs { Outside } {
     // What can't be asked now is asked the next time.
-    match e.delegated(caller) { .Ok(_) => true, .Err(answer) => answer.status == 503 }
+    if e.delegated(caller) is .Err(answer) && answer.status != 503 { .Some(answer) } else { .None }
 }
 
 /// The caller, while the field that their token names as `delegation_in` still names its person, or the token is good no
