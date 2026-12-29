@@ -44,7 +44,7 @@ pub fn run_tool(t: Temper, links: Links, ask: Ask) -> str needs { Reach, std.tas
         "construct_app" => { takes(args, ["temper", "why"])?; construct_app(t, links, ask.token, args)? },
         "evolve_app" => { takes(args, ["app", "base", "temper", "restore", "why"])?; evolve_app(t, links, ask.token, args)? },
         "set_app_interface" => { takes(args, ["app", "files", "page", "title", "kind", "why"])?; set_app_interface(t, links, ask.token, args)? },
-        "construction_manual" => { takes(args, ["topic"])?; construction_manual(t, ask.token, args)? },
+        "construction_manual" => { takes(args, ["topic"])?; construction_manual(t, links, ask.token, args)? },
         "app_history" => { takes(args, ["app", "record", "thing", "versions", "limit", "cursor"])?; app_history(t, ask.token, args)? },
         "replicate_app" => { takes(args, ["from", "name", "why"])?; replicate_app(t, links, ask.token, args)? },
         "delete_app" => { takes(args, ["app", "name", "said"])?; delete_app(t, ask.token, args)? },
@@ -674,9 +674,9 @@ priv fn set_app_interface(t: Temper, links: Links, token: str, args: std.json.Do
 
 /// The manual, or one further topic of it. The text is the same for everyone, and still only for whoever Temper lets
 /// in, so that a client with an old token learns it here and not at its first change.
-priv fn construction_manual(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
+priv fn construction_manual(t: Temper, links: Links, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let _ = t.ask(Call { path: "/status", token: token.clone() })?
-    let all = skills()
+    let all = links.about.skills()
     let .Some(topic) = said(args, "topic")? else {
         return object([
             ("manual", quoted(GUIDE_APP)),

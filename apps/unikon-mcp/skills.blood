@@ -4,9 +4,9 @@ namespace unikon_mcp
 
 /// One guide. `topic` is the end of its address and what construction_manual calls it.
 @derive(Eq, Show)
-pub struct Skill { pub topic: str, pub about: str, pub text: str }
+pub struct Skill { pub topic: str, pub about: str, pub text: str, pub at: str = "" }
 
-pub fn Skill.uri(s: Skill) -> str { "unikon://skills/${s.topic}" }
+pub fn Skill.uri(s: Skill) -> str { if s.at.is_empty() { "unikon://skills/${s.topic}" } else { s.at.clone() } }
 
 /// Every guide, in the order they are listed.
 pub fn skills() -> Vec<Skill> {
@@ -19,16 +19,38 @@ pub fn skills() -> Vec<Skill> {
     ]
 }
 
+/// What whoever runs this connector has it say to agents in place of UniKon's own words, from the file that `--about`
+/// names. Each part that the file leaves out is UniKon's.
+@derive(Eq, Show, std.Json)
+pub struct About {
+    pub name: str = "unikon",
+    pub title: str = "UniKon",
+    pub instructions: str = INSTRUCTIONS,
+    pub guides: Vec<Guide> = [],
+}
+
+/// A guide of theirs, which is listed before the ones that come with this connector. `uri` is its address as a resource,
+/// and `topic` what construction_manual calls it.
+@derive(Eq, Show, std.Json)
+pub struct Guide { pub uri: str, pub topic: str, pub about: str, pub text: str }
+
+/// Every guide that this connector has.
+pub fn About.skills(a: About) -> Vec<Skill> {
+    let all = [Skill { topic: g.topic.clone(), about: g.about.clone(), text: g.text.clone(), at: g.uri.clone() } for g in a.guides]
+    all.append_cloned(skills())
+    all
+}
+
 /// The result of `resources/list`.
-pub fn skills_listed() -> str {
+pub fn skills_listed(all: Vec<Skill>) -> str {
     object([("resources", array([
         object([("uri", quoted(s.uri())), ("name", quoted(s.topic)), ("description", quoted(s.about)), ("mimeType", "\"text/markdown\"")])
-        for s in skills()
+        for s in all
     ]))])
 }
 
 /// The result of `resources/read`, or none if there is no such guide.
-pub fn skill_read(uri: str) -> Option<str> {
-    let s = skills().find({ s => s.uri() == uri })?
+pub fn skill_read(all: Vec<Skill>, uri: str) -> Option<str> {
+    let s = all.find({ s => s.uri() == uri })?
     .Some(object([("contents", array([object([("uri", quoted(uri)), ("mimeType", "\"text/markdown\""), ("text", quoted(s.text))])]))]))
 }

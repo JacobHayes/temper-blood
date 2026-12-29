@@ -361,6 +361,28 @@ try {
     for (const [topic, { text }] of Object.entries(SKILLS)) assert.equal((await does("construction_manual", { topic })).manual, text);
     assert.match((await refuses("bad_input", "construction_manual", { topic: "knitting" })).would_pass, /games, blood-wasm, multiplayer, katagami-look/);
   });
+  await check("with --about it speaks for whoever runs it, and has their guides before its own", async () => {
+    const about = { name: "barn", title: "The Barn", instructions: "The barn keeps apps.", guides: [{ uri: "barn://guide", topic: "barn", about: "How the barn does it.", text: "# The barn\n\nMind the \"cow\".\n" }] };
+    const file = path.join(DIR, "about.json");
+    fs.writeFileSync(file, JSON.stringify(about));
+    const port = await freePort();
+    const barn = start("barn", MCP_BIN, ["serve", "--temper", NODE, "--listen", `127.0.0.1:${port}`, "--about", file]);
+    try {
+      await until("the barn", async () => (await fetch(`http://127.0.0.1:${port}/healthz`)).ok);
+      const ask = async (method, params) => (await (await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${KIM}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()).result;
+      const opening = await ask("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "check", version: "1" } });
+      assert.deepEqual([opening.serverInfo.name, opening.serverInfo.title, opening.instructions], [about.name, about.title, about.instructions]);
+      const [guide] = about.guides;
+      const { resources } = await ask("resources/list");
+      assert.deepEqual(resources.map((r) => r.uri), [guide.uri, ...Object.keys(SKILLS).map((topic) => `unikon://skills/${topic}`)]);
+      assert.equal((await ask("resources/read", { uri: guide.uri })).contents[0].text, guide.text);
+      assert.equal((await ask("tools/call", { name: "construction_manual", arguments: { topic: guide.topic } })).structuredContent.manual, guide.text);
+    } finally { await stop(barn); }
+    for (const text of ["[1]", "not json", '{"guides":[{"uri":"x"}]}']) {
+      fs.writeFileSync(file, text);
+      assert.equal(spawnSync(MCP_BIN, ["serve", "--temper", NODE, "--listen", "127.0.0.1:0", "--about", file], { timeout: 5_000 }).status, 2, text);
+    }
+  });
   await check("a message that is wrong gets JSON-RPC's own code", async () => {
     const wrong = async (body, status, code, options) => { const a = await post(body, options); assert.deepEqual([a.status, a.json.error?.code], [status, code], a.text); };
     await wrong("{not json", 400, -32700);
@@ -794,7 +816,7 @@ try {
       await assert.rejects(client.readResource({ uri: "unikon://skills/none" }), (err) => err.code === -32002);
       const found = await client.callTool({ name: "find_app", arguments: { ask: "shop" } });
       const refused = await client.callTool({ name: "use_app", arguments: order({ id: "o1", move: "submit" }) });
-      assert.deepEqual([tools.length, resources.length, found.structuredContent.apps[0].app, refused.isError, refused.structuredContent.error], [12, 4, "shop", true, "wrong_status"]);
+      assert.deepEqual([tools.some((t) => t.name === "find_app"), resources.length, found.structuredContent.apps[0].app, refused.isError, refused.structuredContent.error], [true, Object.keys(SKILLS).length, "shop", true, "wrong_status"]);
       const { version } = client.getServerVersion();
       await client.close();
       return `server version ${version}`;

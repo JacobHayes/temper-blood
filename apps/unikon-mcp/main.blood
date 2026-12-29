@@ -6,7 +6,7 @@ unikon-mcp-blood: UniKon for AI agents, as an MCP server in front of any Temper 
 
   unikon-mcp-blood serve --temper <url> [--listen 127.0.0.1:8791] [--app-url <url with {app} in it>]
                          [--resource <this server's public url, ending in /mcp> --auth-server <url>]
-                         [--allow-origin <https://site>]
+                         [--allow-origin <https://site>] [--about <file>]
       Take MCP requests at POST /mcp, and stream records as they change at GET /mcp?app=<app>&thing=<thing>.
 
       Every request needs an Authorization Bearer token. It goes to Temper as it came, and Temper says who that is and
@@ -15,6 +15,10 @@ unikon-mcp-blood: UniKon for AI agents, as an MCP server in front of any Temper 
       --app-url is where an app's page is, such as https://{app}.unikon.app/, and answers then have its link.
       --resource and --auth-server have a client find out where to sign in.
       --allow-origin lets the pages of a site call this server from a browser. It may be given more than once.
+      --about is a JSON file with what this server says of itself in place of UniKon's words: {"name","title",
+      "instructions","guides":[{"uri","topic","about","text"}]}, all of them optional. The instructions are what a client
+      gives its agent at the start. Each guide is a resource at its uri and a topic of construction_manual, before the
+      guides that come with this server.
 
   unikon-mcp-blood --help
 """
@@ -23,7 +27,7 @@ unikon-mcp-blood: UniKon for AI agents, as an MCP server in front of any Temper 
 pub struct BadArgs { why: str }
 
 /// Read `serve`'s flags. Each is `--name value`.
-pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
+pub fn Config.parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { BadArgs } {
     let c = Config {}
     let i: u64 = 0
     while i < args.len() {
@@ -46,6 +50,7 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
                 c.links.resource = value
             },
             "--auth-server" => { c.links.auth_server = value },
+            "--about" => { c.links.about = about_in(value)? },
             "--allow-origin" => c.origins.push(value),
             _ => fail BadArgs { why: "serve has no flag $flag" },
         }
@@ -54,6 +59,15 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     if c.links.resource.is_empty() != c.links.auth_server.is_empty() { fail BadArgs { why: "--resource and --auth-server go together" } }
     c
 }
+
+/// What the file at `path` has this server say.
+priv fn about_in(path: str) -> About needs { std.sys.Fs } fails { BadArgs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, ABOUT_MAX) catch { _ => fail BadArgs { why: "the file in --about can't be read" } }
+    std.json.decode_bytes<About>(std.bytes.Bytes.into_vec(move bytes)) catch { std.json.Bad { .. } => fail BadArgs { why: "the file in --about should be as --help says" } }
+}
+
+/// The largest that file may be.
+priv const ABOUT_MAX: u64 = 1_048_576
 
 /// `<ip>:<port>`, with an IPv6 address in brackets.
 priv fn address_in(value: str) -> std.sys.SocketAddr fails { BadArgs } {
@@ -93,7 +107,7 @@ priv fn serve(config: Config) -> u8 needs { Loop, Reach, std.tasks.Tasks } {
     }
 }
 
-pub fn main() -> u8 needs { Loop, Reach, std.sys.Env } {
+pub fn main() -> u8 needs { Loop, Reach, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     if args.is_empty() { std.sys.Stdio.eprintln(HELP); return 2 }
     match args[0] {
