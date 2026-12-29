@@ -143,20 +143,23 @@ fn Engine.out_of_reach(mut e: Engine, who: Admitted, app: temper_sqldb.Address) 
     let row = e.stores.standing(app) catch { why => return .Err(e.answer_for(app, why)) }
     // A token that is for some automatons alone is told of another what a tenant's token is told of one it is not bound
     // to, and of a private one or a name that no automaton has what anyone is told.
-    if !who.caller.reaches(app) { return .Err(if row is .Some(its) && !its.is_private { held_elsewhere() } else { no_automaton(app) }) }
+    if !who.caller.reaches(app) { return .Err(if row is .Some(its) && !e.keeps_private(its) { held_elsewhere() } else { no_automaton(app) }) }
     let .Some(reach) = who.reach else { return .Ok(row) }
     let .Some(its) = row else { return .Err(no_automaton(app)) }
-    if !reach.app.is_empty() && addressed(who.caller.tenant, reach.app) != app { return .Err(if its.is_private { no_automaton(app) } else { held_elsewhere() }) }
+    if !reach.app.is_empty() && addressed(who.caller.tenant, reach.app) != app { return .Err(if e.keeps_private(its) { no_automaton(app) } else { held_elsewhere() }) }
     // A token that reaches nothing is told so before its request is read, and so is one that this one is not there for.
     if e.is_hidden(its, who.caller) { return .Err(no_automaton(app)) }
     .Ok(row)
 }
 
+/// Whether an automaton is private, by its own word or by that of whoever runs the node, which holds for all of them.
+fn Engine.keeps_private(e: Engine, row: temper_sqldb.Automaton) -> bool { row.is_private || e.edges.all_private }
+
 /// Whether a private automaton is not there for this caller: one that none of its permits counts for, with the roles
 /// and groups that they hold in it now. Whoever runs the node and whoever made it are never such a caller. One that is
 /// retired has no policy to ask, and is there for those two alone.
 fn Engine.is_hidden(mut e: Engine, row: temper_sqldb.Automaton, caller: Caller) -> bool needs { Outside } {
-    if !row.is_private || caller.is_platform || !row.maker.is_empty() && caller.principal().acting_for() == .Some(row.maker.clone()) { return false }
+    if !e.keeps_private(row) || caller.is_platform || !row.maker.is_empty() && caller.principal().acting_for() == .Some(row.maker.clone()) { return false }
     if row.deleted { return true }
     // What can't be asked now is not shown.
     let i = e.load(row.at()) catch { Turned { .. } => return true }

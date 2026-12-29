@@ -425,6 +425,7 @@ An automaton whose source says `visibility: "private"` is there only for its own
 
 To anyone else it is not there. Every path under `/automatons/<name>` and `/api/authorize` answer what they answer for a name that no automaton has, with the same status, body and headers: the pages and the surface, the sheet, `openapi.json`, the versions, the stream, the socket and the records. A token for another automaton gets that 404 in place of its 403. `/health` and `/status` leave the automaton out. A request to one of its hooks that is not believed is the same 404.
 
+- A node with `--all-private` keeps every automaton private, whatever its source says. One that is for the public says so in its policy, with a permit for `anonymous`.
 - The policy and the grants are asked with each request. A grant counts from the next one on. A new version may make an automaton private, or public again, and that holds from the next request on at every node.
 - A socket stays open through a new version for a caller who may still read something, who is then one of its callers, and is closed with 1008 for one who may not, as after any new policy.
 - An automaton that is not private costs no more than before. For a private one a request reads its caller's grants once more, and `/health` and `/status` read them for each private automaton there is.

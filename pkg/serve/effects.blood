@@ -100,6 +100,8 @@ pub struct Edges {
     pub prover: Option<temper_admit.Prover> = .None,
     /// A file that lists the addresses which automatons may reach although they are not public: `temper_remote.read_list`.
     pub outbound_allow: str = "",
+    /// Whether every automaton is private, whatever its source says.
+    pub all_private: bool = false,
     /// The commit that this node was built from, as whoever built it says.
     pub commit: str = "",
 }

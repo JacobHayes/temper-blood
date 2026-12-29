@@ -608,7 +608,7 @@ pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.
 /// its route could not be asked.
 priv fn Engine.unheard(mut e: Engine, app: temper_sqldb.Address, refused: Unheard) -> Answer {
     let answer = e.turn_away(refused)
-    if answer.status >= 400 && answer.status < 500 && e.place_of(app) is .Some(i) && e.loaded[i].admitted.app.is_private { no_automaton(app) } else { answer }
+    if answer.status >= 400 && answer.status < 500 && e.place_of(app) is .Some(i) && (e.edges.all_private || e.loaded[i].admitted.app.is_private) { no_automaton(app) } else { answer }
 }
 
 priv fn Engine.turn_away(mut e: Engine, refused: Unheard) -> Answer {

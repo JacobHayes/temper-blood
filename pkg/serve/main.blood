@@ -22,7 +22,7 @@ temper-blood: runs automatons written in Blood
                      [--maker-roles system/<name>/<Record>.<field>=<role>[,<role>]]
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
-                     [--outbound-allow <file>]
+                     [--outbound-allow <file>] [--all-private]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
       do the work it left. Each node needs a name of its own, and all of them the same overrides, keys,
@@ -93,6 +93,9 @@ temper-blood: runs automatons written in Blood
       :<port> after it or for any port, and after a space the tenant it is for, or none for all. It is read at each call.
       What --egress-override says is whoever runs the node's own word, and goes anywhere.
 
+      With --all-private every automaton is private, whatever its source says: for a caller that its policy has no permit
+      for there is none of its name, and nobody reads its page without a token. One for the public permits `anonymous`.
+
   temper-blood outbound [--allow <file>] [--tenant <tenant>] [<url>]
       Say where a request to the url may be connected to by that rule, as {"addresses":["<ip>"],"listed":<bool>}, or
       as {"refused":"<why>"} with the status 1. For a program beside the node that sends requests for others: it has
@@ -128,7 +131,7 @@ priv struct Serve {
 @derive(Eq, Show)
 priv struct BadArgs { why: str }
 
-/// Read `serve`'s flags, each of which is `--name value` but for `--smt-on-admit` and `--shared`. What is wrong with a key is
+/// Read `serve`'s flags, each of which is `--name value` but for `--smt-on-admit`, `--shared` and `--all-private`. What is wrong with a key is
 /// said without its value.
 priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
     let s = Serve {}
@@ -140,6 +143,7 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
         let flag = args[i]
         if flag == "--smt-on-admit" { s.smt_on_admit = true; i += 1; continue }
         if flag == "--shared" { s.shared = true; i += 1; continue }
+        if flag == "--all-private" { s.edges.all_private = true; i += 1; continue }
         if i + 1 == args.len() { fail BadArgs { why: "$flag needs a value" } }
         let value: str = args[i + 1].clone()
         let number = (try std.num.parse_u64(value)).ok()

@@ -126,6 +126,12 @@ priv fn veiled_holds(mut a: Engine, mut b: Engine) needs { Outside, std.test.Ass
     for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, VEILED, headers) && !is_listed(mut b, VEILED, headers) }
     assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/sheet", VEILED_SCRIBE, "")).status == 200
 
+    // On a node that keeps all of them private, one that says nothing of it is nothing to them either.
+    b.edges.all_private = true
+    for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, UNVEILED, headers) && !is_listed(mut b, UNVEILED, headers) }
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$UNVEILED/sheet", VEILED_SCRIBE, "")).status == 200
+    b.edges.all_private = false
+
     // Retired, it is still nothing to them, while one for everyone is gone.
     assert web(mut a, Gate {}, sent("DELETE /tenants/t1/automatons/$VEILED", OWNER, "")).status == 200
     assert web(mut a, Gate {}, sent("DELETE /tenants/t1/automatons/$UNVEILED", OWNER, "")).status == 200

@@ -55,7 +55,7 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     let is_turned_away = call is .Socket { has_token, .. } && !has_token && gate.takes_tokens()
     if hidden && !is_turned_away && app is .Some(its) { fail NoEntry { answer: no_automaton(its) } }
     // Nor does an answer to a private automaton's hook, whose sender may be anyone. Retired, it has no hooks to say so of.
-    if named.is_hook && row is .Some(its) && its.is_private {
+    if named.is_hook && row is .Some(its) && e.keeps_private(its) {
         if its.deleted { fail NoEntry { answer: no_automaton(its.at()) } }
         app = .None
     }
