@@ -465,6 +465,7 @@ priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { 
     }
     if r.method != "GET" { return Answer.refuse(405, "this path takes GET") }
     if r.path == "/healthz" { return Answer.text(200, "ok") }
+    if parts.len() == 3 && parts[1] == ".well-known" { return g.describe(parts[2], r.asked("nonce")) }
     if r.path == "/" {
         if g.config.uis.is_empty() { return not_found() }
         return Answer.redirect(302, "/apps/${g.config.uis[0].name}/ui/")
@@ -474,6 +475,19 @@ priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { 
     // Without the slash the page's own links would lead beside its files and not to them.
     if parts.len() == 4 { return Answer.redirect(301, if r.query.is_empty() { "${r.path}/" } else { "${r.path}/?${r.query}" }) }
     ui_file(dir, std.text.join(parts.slice(4, parts.len()), "/"), r.wants().gzip)
+}
+
+/// What this address says of itself, and that it holds the key it names if it is given a nonce. It asks nobody.
+fn Gateway.describe(g: Gateway, name: str, nonce: Option<str>) -> Answer {
+    let .Some(at) = g.config.descriptors.find_index({ d => d.name == name }) else { return not_found() }
+    let says = g.config.descriptors[at].says.clone()
+    says.push(("server_id", std.json.encode(g.issuer.thumbprint())))
+    says.push(("key", g.issuer.jwk()))
+    if nonce is .Some(given) {
+        let .Some(proof) = g.issuer.prove(given) else { return Answer.refuse(400, "a nonce is 16 to 128 letters, digits, - and _") }
+        says.push(("proof", std.json.encode(proof)))
+    }
+    Answer { headers: [("Cache-Control", "no-store")], ..Answer.json(200, object(says)) }
 }
 
 // ---- Boards

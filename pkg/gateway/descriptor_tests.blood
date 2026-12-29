@@ -1,0 +1,48 @@
+/// What the gateway says of itself to whoever asks, with nobody signed in.
+namespace temper_gateway
+
+/// The signature in a proof, as the verifier reads it.
+priv fn signed_in(proof: str) -> Vec<u8> { der_signature(unwrapped(proof) ?? []) ?? [] }
+
+priv fn described() -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+    let flags = "--temper http://127.0.0.1:1 --issuer x --dynamic --listen 127.0.0.1:0".split(" ")
+    flags.push("--well-known")
+    flags.push("thing={\"product\":\"thing\",\"levels\":{\"client\":1}}")
+    Gateway.open(Config.parse(flags)?, issuer()?)?
+}
+
+test "an address says what it is, and proves that it holds its key" {
+    provide { std.sys.Host } {
+        let g = described()?
+        defer Gateway.close(move g)
+        let doc = std.json.Doc.parse_bytes(g.describe("thing", .Some("abcdefghijklmnop")).body)?
+        let said = doc.root()
+        assert text_in(said, "product") == .Some("thing") && said.get("levels").is_some()
+        assert text_in(said, "server_id") == .Some(issuer()?.thumbprint())
+        let proof = signed_in(text_in(said, "proof") ?? "")
+        let point = std.enc.hex_decode_vec(issuer()?.public_hex())?
+        assert (try tls.ecdsa_verify(.P256, point, std.crypto.sha256(std.bytes.of_str("temper-gateway-proof:abcdefghijklmnop")), proof)).is_ok()
+        assert g.describe("thing", .None).status == 200
+        assert g.describe("other", .None).status == 404
+    }
+}
+
+test "nobody gets a token signed as a nonce" {
+    let i = issuer()?
+    // What a token's signature is over, which has a dot in it.
+    let token = i.sign("home", "someone", 1_700_000_000, 60)
+    let parts = token.split(".")
+    for nonce in ["${parts[0]}.${parts[1]}", "short", "", "has a space in the middle"] { assert i.prove(nonce).is_none() }
+    // Even a nonce that is taken is not signed as it is.
+    let der = signed_in(i.prove("abcdefghijklmnop") ?? "")
+    assert (try tls.ecdsa_verify(.P256, std.enc.hex_decode_vec(i.public_hex())?, std.crypto.sha256(std.bytes.of_str("abcdefghijklmnop")), der)).is_err()
+}
+
+test "a descriptor is an object, and does not speak for the key" {
+    for value in ["thing", "thing=1", "thing=[", "a/b={}", "thing={\"key\":1}", "thing={\"server_id\":\"x\"}"] {
+        let flags = "--temper http://127.0.0.1:1 --issuer x --dynamic".split(" ")
+        flags.push("--well-known")
+        flags.push(value.clone())
+        assert (try Config.parse(flags)).is_err()
+    }
+}

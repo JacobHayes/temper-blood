@@ -36,7 +36,13 @@ pub struct Config {
     pub sessions: Sessions = Sessions {},
     /// Send each page that Temper keeps with a header that gives it an origin of its own.
     pub sandbox_pages: bool = false,
+    /// What this address says of itself before anybody signs in, by the name it is asked under.
+    pub descriptors: Vec<Descriptor> = [],
 }
+
+/// A JSON object that is served at `/.well-known/<name>`, as its members and their JSON.
+@derive(Eq, Show)
+pub struct Descriptor { pub name: str, pub says: Vec<(str, str)> }
 
 @derive(Eq, Show)
 pub struct BadArgs { why: str }
@@ -78,6 +84,14 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
             },
             "--app" => c.apps.push(app_in(flag, value)?),
             "--ui" => c.uis.push(app_in(flag, value)?),
+            "--well-known" => {
+                let (name, json) = pair_in(flag, value, "<name>=<JSON object>")?
+                let doc = std.json.Doc.parse(json) catch { std.json.Bad { .. } => fail BadArgs { why: "$flag $name should have a JSON object" } }
+                if !is_id(name) || !doc.root().is_object() { fail BadArgs { why: "$flag should be <name>=<JSON object>" } }
+                let says = members_of(doc.root())
+                if says.any({ m => m.0 is "server_id" | "key" | "proof" }) { fail BadArgs { why: "$flag $name may not say `server_id`, `key` or `proof`, which this gateway does itself" } }
+                c.descriptors.push(Descriptor { name, says })
+            },
             "--issuer" => { c.realm.issuer = value },
             "--audience" => { c.realm.audience = value },
             "--kid" => { c.realm.kid = value },
