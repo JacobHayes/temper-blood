@@ -19,7 +19,7 @@ temper-blood: runs automatons written in Blood
                      [--wasm-dir <dir>] [--module-runner-cmd <path>] [--module-runner-url <url>]
                      [--blood-bin <path>] [--jwt-issuer <url>] [--platform-issuer <file>]
                      [--creators <caller>[,<caller>]]
-                     [--smt-on-admit] [--pg-timeout-ms <ms>]
+                     [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
       do the work it left. Each node needs a name of its own, and all of them the same overrides, keys,
@@ -30,8 +30,9 @@ temper-blood: runs automatons written in Blood
       URL with a password is better in TEMPER_PG_URL, which is used if no flag names a database.
       No statement there takes longer than --pg-timeout-ms, or 5000 ms: the request gets a 503 then, and so
       it does soon after that from a server that has vanished.
-      --sql-dir keeps them in SQLite, in a file <dir>/<name>.db for each automaton. Nodes that share a
-      directory have to be on one machine. --data <dir> is the same as --sql-dir <dir>/sql, and so is
+      --sql-dir keeps them in SQLite, in a file <dir>/<name>.db for each automaton. A node has its
+      directory for itself: a second one is told where the first runs, and does not start. With --shared, which
+      each of them has to say, any number of nodes on one machine share it. --data <dir> is the same as --sql-dir <dir>/sql, and so is
       --store <dir>, which counts only where no other flag names a database.
 
       Without a module runner this node signs and checks requests by itself, and runs no other module.
@@ -89,13 +90,14 @@ priv struct Serve {
     platform_issuer: str = "",
     creators: Option<Vec<temper_ir.Who>> = .None,
     smt_on_admit: bool = false,
+    shared: bool = false,
     pg_timeout_ms: u64 = temper_sqldb.PG_TIMEOUT_MS,
 }
 
 @derive(Eq, Show)
 priv struct BadArgs { why: str }
 
-/// Read `serve`'s flags, each of which is `--name value` but for `--smt-on-admit`. What is wrong with a key is
+/// Read `serve`'s flags, each of which is `--name value` but for `--smt-on-admit` and `--shared`. What is wrong with a key is
 /// said without its value.
 priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
     let s = Serve {}
@@ -106,6 +108,7 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
     while i < args.len() {
         let flag = args[i]
         if flag == "--smt-on-admit" { s.smt_on_admit = true; i += 1; continue }
+        if flag == "--shared" { s.shared = true; i += 1; continue }
         if i + 1 == args.len() { fail BadArgs { why: "$flag needs a value" } }
         let value: str = args[i + 1].clone()
         let number = (try std.num.parse_u64(value)).ok()
@@ -314,6 +317,24 @@ priv fn Serve.compiler(s: Serve) -> Option<temper_modules.Compiler> needs { std.
     .Some(temper_modules.Compiler { bin: std.sys.Fs.resolve(bin) ?? bin, env })
 }
 
+/// The file in a directory of records that says which node uses it. The node holds a lock on it for as long as it runs, and
+/// the system lets go of that however the node ends.
+priv const HOLDER: str = "_node.lock"
+
+/// Take the directory of this node's records, or say who has it. `at` is where this node is to be found.
+fn hold_dir(dir: str, node: str, at: str, shared: bool) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { BadArgs, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, HOLDER)
+    let .Some(lock) = std.sys.Fs.try_lock_path(path, if shared { .Shared } else { .Exclusive })? else {
+        let who = (try std.sys.Fs.read_text(path)).ok() ?? ""
+        let first: str = if who.trim().is_empty() { "another node" } else { who.trim().clone() }
+        fail BadArgs { why: "$first uses the records in $dir already, so this one does not start. Stop that one, give this one a directory of its own, or start both with --shared" }
+    }
+    errdefer std.sys.Fs.Lock.release(move lock)
+    std.sys.write_text(path, "node $node at $at\n")?
+    lock
+}
+
 priv const RUNNER: str = "tools/wasm_runner.mjs"
 
 /// Run a node until the process is killed. There is nothing to do on the way out: what was acknowledged is
@@ -355,7 +376,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
         prover = .Some(temper_admit.Prover { solver, checker: .Some(checker), scratch: std.sys.temp_dir() })
     }
     let compiler = s.compiler()
-    let Serve { node, bind, port, edges, wasm_dir, .. } = move s
+    let Serve { node, bind, port, edges, wasm_dir, shared, .. } = move s
     edges.wasm_dir = wasm_dir
     edges.compiler = compiler
     edges.prover = prover
@@ -368,6 +389,11 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     if edges.master_key.is_empty() { std.sys.Stdio.eprintln("temper-blood: no TEMPER_VAULT_MASTER_KEY, so keys that automatons are given can't be opened once this node has stopped") }
     let place = backend.place()
     let peers = backend.peers()
+    let locks = Vec.new_linear<std.sys.Fs.Lock>()
+    defer Vec.drain_with(move locks) { move lock => std.sys.Fs.Lock.release(move lock) }
+    if backend is .Files { dir } {
+        locks.push_linear(hold_dir(dir, node, "http://${bind.text()}:$port", shared) catch { BadArgs { why } => return complain(why), std.sys.IoError { .. } => return complain("cannot use the directory $dir") })
+    } else if shared { return complain("--shared is about a directory. Nodes always share a Postgres database") }
     let engine = Engine.open(node, move backend, move edges) catch { why => return complain("cannot use the database at $place: ${std.text.show(why)}") }
     let server = Server.open_bound(move engine, bind, port, move gate) catch { std.sys.IoError { .. } => return complain("cannot listen on ${bind.text()}:$port") }
     defer Server.close(move server)

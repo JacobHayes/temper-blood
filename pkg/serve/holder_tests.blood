@@ -1,0 +1,28 @@
+/// Whose a directory of records is.
+namespace temper_serve
+
+/// Why another node may not have this directory, or nothing if it may.
+priv fn holder_refuses(at: str, node: str, shared: bool) -> str needs { std.sys.Fs } {
+    let lock = hold_dir(at, node, "http://127.0.0.1:9", shared) catch { BadArgs { why } => return why, std.sys.IoError { .. } => return "" }
+    std.sys.Fs.Lock.release(move lock)
+    ""
+}
+
+test "a directory of records is one node's, or shared by nodes that all say so" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-holder")?
+        defer std.r#test.TempDir.close(move dir)?
+        let at = dir.join("sql")?
+        let alone = hold_dir(at, "one", "http://127.0.0.1:1", false)?
+        for shared in [false, true] {
+            // It says who has it, and where that one is.
+            assert has(holder_refuses(at, "two", shared), ["one", "http://127.0.0.1:1"])
+        }
+        std.sys.Fs.Lock.release(move alone)
+        let first = hold_dir(at, "one", "http://127.0.0.1:1", true)?
+        defer std.sys.Fs.Lock.release(move first)
+        let second = hold_dir(at, "two", "http://127.0.0.1:2", true)?
+        defer std.sys.Fs.Lock.release(move second)
+        assert !holder_refuses(at, "three", false).is_empty()
+    }
+}

@@ -64,7 +64,7 @@ curl -X POST -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
 curl -H 'X-Caller-Person: ada' http://127.0.0.1:18001/automatons/watchloop/Probe/p1/events
 ```
 
-Start a second node with another `--node` and `--port`, and the same database, egress overrides and secrets. Either one answers any request.
+A second node takes another `--node` and `--port`, and the same database, egress overrides and secrets. Either one answers any request. Two nodes on one `--sql-dir` both have to be started with `--shared`.
 
 `admit --smt` uses the first `cvc5` and the first `carcara` on the `PATH`. It exits 1 if the solver finds values that break a rule or if Carcara rejects a proof, and 2 if there is no solver. A rule the solver can't decide is printed as not proved and is no failure.
 
@@ -88,7 +88,7 @@ With `--smt-on-admit` a node asks that solver about each automaton and each new 
 | Flag | Database |
 | --- | --- |
 | `--postgres-url postgres://<user>[:<password>]@<host>[:<port>]/<database>[?sslmode=disable]`, or `TEMPER_PG_URL` | Postgres, for nodes anywhere. Each automaton is a schema `app_<name>`, and the registry is `public.__temper_automatons` |
-| `--sql-dir <dir>` | SQLite, for nodes on one machine. Each automaton is a file `<dir>/<name>.db`, and the registry is `<dir>/_registry.db` |
+| `--sql-dir <dir>` | SQLite. Each automaton is a file `<dir>/<name>.db`, and the registry is `<dir>/_registry.db`. The directory is one node's: another is told where that one runs, and does not start. With `--shared`, which each of them has to say, any number of nodes on one machine share it |
 | `--data <dir>` | The same as `--sql-dir <dir>/sql` |
 | `--store <dir>` | An older name of `--data`. It counts for nothing where another flag names the database |
 

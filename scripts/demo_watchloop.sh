@@ -92,7 +92,7 @@ await() {
 # ---- Processes
 
 start() { # name port
-  "$BIN" serve --node "$1" --port "$2" --sql-dir "$DIR/sql" \
+  "$BIN" serve --node "$1" --port "$2" --sql-dir "$DIR/sql" --shared \
     --egress-override "target_health=$TARGET" --vault-key "probe_token=$SECRET" 2>>"$DIR/$1.log" &
 }
 
