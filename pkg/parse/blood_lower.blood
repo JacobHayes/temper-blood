@@ -33,6 +33,8 @@ impl Note {
 The MCP tool `construction_manual` has a whole app and every part."
 
 priv struct BLower {
+    /// The way the source is read, as `EDITION` counts them.
+    priv edition: u64,
     priv pool: temper_ir.ExprPool,
     /// Where the statement that is being lowered began, for what has no place of its own.
     priv near: Pos = Pos { line: 1, col: 1 },
@@ -155,7 +157,7 @@ priv struct BEntityLowering {
 
 // ---- Entry point
 
-priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { ParseError } {
+priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.AppIr fails { ParseError } {
     let enums = Map.new<str, BEnumDef>()
     let enum_list: Vec<BEnumDef> = []
     let aliases = Map.new<str, BTypeAliasDef>()
@@ -221,6 +223,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64) -> temper_ir.AppIr fails { 
     }
 
     let l = BLower {
+        edition,
         pool: temper_ir.ExprPool.new(),
         enums,
         aliases,
@@ -1177,7 +1180,7 @@ priv fn bl_lower_entity(
                 let is_act = bl_has_attr2(m.attrs, "temper", "action")
                 if !is_rule && !is_first_m && !is_act {
                     // It would change the record and is no move: nobody could ever make it.
-                    if m.receiver is .Some(.MutSelf) && m.attrs.is_empty() { fail wrong(m.pos, "`${m.name}` takes `mut self` and has no `@temper.action` on the line above it, so it would be no move. Put `@temper.action` there, or take `self` if it only reads the record") }
+                    if m.receiver is .Some(.MutSelf) && (l.edition >= 2 || m.attrs.is_empty()) { fail wrong(m.pos, "`${m.name}` takes `mut self` and has no `@temper.action` on the line above it, so it would be no move. Put `@temper.action` there, or take `self` if it only reads the record") }
                     entity_helpers.insert(m.name.clone(), m.clone())
                 } else {
                     if bl_has_attr2(m.attrs, "temper", "predicate") {
@@ -2035,7 +2038,8 @@ priv fn bl_lower_action_stmts(
     mut param_updates: BParamUpdates,
     mut callback_moves: Set<str>,
 ) fails { ParseError } {
-    for stmt in stmts {
+    for written in stmts {
+        let stmt = if l.edition >= 2 { bl_as_assign(written) } else { written.clone() }
         match stmt {
             .Let { name, value, pos, .. } => {
                 let raw = bl_lower_expr(mut l, value, env, pos)?
@@ -2062,7 +2066,9 @@ priv fn bl_lower_action_stmts(
                     .SelfField(fname) => {
                         if fname == env.status_field {
                             if op != .Set { fail wrong(pos, "cannot use compound assignment on status field `$fname`") }
-                            next_status = .Some(bl_lower_expr(mut l, value, env, pos)?)
+                            let to = bl_lower_expr(mut l, value, env, pos)?
+                            next_status = .Some(to)
+                            if l.edition >= 2 { env.field_subst.insert(fname.clone(), to) }
                         } else {
                             if !env.has_field(fname) { fail wrong(pos, "unknown field `$fname`") }
                             let rhs = bl_lower_expr(mut l, value, env, pos)?
@@ -2079,6 +2085,8 @@ priv fn bl_lower_action_stmts(
                             }
                             if !update_order.contains(fname) { update_order.push(fname.clone()) }
                             field_updates.insert(fname.clone(), final_v)
+                            // What comes after reads the field as it is now.
+                            if l.edition >= 2 { env.field_subst.insert(fname.clone(), final_v) }
                         }
                     },
                     .ParamField { param, field } => {
@@ -2126,7 +2134,9 @@ priv fn bl_lower_action_stmts(
                         let base_st = next_status ?? l.push(.RowStatus, pos)?
                         let t_id = then_st ?? base_st
                         let e_id = else_st ?? base_st
-                        next_status = .Some(l.push(.If { cond: cond_id, then_e: t_id, else_e: e_id }, pos)?)
+                        let to = l.push(.If { cond: cond_id, then_e: t_id, else_e: e_id }, pos)?
+                        next_status = .Some(to)
+                        if l.edition >= 2 { env.field_subst.insert(env.status_field.clone(), to) }
                     }
                     let all_f = then_order.clone()
                     for f in else_order { if !all_f.contains(f) { all_f.push(f.clone()) } }
@@ -2137,6 +2147,7 @@ priv fn bl_lower_action_stmts(
                         let merged = l.push(.If { cond: cond_id, then_e: t_id, else_e: e_id }, pos)?
                         if !update_order.contains(f) { update_order.push(f.clone()) }
                         field_updates.insert(f.clone(), merged)
+                        if l.edition >= 2 { env.field_subst.insert(f.clone(), merged) }
                     }
                     bl_merge_param_updates(mut l, cond_id, mut param_updates, then_pu, else_pu, pos)?
                     if !then_follow.is_empty() || !else_follow.is_empty() {
@@ -2180,13 +2191,17 @@ priv fn bl_lower_action_stmts(
                             }
                             if arm_st is .Some(st_id) {
                                 let base_st = next_status ?? l.push(.RowStatus, pos)?
-                                next_status = .Some(l.push(.If { cond: cond_id, then_e: st_id, else_e: base_st }, pos)?)
+                                let to = l.push(.If { cond: cond_id, then_e: st_id, else_e: base_st }, pos)?
+                                next_status = .Some(to)
+                                if l.edition >= 2 { env.field_subst.insert(env.status_field.clone(), to) }
                             }
                             for f in arm_order {
                                 let base_f = field_updates.get(f) ?? l.push(.RowField(f.clone()), pos)?
                                 let f_id = arm_fields.get(f) ?? base_f
                                 if !update_order.contains(f) { update_order.push(f.clone()) }
-                                field_updates.insert(f.clone(), l.push(.If { cond: cond_id, then_e: f_id, else_e: base_f }, pos)?)
+                                let merged = l.push(.If { cond: cond_id, then_e: f_id, else_e: base_f }, pos)?
+                                field_updates.insert(f.clone(), merged)
+                                if l.edition >= 2 { env.field_subst.insert(f.clone(), merged) }
                             }
                             bl_merge_param_updates(mut l, cond_id, mut param_updates, arm_pu, BParamUpdates {}, pos)?
                             if !arm_follow.is_empty() {
@@ -2210,6 +2225,8 @@ priv fn bl_lower_action_stmts(
                 if !bl_try_lower_temper_stmt(mut l, expr, env, pos, mut body_follow, mut children, mut spawns, mut callback_moves)? {
                     if bl_extract_cancel_timer(expr) is .Some(tname) {
                         body_follow.push(.CancelTimer { timer_name: tname })
+                    } else if l.edition >= 2 {
+                        bl_refuse_idle_call(expr, pos)?
                     }
                 }
             },
@@ -2295,7 +2312,8 @@ priv fn bl_collect_branch_assigns(
         // What a block ends with has no place of its own, so it is said to be where its block began.
         branch_stmts.push(bl_tail_expr_to_stmt(te, l.near))
     }
-    for stmt in branch_stmts {
+    for written in branch_stmts {
+        let stmt = if l.edition >= 2 { bl_as_assign(written) } else { written.clone() }
         match stmt {
             .Let { name, value, pos, .. } => {
                 let raw = bl_lower_expr(mut l, value, local_env, pos)?
@@ -2304,23 +2322,26 @@ priv fn bl_collect_branch_assigns(
             .Assign { target: .SelfField(fname), op, value, pos } => {
                 if fname == local_env.status_field {
                     if op != .Set { fail wrong(pos, "cannot use compound assignment on status field `$fname`") }
-                    st = .Some(bl_lower_expr(mut l, value, local_env, pos)?)
+                    let to = bl_lower_expr(mut l, value, local_env, pos)?
+                    st = .Some(to)
+                    if l.edition >= 2 { local_env.field_subst.insert(fname.clone(), to) }
                 } else {
                     if !local_env.has_field(fname) { fail wrong(pos, "unknown field `$fname`") }
                     let rhs = bl_lower_expr(mut l, value, local_env, pos)?
                     let val = match op {
                         .Set => rhs,
                         .AddAssign => {
-                            let prev = fields.get(fname) ?? l.push(.RowField(fname.clone()), pos)?
+                            let prev = bl_set_before(l, local_env, fields, fname) ?? l.push(.RowField(fname.clone()), pos)?
                             l.push(.Binary { op: .Add, left: prev, right: rhs }, pos)?
                         },
                         .SubAssign => {
-                            let prev = fields.get(fname) ?? l.push(.RowField(fname.clone()), pos)?
+                            let prev = bl_set_before(l, local_env, fields, fname) ?? l.push(.RowField(fname.clone()), pos)?
                             l.push(.Binary { op: .Sub, left: prev, right: rhs }, pos)?
                         },
                     }
                     if !order.contains(fname) { order.push(fname.clone()) }
                     fields.insert(fname.clone(), val)
+                    if l.edition >= 2 { local_env.field_subst.insert(fname.clone(), val) }
                 }
             },
             .Assign { target: .ParamField { param, field }, op, value, pos } => {
@@ -2348,15 +2369,19 @@ priv fn bl_collect_branch_assigns(
                     bl_collect_else_assigns(mut l, eb, local_env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut e_sp, mut e_pu, mut callback_moves)?
                 }
                 if t_st.is_some() || e_st.is_some() {
-                    let base_st = st ?? l.push(.RowStatus, pos)?
-                    st = .Some(l.push(.If { cond: cond_id, then_e: t_st ?? base_st, else_e: e_st ?? base_st }, pos)?)
+                    let base_st = (if l.edition >= 2 { (try local_env.field_subst.get(local_env.status_field)).ok() } else { st }) ?? l.push(.RowStatus, pos)?
+                    let to = l.push(.If { cond: cond_id, then_e: t_st ?? base_st, else_e: e_st ?? base_st }, pos)?
+                    st = .Some(to)
+                    if l.edition >= 2 { local_env.field_subst.insert(local_env.status_field.clone(), to) }
                 }
                 let all = t_o.clone()
                 for f in e_o { if !all.contains(f) { all.push(f.clone()) } }
                 for f in all {
-                    let base_f = fields.get(f) ?? l.push(.RowField(f.clone()), pos)?
+                    let base_f = bl_set_before(l, local_env, fields, f) ?? l.push(.RowField(f.clone()), pos)?
                     if !order.contains(f) { order.push(f.clone()) }
-                    fields.insert(f.clone(), l.push(.If { cond: cond_id, then_e: t_f.get(f) ?? base_f, else_e: e_f.get(f) ?? base_f }, pos)?)
+                    let merged = l.push(.If { cond: cond_id, then_e: t_f.get(f) ?? base_f, else_e: e_f.get(f) ?? base_f }, pos)?
+                    fields.insert(f.clone(), merged)
+                    if l.edition >= 2 { local_env.field_subst.insert(f.clone(), merged) }
                 }
                 bl_merge_param_updates(mut l, cond_id, mut param_updates, t_pu, e_pu, pos)?
                 if !t_fol.is_empty() || !e_fol.is_empty() {
@@ -2377,6 +2402,8 @@ priv fn bl_collect_branch_assigns(
                 if !bl_try_lower_temper_stmt(mut l, expr, local_env, pos, mut follow, mut children, mut spawns, mut callback_moves)? {
                     if bl_extract_cancel_timer(expr) is .Some(tname) {
                         follow.push(.CancelTimer { timer_name: tname })
+                    } else if l.edition >= 2 {
+                        bl_refuse_idle_call(expr, pos)?
                     }
                 }
             },
@@ -2384,6 +2411,41 @@ priv fn bl_collect_branch_assigns(
         }
     }
 }
+
+/// What a move has set a field of its record to by here, or nothing if it has not. Before edition 2 that was only
+/// what the branch at hand had set, `fields`.
+priv fn bl_set_before(l: BLower, env: BExprEnv, fields: Map<str, temper_ir.ExprId>, name: str) -> Option<temper_ir.ExprId> {
+    if l.edition >= 2 { (try env.field_subst.get(name)).ok() } else { (try fields.get(name)).ok() }
+}
+
+/// A line such as `self.log.push(x)` as the assignment it stands for, `self.log = self.log.push(x)`. Any other
+/// statement is given back as it is.
+priv fn bl_as_assign(stmt: BStmt) -> BStmt {
+    let .Expr { expr: .Call { callee: .FieldAccess { base: .FieldAccess { base: .Ident("self"), field: own }, field: how }, args }, pos } = stmt else { return stmt.clone() }
+    let named: str = match (how, args.len()) {
+        ("push" | "append" | "add" | "concat" | "union" | "exclude" | "diff" | "remove", 1) => how.clone(),
+        ("insert", 1) => "add",
+        ("put" | "set_by" | "setBy", 2) => how.clone(),
+        ("insert", 2) => "put",
+        _ => return stmt.clone(),
+    }
+    let own_field: BExpr = .FieldAccess { base: .Ident("self"), field: own.clone() }
+    .Assign { target: .SelfField(own.clone()), op: .Set, value: .Call { callee: .FieldAccess { base: own_field, field: named }, args: args.clone() }, pos }
+}
+
+/// Refuse a call that stands on a line of its own and starts nothing. Its answer goes nowhere, so the move would be
+/// admitted and would not do what its author wrote.
+priv fn bl_refuse_idle_call(expr: BExpr, pos: Pos) fails { ParseError } {
+    let .Call { callee, .. } = (match expr { .Try(x) => x, _ => expr }) else { return }
+    let name: str = match callee {
+        .Ident(n) => n.clone(),
+        .FieldAccess { field, .. } => field.clone(),
+        _ => "",
+    }
+    fail wrong(pos, IDLE_CALL.replace("{}", name))
+}
+
+priv const IDLE_CALL: str = "the call `{}(...)` on a line of its own changes nothing. A move changes its record by setting a field: `self.x = ...`. A list, set or map field also takes `self.x.push(item)`, `self.x.add(item)`, `self.x.put(key, value)` and `self.x.remove(key)` on a line. What a move starts elsewhere is a `temper.` statement"
 
 priv fn bl_tail_expr_to_stmt(te: BExpr, pos: Pos) -> BStmt {
     match te {
@@ -2430,13 +2492,13 @@ priv fn bl_collect_else_assigns(
                 bl_collect_else_assigns(mut l, nested, env, mut e_st, mut e_f, mut e_o, mut e_fol, mut e_ch, mut e_sp, mut e_pu, mut callback_moves)?
             }
             if t_st.is_some() || e_st.is_some() {
-                let base_st = l.push(.RowStatus, pos)?
+                let base_st = bl_set_before(l, env, Map.new(), env.status_field) ?? l.push(.RowStatus, pos)?
                 st = .Some(l.push(.If { cond: cond_id, then_e: t_st ?? base_st, else_e: e_st ?? base_st }, pos)?)
             }
             let all = t_o.clone()
             for f in e_o { if !all.contains(f) { all.push(f.clone()) } }
             for f in all {
-                let base_f = l.push(.RowField(f.clone()), pos)?
+                let base_f = bl_set_before(l, env, Map.new(), f) ?? l.push(.RowField(f.clone()), pos)?
                 if !order.contains(f) { order.push(f.clone()) }
                 fields.insert(f.clone(), l.push(.If { cond: cond_id, then_e: t_f.get(f) ?? base_f, else_e: e_f.get(f) ?? base_f }, pos)?)
             }
@@ -2482,6 +2544,26 @@ priv fn bl_expr_as_name_list(e: BExpr, pos: Pos) -> Vec<str> fails { ParseError 
 
 /// What whoever gives a timer a wait that is worked out is told.
 priv const NO_FIXED_WAIT: str = "a timer's wait here is a number that is written out, like `seconds(30)` or `minutes(5) * 2`. For a wait that the record gives, say so where the timer is declared, `@temper.timer(name: \"t\", action: \"m\", wait_from_record: \"self.wait\")`, and arm it with `temper.arm_timer(\"t\")` alone"
+
+/// The wait that an attribute writes out, in milliseconds: a number, `seconds(30)`, or a product of such.
+priv fn bl_attr_wait(v: BAttrVal) -> Option<i64> {
+    match v {
+        .Int(n) => .Some(n),
+        .Call { parts, args } if parts.len() == 1 && args.len() == 2 && parts[0] == "*" => .Some(bl_attr_wait(args[0])? * bl_attr_wait(args[1])?),
+        .Call { parts, args } if parts.len() == 1 && args.len() == 1 => {
+            let n = bl_attr_wait(args[0])?
+            match parts[0] {
+                "ms" | "millis" | "milliseconds" => .Some(n),
+                "seconds" => .Some(n * 1000),
+                "minutes" => .Some(n * 60_000),
+                "hours" => .Some(n * 3_600_000),
+                "days" => .Some(n * 86_400_000),
+                _ => .None,
+            }
+        },
+        _ => .None,
+    }
+}
 
 priv fn bl_eval_const_i64(e: BExpr, pos: Pos) -> i64 fails { ParseError } {
     match e {
@@ -3298,7 +3380,7 @@ priv fn bl_lower_action_follow(
 
     if bl_find_attr2(m.attrs, "temper", "action") is .Some(aa) {
         if battr_named(aa, "timer_after_ms") is .Some(v) {
-            timer_ms = bval_as_int(v)
+            timer_ms = bl_attr_wait(v)
             if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
         }
         if battr_named(aa, "timer_action") is .Some(v) { timer_action = bval_as_name(v) }
@@ -3309,11 +3391,11 @@ priv fn bl_lower_action_follow(
     }
     if bl_find_attr2(m.attrs, "temper", "timer") is .Some(ta) {
         if timer_ms.is_none() && battr_named(ta, "after_ms") is .Some(v) {
-            timer_ms = bval_as_int(v)
+            timer_ms = bl_attr_wait(v)
             if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
         }
         if timer_ms.is_none() && battr_named(ta, "timer_after_ms") is .Some(v) {
-            timer_ms = bval_as_int(v)
+            timer_ms = bl_attr_wait(v)
             if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
         }
         if timer_action.is_none() && battr_named(ta, "action") is .Some(v) { timer_action = bval_as_name(v) }
@@ -3738,7 +3820,7 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
         .IntLit(n) => l.push(.Lit(.VInt(n)), pos)?,
         .BoolLit(b) => l.push(.Lit(.VBool(b)), pos)?,
         .StrLit(s) => {
-            if bl_would_fill(s, env) { fail wrong(pos, "a text is kept as it is written, so nothing would be put into `\"$s\"`. A move can't put texts together: take the whole text as an input, or keep the parts in fields of their own") }
+            if bl_would_fill(s, env) { fail wrong(pos, "a text is kept as it is written, so nothing would be put into `\"$s\"`. To put values into a text use `format(\"{} by {}\", [a, b])`, which fills each `{}` in turn") }
             l.push(.Lit(.VStr(s.clone())), pos)?
         },
         .None => l.push(.Lit(.VNone), pos)?,
@@ -3910,6 +3992,8 @@ priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> tempe
                         if (try env.field_subst.get(field)) is .Ok(sid) { return sid }
                         fail wrong(pos, "cannot read `self.$field` in a first move")
                     }
+                    // What the move has set this field to by here, if it has.
+                    if (try env.field_subst.get(field)) is .Ok(sid) { return sid }
                     if field == env.status_field { return l.push(.RowStatus, pos)? }
                     if !env.has_field(field) { fail wrong(pos, "unknown field `$field`") }
                     return l.push(.RowField(field.clone()), pos)?

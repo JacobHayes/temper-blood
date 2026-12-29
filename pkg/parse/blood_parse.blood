@@ -152,6 +152,12 @@ priv fn bp_attr(mut p: BParser) -> BAttr fails { ParseError } {
                 let name = p.expect_ident()?
                 let _ = p.expect(.Colon)?
                 let value = bp_attr_val(mut p)?
+                if p.peek().kind is .Star | .Plus | .Minus | .Slash | .Percent {
+                    // Only a timer's wait is worked out, and only as a product: `seconds(30) * 2`.
+                    if !(name is "timer_after_ms" | "after_ms") { fail wrong(p.span(), "the value of `$name` is written out as it is. It can't be worked out with `*` or `+`") }
+                    while p.eat(.Star) { value = .Call { parts: ["*"], args: [value, bp_attr_val(mut p)?] } }
+                    if p.peek().kind is .Plus | .Minus | .Slash | .Percent { fail wrong(p.span(), NO_FIXED_WAIT) }
+                }
                 args.push(.Named { name, value })
             } else {
                 let value = bp_attr_val(mut p)?

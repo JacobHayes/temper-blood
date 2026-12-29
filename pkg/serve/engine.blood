@@ -160,19 +160,24 @@ fn Engine.load(mut e: Engine, name: str) -> u64 needs { Outside } fails { Turned
     let whole = e.stores.find(name) catch { why => fail Turned { answer: e.answer_for(name, why) } }
     let .Some(found) = whole else { fail Turned { answer: no_automaton(name) } }
     let modules = modules_of(found)
-    // What was proved of this source when it was deployed is in the registry, and holds on every node.
-    if temper_admit.recall(found.spec_source, found.version, modules, found.bundle_hash, found.admitted_json) is .Some(a) && a.app.name == name { return e.keep(a, found) }
+    // What was proved of this source when it was deployed is in the registry, and holds on every node. A kernel
+    // may read a source otherwise than the one that admitted it, and then it is read as that one did: the digest
+    // says which way that was.
+    let editions: Vec<u64> = [temper_parse.EDITION - n for n in 0..temper_parse.EDITION]
+    for edition in editions {
+        if temper_admit.recall(found.spec_source, found.version, modules, found.bundle_hash, found.admitted_json, edition) is .Some(a) && a.app.name == name { return e.keep(a, found) }
+    }
     // Nobody wrote it down, or not in a way that this node can use. This keeps the node busy, but only once.
-    let why: str = match move temper_admit.admit_spec(found.spec_source, found.version, admit_with(modules)) {
-        .Ok(a) => {
+    let why: str = "its source is no longer admitted"
+    for edition in editions {
+        if temper_admit.admit_spec(found.spec_source, found.version, temper_admit.AdmitConfig { edition, ..admit_with(modules) }) is .Ok(a) {
             if a.bundle_hash == found.bundle_hash && a.app.name == name {
                 // If it can't be written now, the next node to load it tries again.
                 let _ = (try e.stores.put_evidence(name, found.bundle_hash, temper_admit.evidence_json(a))).is_ok()
                 return e.keep(a, found)
             }
-            "its source is not the one that was deployed"
-        },
-        .Err(_) => "its source is no longer admitted",
+            why = "its source is not the one that was deployed"
+        }
     }
     let text = "the automaton $name can't be loaded: $why"
     e.drop(name)

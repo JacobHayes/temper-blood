@@ -25,7 +25,7 @@ test "what was proved of an automaton is read back whole, and only of the source
     }
 }
 
-priv fn read_only(source: str) -> Result<temper_ir.AppIr, AdmitError> { try read(source, 3, []) }
+priv fn read_only(source: str) -> Result<temper_ir.AppIr, AdmitError> { try read(source, 3, [], temper_parse.EDITION) }
 
 test "what is written down does not let in an automaton whose policy or types are wrong" {
     provide { std.sys.Host } {

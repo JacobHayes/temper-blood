@@ -2,10 +2,10 @@
 namespace temper_parse
 
 /// Parses a `temperB`-syntax `.blood` automaton spec and lowers it to `temper_ir.AppIr`.
-pub fn parse_blood(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
+pub fn parse_blood(source: str, version: u64, edition: u64 = EDITION) -> Result<temper_ir.AppIr, ParseError> {
     try {
         let ast = blood_parse_file(source)?
-        blood_lower_app(ast, version)?
+        blood_lower_app(ast, version, edition)?
     }
 }
 

@@ -1,0 +1,118 @@
+/// A move does what its lines say: a change is made, and what is read after it is what was written.
+namespace temper_admit
+
+priv const WRITTEN: str = "@temper.automaton(name: \"tally\")
+@temper.statement(\"permit person on Tally moves [open, go]\")
+
+pub enum TallyState { Open, Shut }
+
+@derive(temper.Entity)
+pub struct Tally { pub state: TallyState, pub a: i64, pub b: i64, pub log: List<String>, pub tags: Set<String>, pub by: Map<String, i64> }
+
+@derive(temper.Transitions)
+impl Tally {
+    pub fn open() -> Tally { Tally { state: TallyState.Open, a: 0, b: 0, log: [], tags: Set(), by: Map() } }
+
+    @temper.action
+    pub fn go(mut self, n: i64, x: String) {
+        BODY
+    }
+}
+"
+
+/// The record after `open` and then `go(n, x)` with `body` as what `go` does, or why the source is not admitted.
+priv fn written_run(body: str, n: i64, x: str) -> Result<temper_ir.Row, str> needs { std.test.Asserts } {
+    let app = match temper_parse.parse_spec(WRITTEN.replace("BODY", body), 1) { .Ok(app) => app, .Err(why) => return .Err(why.message.clone()) }
+    let ctx = temper_ir.Ctx { principal: .Person("rita"), roles: [], groups: [], now_ms: 5, cause: .ByRequest, own_id: "t1" }
+    let .Ok(made) = temper_step.step_move(app, "Tally", .None, "open", [], ctx) else { std.test.fail_msg("open is refused"); return .Err("") }
+    let inputs: Vec<temper_ir.FieldVal> = [temper_ir.FieldVal { name: "n", value: .VInt(n) }, temper_ir.FieldVal { name: "x", value: .VStr(x.clone()) }]
+    match temper_step.step_move(app, "Tally", .Some(made.next_row.clone()), "go", inputs, ctx) {
+        .Ok(done) => .Ok(done.next_row.clone()),
+        .Err(why) => { std.test.fail_msg("go is refused: ${std.text.show(why)}"); .Err("") },
+    }
+}
+
+priv fn written_ints(body: str, n: i64) -> (i64, i64) needs { std.test.Asserts } {
+    let .Ok(row) = written_run(body, n, "") else { std.test.fail_msg("not admitted: $body"); return (-1, -1) }
+    match (row.get("a"), row.get("b")) { (.Some(.VInt(a)), .Some(.VInt(b))) => (a, b), _ => (-1, -1) }
+}
+
+test "a field that a move has set is read as set by what follows in the move" {
+    assert written_ints("self.a = n\n self.b = self.a", 5) == (5, 5)
+    assert written_ints("self.a = n\n if self.a == 7 { self.b = self.b + 1 }", 7) == (7, 1)
+    assert written_ints("self.a = n\n if self.a == 7 { self.b = self.b + 1 }", 6) == (6, 0)
+    assert written_ints("self.a += n\n self.a += n\n self.b = self.a", 2) == (4, 4)
+    // What a branch set is read in it and after it, and the other way leaves it as it was.
+    assert written_ints("self.a = 1\n if n > 0 { self.a += n\n self.b = self.a } else { self.b = self.a + 10 }\n self.b += self.a", 3) == (4, 8)
+    assert written_ints("self.a = 1\n if n > 0 { self.a += n\n self.b = self.a } else { self.b = self.a + 10 }\n self.b += self.a", 0) == (1, 12)
+    assert written_ints("if n > 0 { self.a = 2 } else if n < 0 { self.a = 3 }\n self.b = self.a", -1) == (3, 3)
+    // A guard after a change is about the record as changed, and the status too.
+    assert written_ints("self.state = TallyState.Shut\n if self.state == TallyState.Shut { self.b = 9 }", 0) == (0, 9)
+    assert written_run("self.a = n\n if self.a > 3 { fail \"Too many.\" }", 2, "") is .Ok(_)
+}
+
+test "a line that adds to a list, a set or a map of the record changes it" {
+    let .Ok(row) = written_run("self.log.push(x)\n self.log.append(x)\n self.tags.insert(x)\n self.tags.add(\"b\")\n self.by.insert(x, n)\n self.by.put(\"z\", 1)\n self.by.remove(\"z\")", 4, "a") else { std.test.fail_msg("not admitted"); return }
+    let twice: temper_ir.Value = .VList([.VStr("a"), .VStr("a")])
+    let both: temper_ir.Value = .VSet([.VStr("a"), .VStr("b")])
+    let one: temper_ir.Value = .VMap([(.VStr("a"), .VInt(4))])
+    assert row.get("log") == .Some(twice) && row.get("tags") == .Some(both) && row.get("by") == .Some(one)
+    // It is the same in a branch.
+    let .Ok(under) = written_run("if n > 0 { self.log.push(x) }", 1, "a") else { std.test.fail_msg("not admitted"); return }
+    let once: temper_ir.Value = .VList([.VStr("a")])
+    assert under.get("log") == .Some(once)
+}
+
+test "a call on a line of its own that would do nothing is refused, and says what it called" {
+    for idle in ["frobnicate(x)", "self.log.shuffle()", "if n > 0 { notify(x) }", "self.log.len()"] {
+        let .Err(why) = written_run(idle, 1, "a") else { std.test.fail_msg("admitted: $idle"); continue }
+        assert !why.is_empty()
+    }
+    let .Err(named) = written_run("frobnicate(x)", 1, "a") else { return }
+    assert named.contains("frobnicate")
+}
+
+/// What `go` starts when its timer's wait is written as `wait`, or that the source is refused and why.
+priv fn written_wait(timed: str, wait: str) -> str {
+    match temper_parse.parse_spec(timed.replace("WAIT", wait), 1) {
+        .Ok(app) => match app.records[0].find_move("go") { .Some(m) => std.text.show(m.follow), .None => "" },
+        .Err(why) => "refused: ${why.message}",
+    }
+}
+
+test "a wait in an attribute may be a product, and one that is worked out from an input is told of timers" {
+    let timed = WRITTEN.replace("    @temper.action\n    pub fn go", "    @temper.action(timer: \"t\", timer_after_ms: WAIT, timer_action: go)\n    pub fn go").replace("BODY", "self.a = n")
+    assert written_wait(timed, "5 * 1000") == written_wait(timed, "5000") && written_wait(timed, "seconds(5)") == written_wait(timed, "5000")
+    assert written_wait(timed, "minutes(1) * 2") == written_wait(timed, "120000")
+    assert !written_wait(timed, "5000").starts_with("refused") && written_wait(timed, "5000") != written_wait(timed, "6000")
+    let told = written_wait(timed, "n * 1000")
+    assert told.starts_with("refused") && told.contains("wait_from_record")
+    assert written_wait(timed, "5 + 1000").contains("wait_from_record")
+}
+
+test "a function that would change the record is a move or is refused, whatever else stands above it" {
+    let go = "    @temper.action\n    pub fn go"
+    for above in ["", "    @temper.permit(\"person\")\n", "    @temper.says(\"Go\")\n"] {
+        assert temper_parse.parse_spec(WRITTEN.replace(go, "${above}    pub fn go").replace("BODY", "self.a = n").replace("[open, go]", "[open]"), 1) is .Err(_)
+    }
+}
+
+test "a move that nobody may make is advised of wherever the automaton is admitted" {
+    let .Some(a) = admitted(WRITTEN.replace("BODY", "self.a = n").replace("[open, go]", "[open]")) else { return }
+    assert a.advisories.any { line => line.contains("`go`") }
+    assert format_admit_sheet(a).contains("`go`")
+    let .Some(b) = admitted(WRITTEN.replace("BODY", "self.a = n")) else { return }
+    assert !b.advisories.any { line => line.contains("`go`") }
+}
+
+test "where the checker stopped is told apart from what the automaton's author should look at" {
+    // A counter with no end: the walk stops, and there is nothing in the source to mend.
+    let .Some(a) = admitted(WRITTEN.replace("BODY", "self.a += 1")) else { return }
+    assert !a.proofs[0].exhaustive && a.advisories.is_empty() && !a.limits.is_empty()
+    // A move no run can make, in a walk that tried everything, is the author's.
+    let .Some(b) = admitted(WRITTEN.replace("BODY", "if n == n { fail \"Never.\" }\n self.a = 1")) else { return }
+    assert b.proofs[0].exhaustive && b.limits.is_empty() && !b.advisories.is_empty()
+    let sheet = format_admit_sheet(b)
+    assert sheet.contains(b.advisories[0])
+    for line in a.limits { assert format_admit_sheet(a).contains(line) }
+}

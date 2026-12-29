@@ -14,7 +14,10 @@ priv struct Deployed {
     bundle_hash: str,
     admit_ms: f64,
     proofs: Vec<ShownProof>,
+    /// What whoever wrote the automaton should look at. Nothing here refused it.
     advisories: Vec<str>,
+    /// Where the checker itself stopped short. There is nothing in the automaton to mend for these.
+    limits: Vec<str>,
     /// What a solver says of each rule for any values at all, on a node that asks one.
     unbounded: Vec<ShownVerdict>,
     /// What other automatons import that this version no longer takes, and that its caller broke knowingly.
@@ -92,9 +95,6 @@ priv fn deployed(a: temper_admit.AdmittedApp, admit_ms: f64, smt: Vec<temper_adm
     }
     let advisories = a.advisories.clone()
     advisories.append_cloned(crossed.notes)
-    for (record, name) in temper_policy.unpermitted_moves(a.app) {
-        advisories.push("$record: no policy statement permits the move `$name`, so nobody can make it. Add `permit role(<role>) on $record moves [$name]`, or `permit automaton on $record moves [$name]` if only a timer or a message makes it.")
-    }
     let proofs = [ShownProof {
         record: p.record_name.clone(),
         states: p.states_explored,
@@ -119,6 +119,7 @@ priv fn deployed(a: temper_admit.AdmittedApp, admit_ms: f64, smt: Vec<temper_adm
         admit_ms,
         proofs,
         advisories,
+        limits: a.limits.clone(),
         unbounded,
         broken_imports: crossed.broken.clone(),
     }) }
@@ -405,7 +406,8 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
         let i = e.load(name)?
         if e.loaded[i].admitted.app.version != was { return coded(409, "stale_version", stale) }
         // The source that is there already is the version that is there: nothing is written, and its number stays.
-        if e.stores.find(name)? is .Some(now) && now.spec_source == c.row.spec_source && now.modules == c.row.modules { return deployed(e.loaded[i].admitted.clone(), c.admit_ms, proofs) }
+        // One that this kernel reads otherwise than the one that deployed it is another version, read the new way.
+        if e.stores.find(name)? is .Some(now) && now.spec_source == c.row.spec_source && now.modules == c.row.modules && now.bundle_hash == c.row.bundle_hash { return deployed(e.loaded[i].admitted.clone(), c.admit_ms, proofs) }
         let crossed = e.crossed(c)?
         // Looking at the others may have moved it.
         let i = e.load(name)?

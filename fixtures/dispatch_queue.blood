@@ -132,8 +132,8 @@ impl Queue {
         if (self.load.get(worker) ?? 0) >= 1 {
             fail "This worker has a job already."
         }
-        self.pending = tail(self.pending)
         self.last_job = head(self.pending)
+        self.pending = tail(self.pending)
         self.queued = self.queued - 1
         self.running = self.running + 1
         self.load = self.load.put(worker, (self.load.get(worker) ?? 0) + 1)

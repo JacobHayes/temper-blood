@@ -82,7 +82,7 @@ priv fn prove_record(
     rec: temper_ir.RecordIr,
     config: AdmitConfig,
     mut kept: Vec<Kept>,
-    mut advisories: Vec<str>,
+    mut advisories: Notes,
 ) -> RecordProof fails { AdmitError } { walk_record(app, rec, config, .None, mut kept, mut advisories, mut [])? }
 
 /// `prove_record`, or with `real` the same over only the runs where something set off every move. What
@@ -90,7 +90,7 @@ priv fn prove_record(
 /// what this walk sees of those kept under `rec` goes there.
 priv fn walk_record(
     app: temper_ir.AppIr, rec: temper_ir.RecordIr, config: AdmitConfig, real: Option<Real>,
-    mut kept: Vec<Kept>, mut advisories: Vec<str>, mut sent: Vec<Sent>,
+    mut kept: Vec<Kept>, mut advisories: Notes, mut sent: Vec<Sent>,
 ) -> RecordProof fails { AdmitError } {
     let plans = plan_moves(app, rec, real)
     let given = if kept.find_index({ k => k.record == rec.name }) is .Some(at) { kept[at].clone() } else { new_kept(rec.name) }
@@ -161,19 +161,21 @@ priv fn walk_record(
         ],
     }
     if proof.unreached() {
-        advisories.push("${rec.name}: no run that was tried opened a record, so nothing about it was checked. A guard may refuse every input.")
+        advisories.limits.push("${rec.name}: no run that was tried opened a record, so nothing about it was checked. A guard may refuse every input.")
     } else {
-        for r in proof.rules { if !r.is_checked() { advisories.push("${rec.name}: no run moved a record on, so the rule ${r.name} was not checked.") } }
+        for r in proof.rules { if !r.is_checked() { advisories.limits.push("${rec.name}: no run moved a record on, so the rule ${r.name} was not checked.") } }
     }
-    for s in proof.unreachable_statuses { advisories.push("${rec.name}: no run reached the status $s.") }
-    for m in proof.unreachable_moves { advisories.push("${rec.name}: no run could make the move $m.") }
-    for m in sampled { advisories.push("${rec.name}: $m takes more mixes of input values than were tried.") }
-    if w.full { advisories.push("${rec.name}: the walk stopped at ${config.max_states_per_record} states.") }
-    if deep { advisories.push("${rec.name}: the walk stopped at runs of ${config.max_depth} moves.") }
+    // Only a walk that tried everything can say that the automaton itself keeps a status or a move out of reach.
+    let missed: Vec<str> = ["${rec.name}: no run reached the status $s." for s in proof.unreachable_statuses]
+    for m in proof.unreachable_moves { missed.push("${rec.name}: no run could make the move $m.") }
+    if exhaustive { advisories.fix.append_cloned(missed) } else { advisories.limits.append_cloned(missed) }
+    for m in sampled { advisories.limits.push("${rec.name}: $m takes more mixes of input values than were tried.") }
+    if w.full { advisories.limits.push("${rec.name}: the walk stopped at ${config.max_states_per_record} states.") }
+    if deep { advisories.limits.push("${rec.name}: the walk stopped at runs of ${config.max_depth} moves.") }
     if w.cost.steps >= config.max_steps_per_record {
-        advisories.push("${rec.name}: the walk stopped after ${config.max_steps_per_record} steps of its expressions.")
+        advisories.limits.push("${rec.name}: the walk stopped after ${config.max_steps_per_record} steps of its expressions.")
     } else if out_of_tries {
-        advisories.push("${rec.name}: the walk stopped after ${config.max_tries_per_record} tries.")
+        advisories.limits.push("${rec.name}: the walk stopped after ${config.max_tries_per_record} tries.")
     }
     proof
 }

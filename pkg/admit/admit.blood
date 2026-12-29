@@ -14,6 +14,9 @@ pub struct AdmitConfig {
     pub max_steps_per_record: u64 = 50_000_000,
     /// The modules that come with the app as source.
     pub modules: Vec<ModuleSource> = [],
+    /// The way to read the source, as `temper_parse.EDITION` counts them: the newest, but for a source that was
+    /// deployed under an earlier one.
+    pub edition: u64 = temper_parse.EDITION,
 }
 
 pub fn AdmitConfig.default() -> AdmitConfig { AdmitConfig { max_states_per_record: 4096, max_depth: 12 } }
@@ -73,8 +76,13 @@ pub struct RecordProof {
 /// Whether no run that was tried opened a record of this type.
 pub fn RecordProof.unreached(p: RecordProof) -> bool { p.states_explored == 0 }
 
-/// An automaton that may be deployed, and what was checked. `advisories` refuse nothing: they name what
-/// no run reached and where a walk stopped early.
+/// What a walk says that refuses nothing. `fix` is for whoever wrote the automaton: something in it is likely not
+/// what they meant. `limits` is where the checker itself stopped short, which no change to the automaton need answer.
+priv struct Notes { priv fix: Vec<str> = [], priv limits: Vec<str> = [] }
+
+/// An automaton that may be deployed, and what was checked. Neither `advisories` nor `limits` refuse anything.
+/// `advisories` name what its author should look at: a move nobody may make, a status no run reaches. `limits` name
+/// where the checker stopped short of trying everything.
 @derive(Show)
 pub struct AdmittedApp {
     pub app: temper_ir.AppIr,
@@ -82,6 +90,7 @@ pub struct AdmittedApp {
     pub policy_summary: temper_policy.PolicySummary,
     pub proofs: Vec<RecordProof>,
     pub advisories: Vec<str>,
+    pub limits: Vec<str> = [],
 }
 
 /// Why an automaton isn't admitted.
@@ -108,7 +117,7 @@ pub fn admit_app(app: temper_ir.AppIr, config: AdmitConfig) -> Result<AdmittedAp
 
 /// Reads a Blood automaton spec as version `version` of an automaton and admits it.
 pub fn admit_spec(source: str, version: u64, config: AdmitConfig) -> Result<AdmittedApp, AdmitError> {
-    try { admit(read(source, version, config.modules)?, config)? }
+    try { admit(read(source, version, config.modules, config.edition)?, config)? }
 }
 
 /// Admits a source as the version after `current`, if every record stored under `current` stays
@@ -120,7 +129,7 @@ pub fn admit_evolution(
     config: AdmitConfig,
 ) -> Result<AdmittedApp, AdmitError> {
     try {
-        let proposed = read(proposed_source, current.version + 1, config.modules)?
+        let proposed = read(proposed_source, current.version + 1, config.modules, temper_parse.EDITION)?
         if temper_ir.check_evolution(current, proposed, expected_base_version) is .Err(errors) {
             fail AdmitError.Evolution(errors.clone())
         }
@@ -128,8 +137,8 @@ pub fn admit_evolution(
     }
 }
 
-priv fn read(source: str, version: u64, modules: Vec<ModuleSource>) -> temper_ir.AppIr fails { AdmitError } {
-    let app = match move temper_parse.parse_spec(source, version) { .Ok(app) => app, .Err(e) => fail .Parse(e) }
+priv fn read(source: str, version: u64, modules: Vec<ModuleSource>, edition: u64) -> temper_ir.AppIr fails { AdmitError } {
+    let app = match move temper_parse.parse_spec(source, version, edition) { .Ok(app) => app, .Err(e) => fail .Parse(e) }
     let wrong = bind_modules(mut app, modules)
     if !wrong.is_empty() { fail .Modules(wrong) }
     app
@@ -172,7 +181,7 @@ priv fn parents_first(app: temper_ir.AppIr) -> Vec<temper_ir.RecordIr> {
 priv fn admit(app: temper_ir.AppIr, config: AdmitConfig) -> AdmittedApp fails { AdmitError } {
     check_still(app)?
     let proofs: Vec<RecordProof> = []
-    let advisories: Vec<str> = []
+    let advisories = Notes {}
     let broken: Vec<Counterexample> = []
     let kept: Vec<Kept> = []
     // A record that is kept under one with a broken rule waits for the real runs of that one.
@@ -189,11 +198,15 @@ priv fn admit(app: temper_ir.AppIr, config: AdmitConfig) -> AdmittedApp fails { 
     }
     if !broken.is_empty() { for p in prove_by_real_runs(app, broken, config, mut kept, mut advisories)? { proofs.push(p.clone()) } }
     for name in waiting { if app.find_record(name) is .Some(rec) { proofs.push(prove_record(app, rec, config, mut kept, mut advisories)?) } }
+    for (record, name) in temper_policy.unpermitted_moves(app) {
+        advisories.fix.push("$record: no policy statement permits the move `$name`, so nobody can make it. Add `permit role(<role>) on $record moves [$name]`, or `permit automaton on $record moves [$name]` if only a timer or a message makes it.")
+    }
     AdmittedApp {
         app: app.clone(),
         bundle_hash: temper_ir.bundle_hash(app),
         policy_summary: temper_policy.summarize_policy(app),
         proofs,
-        advisories,
+        advisories: advisories.fix,
+        limits: advisories.limits,
     }
 }

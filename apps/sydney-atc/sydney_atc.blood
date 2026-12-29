@@ -286,8 +286,8 @@ impl Sector {
         self.emergency_active = true
         self.emergency_callsign = callsign
         self.emergency_squawk = squawk
-        self.triage_level = TriageLevel.Escalate
         self.triage_seq = self.triage_seq + self.bump(self.triage_level != TriageLevel.Escalate)
+        self.triage_level = TriageLevel.Escalate
     }
 
     @temper.says("End the emergency")

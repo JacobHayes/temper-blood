@@ -82,6 +82,78 @@ test "a source that was changed in the database is not run, whatever was written
     }
 }
 
+/// A tally whose `go` does `body`.
+priv fn tally_that(body: str) -> str {
+    "@temper.automaton(name: \"tally\", roles: [\"owner\"])\n@temper.statement(\"permit role(owner) on automaton propose\")\n@temper.statement(\"permit role(owner) on automaton deploy\")\n@temper.statement(\"permit role(owner) on Tally moves [open, go]\")\n@temper.statement(\"permit role(owner) on Tally read *\")\n\npub enum TallyState { Open }\n\n@derive(temper.Entity)\npub struct Tally { pub state: TallyState, pub a: i64, pub b: i64 }\n\n@derive(temper.Transitions)\nimpl Tally {\n    pub fn open() -> Tally { Tally { state: TallyState.Open, a: 0, b: 0 } }\n\n    @temper.action\n    pub fn go(mut self, n: i64) {\n        $body\n    }\n}\n"
+}
+
+test "an automaton that an older kernel deployed runs as that one read it, until its next version" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-peers")?
+        defer std.r#test.TempDir.close(move dir)?
+        let sql = dir.join("sql")?
+        // What the kernel before this one admitted: a call that does nothing, and a field read as it was before the move.
+        let old = tally_that("tidy(n)\n        self.a = n\n        self.b = self.a")
+        let mended = tally_that("self.a = n\n        self.b = self.a")
+        let .Ok(as_it_was) = temper_parse.parse_spec(old, 1, 1) else { std.test.fail_msg("the older way does not read it"); return }
+        assert temper_parse.parse_spec(old, 1) is .Err(_)
+        {
+            let a = Engine.open("a", .Files { dir: sql.clone() }, Edges.none())?
+            defer Engine.close(move a)
+            assert a.admit(tally_that("self.a = n")).status == 200
+        }
+        {
+            let db = bsqlite.Database.open_rw("$sql/_registry.db")?
+            defer db.close()
+            let _ = db.exec("UPDATE __temper_automatons SET spec_source = '$old', bundle_hash = '${temper_ir.bundle_hash(as_it_was)}', admitted_json = '', digest = ''")?
+        }
+        let b = Engine.open("b", .Files { dir: sql.clone() }, Edges.none())?
+        defer Engine.close(move b)
+        let place = Place { app: "tally", record: "Tally", id: "t" }
+        assert make(mut b, place, "open", "", "{}").status == 200 && make(mut b, place, "go", "", "{\"n\":5}").status == 200
+        assert has(look(mut b, place), ["\"a\":5", "\"b\":0"])
+        // Another node finds what the first wrote down of it.
+        let c = Engine.open("c", .Files { dir: sql }, Edges.none())?
+        defer Engine.close(move c)
+        assert make(mut c, place, "go", "", "{\"n\":6}").status == 200 && has(look(mut c, place), ["\"a\":6", "\"b\":5"])
+        // The same source is not taken as a new version, since it would do nothing of what it says. Mended it is, and
+        // from then on it is read as every new source.
+        assert c.evolve("tally", 1, old, owner()).status == 422
+        let next = c.evolve("tally", 1, mended, owner())
+        assert next.status == 200 && has(next.body, ["\"version\":2"])
+        assert make(mut c, place, "go", "", "{\"n\":7}").status == 200 && has(look(mut c, place), ["\"a\":7", "\"b\":7"])
+    }
+}
+
+test "a source that reads otherwise under this kernel becomes a new version when it is sent again as it is" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-peers")?
+        defer std.r#test.TempDir.close(move dir)?
+        let sql = dir.join("sql")?
+        let source = tally_that("self.a = n\n        self.b = self.a")
+        let .Ok(as_it_was) = temper_parse.parse_spec(source, 1, 1) else { std.test.fail_msg("the older way does not read it"); return }
+        {
+            let a = Engine.open("a", .Files { dir: sql.clone() }, Edges.none())?
+            defer Engine.close(move a)
+            assert a.admit(source).status == 200
+        }
+        {
+            let db = bsqlite.Database.open_rw("$sql/_registry.db")?
+            defer db.close()
+            let _ = db.exec("UPDATE __temper_automatons SET bundle_hash = '${temper_ir.bundle_hash(as_it_was)}', admitted_json = '', digest = ''")?
+        }
+        let b = Engine.open("b", .Files { dir: sql }, Edges.none())?
+        defer Engine.close(move b)
+        let place = Place { app: "tally", record: "Tally", id: "t" }
+        assert make(mut b, place, "open", "", "{}").status == 200 && make(mut b, place, "go", "", "{\"n\":5}").status == 200
+        assert has(look(mut b, place), ["\"a\":5", "\"b\":0"])
+        assert has(b.evolve("tally", 1, source, owner()).body, ["\"version\":2"])
+        assert make(mut b, place, "go", "", "{\"n\":6}").status == 200 && has(look(mut b, place), ["\"a\":6", "\"b\":6"])
+        // Sent once more as it is, it is the version that is there.
+        assert has(b.evolve("tally", 2, source, owner()).body, ["\"version\":2"])
+    }
+}
+
 // ---- Judging while others are served
 
 /// A connection to this server that never waits.

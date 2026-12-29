@@ -18,7 +18,7 @@ temper.send_app(tally, Tally, id, "hear", { what: what }, applied: "told_it", fa
 - The import lists every move you send. A move that is not listed, or that the other app does not have, is refused when you deploy.
 - `applied` and `failed` are moves of your own record that hear what came of it. Your policy needs `permit automaton on <Record> moves [told_it, not_told]`. Give the `failed` move `why: String` and `code: String` to keep the other app's reason and code on your record.
 - The other app's policy has to let your app make the move: `permit automaton(<your app>) on Tally moves [hear]`. `permit automaton` without a name lets every app of the same tenant.
-- The move over there is made as your app, not as the person whose move set it off. In that move `ctx.sender_automaton()` is your app's name and `ctx.sender()` the id of your record; `ctx.user()` fails. If the other app needs to know the person, send their name as an input and let it decide whether to trust your app for that.
+- The move over there is made as your app, not as the person whose move set it off. In that move `ctx.sender_automaton()` is your app's name and `ctx.sender()` the id of your record; `ctx.user()` fails. If the other app needs to know who set it off, send that as inputs, `by: ctx.user()` for the person and `agent: ctx.agent_name()` for their agent (`""` if there is none), and let it decide whether to trust your app for that. It is a name to show, and gives the other move no rights.
 - To change the other app later without breaking yours, its author sees `BrokenImports` when a version takes away what you import.
 
 ## Listen to another app

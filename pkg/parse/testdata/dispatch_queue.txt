@@ -38,8 +38,8 @@ record Queue in queue_record: phase of [Open, Stalled, Closed]
     require (t.queued Gt 0): No job is waiting.
     require (i.worker in t.workers): Only a worker that joined gets a job.
     require ((get(t.load, i.worker) ?? 0) Lt 1): This worker has a job already.
-    pending = tail(t.pending)
     last_job = head(t.pending)
+    pending = tail(t.pending)
     queued = (t.queued Sub 1)
     running = (t.running Add 1)
     load = put(t.load, i.worker, ((get(t.load, i.worker) ?? 0) Add 1))

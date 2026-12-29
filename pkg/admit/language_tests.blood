@@ -49,7 +49,7 @@ test "a step rule is asked of an opening move too, from the record it opens with
 test "a walk keeps to the tries it is given, and says when they ran out" {
     provide { std.sys.Host } {
         let .Ok(a) = admit_spec(arena()?, 1, AdmitConfig { max_tries_per_record: 500, ..AdmitConfig.default() }) else { std.test.fail_msg("refused"); return }
-        assert a.advisories.any { line => line == "Match: the walk stopped after 500 tries." }
+        assert a.limits.any { line => line == "Match: the walk stopped after 500 tries." }
         assert a.proofs.all { p => !p.exhaustive && p.transitions_explored < 5_000 }
     }
 }
@@ -63,9 +63,9 @@ test "a walk over guards that take long stops by the steps they take, and one th
         let few = AdmitConfig { max_steps_per_record: 5_000_000, ..AdmitConfig.default() }
         let stopped = "Match: the walk stopped after 5000000 steps of its expressions."
         let .Ok(quick) = admit_spec(arena()?, 1, few) else { std.test.fail_msg("refused"); return }
-        assert !quick.advisories.contains(stopped)
+        assert !quick.limits.contains(stopped)
         let .Ok(a) = admit_spec(guarded, 1, few) else { std.test.fail_msg("refused"); return }
-        assert a.advisories.contains(stopped)
+        assert a.limits.contains(stopped)
 
         let endless = changed(guarded, "a + b + d >= 0", "N.all({ e => N.all({ f => a + b + d + e + f >= 0 }) })")
         assert admit_spec(endless, 1, AdmitConfig.default()) is .Err(.StepEvalError { move_name, .. }) && move_name == "open"

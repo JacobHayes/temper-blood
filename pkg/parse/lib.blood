@@ -6,9 +6,17 @@ pub fn version() -> str { "0.1.0" }
 @derive(Eq, Show)
 pub struct ParseError { pub line: u64, pub col: u64, pub message: str }
 
-/// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton.
-pub fn parse_spec(source: str, version: u64) -> Result<temper_ir.AppIr, ParseError> {
-    match parse_blood(source, version) {
+/// The way a source is read now. An automaton that was deployed under an earlier one keeps running as it was read
+/// then, so what a kernel reads otherwise than the one before it, it reads so only from this number on:
+/// 1. A line that only calls something is passed over, and a field that a move has set is read as it was before.
+/// 2. `self.log.push(x)` on a line changes the field and any other lone call is refused, a field is read as the move
+///    has set it, and a function with `mut self` and no `@temper.action` is refused whatever else stands above it.
+pub const EDITION: u64 = 2
+
+/// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton. `edition` is the way to
+/// read it: the newest for a source that comes in, and for one that is deployed the one it was admitted under.
+pub fn parse_spec(source: str, version: u64, edition: u64 = EDITION) -> Result<temper_ir.AppIr, ParseError> {
+    match parse_blood(source, version, edition) {
         // What can't even be read and names no record type was most often written in another form altogether.
         .Err(why) if !source.contains("temper.Entity") && why.message != NO_RECORD => .Err(ParseError { message: "${why.message}\n\n$NO_RECORD", ..why.clone() }),
         other => other,

@@ -21,6 +21,11 @@ pub fn format_admit_sheet(admitted: AdmittedApp) -> str {
     put_line(mut out, "Advisories")
     if admitted.advisories.is_empty() { put_line(mut out, "  None") }
     for a in admitted.advisories { put_line(mut out, "  $a") }
+    if !admitted.limits.is_empty() {
+        put_line(mut out, "")
+        put_line(mut out, "Where the checker stopped")
+        for a in admitted.limits { put_line(mut out, "  $a") }
+    }
     out
 }
 

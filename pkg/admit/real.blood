@@ -27,7 +27,7 @@ priv struct Sent { priv to: str, priv record: str, priv inputs: Vec<temper_ir.Fi
 /// Looks for a real run that breaks a rule of the records in `broken`, and gives their proofs over the
 /// real runs if there is none.
 priv fn prove_by_real_runs(
-    app: temper_ir.AppIr, broken: Vec<Counterexample>, config: AdmitConfig, mut kept: Vec<Kept>, mut advisories: Vec<str>,
+    app: temper_ir.AppIr, broken: Vec<Counterexample>, config: AdmitConfig, mut kept: Vec<Kept>, mut advisories: Notes,
 ) -> Vec<RecordProof> fails { AdmitError } {
     let known = Real {
         messages: Map.new(),
@@ -37,7 +37,7 @@ priv fn prove_by_real_runs(
     let involved = senders_to(app, [c.record_name.clone() for c in broken])
     let again = involved.clone()
     let proofs: Map<str, RecordProof> = Map.new()
-    let notes: Map<str, Vec<str>> = Map.new()
+    let notes: Map<str, Notes> = Map.new()
     let rounds: u64 = 0
     while !again.is_empty() && rounds < ROUNDS {
         rounds += 1
@@ -45,7 +45,7 @@ priv fn prove_by_real_runs(
         let real: Option<Real> = .Some(known.clone())
         for name in again {
             let .Some(rec) = app.find_record(name) else { continue }
-            let its: Vec<str> = []
+            let its = Notes {}
             proofs.insert(name.clone(), walk_record(app, rec, config, real, mut kept, mut its, mut sent)?)
             notes.insert(name.clone(), its)
         }
@@ -59,8 +59,11 @@ priv fn prove_by_real_runs(
         }
     }
     for c in broken {
-        advisories.push("${c.record_name}: the rule ${c.rule_name} would break if ${unsent_of(c)} came with what no run that was tried sends it. The server refuses a move that breaks a rule.")
-        for note in notes.get_cloned(c.record_name) ?? [] { advisories.push(note.clone()) }
+        advisories.fix.push("${c.record_name}: the rule ${c.rule_name} would break if ${unsent_of(c)} came with what no run that was tried sends it. The server refuses a move that breaks a rule.")
+        if notes.get_cloned(c.record_name) is .Some(its) {
+            advisories.fix.append_cloned(its.fix)
+            advisories.limits.append_cloned(its.limits)
+        }
     }
     let out: Vec<RecordProof> = []
     for c in broken { if proofs.lookup(c.record_name) is .Some(p) { out.push(p) } }

@@ -80,7 +80,8 @@ test "bloody_temper.blood is admitted with both of its records walked" {
         // Wave's progress is three numbers and three texts at once, too many mixes to try them all.
         assert !a.proofs[0].exhaustive
         assert a.proofs[1].exhaustive
-        assert a.advisories == [
+        assert a.advisories == []
+        assert a.limits == [
             "Wave: update_progress takes more mixes of input values than were tried."
             "Wave: ship takes more mixes of input values than were tried."
         ]
@@ -265,7 +266,9 @@ test "what no run reaches is advised, never refused" {
     assert p.exhaustive
     assert p.unreachable_statuses == ["Shredded"]
     assert p.unreachable_moves == ["shred"]
-    assert a.advisories == ["Note: no run reached the status Shredded.", "Note: no run could make the move shred."]
+    assert a.advisories.slice(0, 2) == ["Note: no run reached the status Shredded.", "Note: no run could make the move shred."]
+    // Nobody is permitted `shred` either, and that is said too.
+    assert a.advisories.len() == 3 && a.limits.is_empty()
     assert p.rules[0].checked_transitions == 0
     // Every rule was checked on something, the step rules on moves from a row that was there.
     for r in p.rules { assert (if r.kind is .Invariant { r.checked_states } else { r.checked_transitions }) > 0 }
@@ -281,7 +284,7 @@ test "an opening move no input gets through leaves every rule unchecked, and not
         assert !p.exhaustive
         assert p.rules.len() == 2
         assert p.rules.all { r => !r.is_checked() && !r.exhaustive }
-        assert a.advisories.contains("Show: no run that was tried opened a record, so nothing about it was checked. A guard may refuse every input.")
+        assert a.limits.contains("Show: no run that was tried opened a record, so nothing about it was checked. A guard may refuse every input.")
         let sheet = format_admit_sheet(a)
         assert !sheet.contains("Proved on")
         assert !sheet.contains("Held on")
@@ -303,7 +306,7 @@ test "a step rule is not proved where no record was moved on" {
         assert r.exhaustive == (r.kind is .Invariant)
         if r.kind is .StepRule {
             assert has_line(sheet, "    NOT CHECKED, no run got to it: ${r.name}. ${r.sentence}")
-            assert a.advisories.contains("Note: no run moved a record on, so the rule ${r.name} was not checked.")
+            assert a.limits.contains("Note: no run moved a record on, so the rule ${r.name} was not checked.")
         }
     }
 }
@@ -483,12 +486,12 @@ test "a walk cut short admits the automaton and says so" {
         let shallow = admit_spec(source, 1, AdmitConfig { max_depth: 1, ..AdmitConfig.default() })
         let .Ok(a) = shallow else { std.test.fail_msg("refused"); return }
         assert !a.proofs[0].exhaustive
-        assert a.advisories.contains("Show: the walk stopped at runs of 1 moves.")
+        assert a.limits.contains("Show: the walk stopped at runs of 1 moves.")
         let small = admit_spec(source, 1, AdmitConfig { max_states_per_record: 5, ..AdmitConfig.default() })
         let .Ok(b) = small else { std.test.fail_msg("refused"); return }
         assert b.proofs[0].states_explored == 5
         assert !b.proofs[0].rules[0].exhaustive
-        assert b.advisories.contains("Show: the walk stopped at 5 states.")
+        assert b.limits.contains("Show: the walk stopped at 5 states.")
         assert format_admit_sheet(b).contains("Bounded: ")
     }
 }
