@@ -67,7 +67,7 @@ priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
             "system/molten/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
             _ => Snapshot { position: 0, body: "null" },
         } },
-        .Pass { path, .. } => .Passed { status: if path == "/tenants/home/automatons/chores/tdata/Task" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
+        .Pass { path, .. } => .Passed { status: if path is "/tenants/home/automatons/chores/tdata/Task" | "/tenants/home/search?q=boat&top=5" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
         _ => .Refused { status: 404, body: "{}" },
     }
 }
@@ -195,10 +195,29 @@ test "a request goes on to Temper with the token it came with, whoever is in the
     }
 }
 
+test "a search of a tenant goes on to Temper with the token it came with" {
+    provide { std.sys.Host } {
+        let g = roled_gateway("")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[]" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let asked: Vec<(str, u64)> = [("GET /api/tenants/home/search?q=boat&top=5", 200), ("POST /api/tenants/home/search?q=boat&top=5", 405), ("GET /api/tenants/home/search/x", 404)]
+        for (line, status) in asked {
+            let fd = roled_call(g, "$line HTTP/1.1\r\nHost: home.test\r\nAuthorization: Bearer t\r\nContent-Length: 0\r\n\r\n")?
+            defer std.sys.Net.close_quiet(move fd)
+            let said = roled_turns(mut g, t, orders, done, fd, "}", 5_000)?.text
+            std.test.assert_eq(line, said.starts_with("HTTP/1.1 $status"), true)
+        }
+    }
+}
+
 /// What the gateway answers `who`, signed in, when they ask for their token for an automaton.
-priv fn roled_role(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, who: str, tenant: str, app: str) -> str needs { Loop } fails { std.sys.IoError, BadKey } {
+priv fn roled_role(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, who: str, tenant: str, app: str, more: str = "") -> str needs { Loop } fails { std.sys.IoError, BadKey } {
     let session = issuer()?.sign_for(who, "records/session", [], wall_ms() / 1_000, 600)
-    let body = "{\"tenant\":\"$tenant\",\"app\":\"$app\"}"
+    let body = "{\"tenant\":\"$tenant\",\"app\":\"$app\"$more}"
     let asking = roled_call(g, "POST /auth/token HTTP/1.1\r\nHost: gateway\r\nCookie: temper_session=$session\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
     defer std.sys.Net.close_quiet(move asking)
     roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
@@ -215,6 +234,13 @@ test "a person is given a token for an automaton of a tenant that they have a ro
         defer std.sync.Channel.release(move done)
         let given = roled_token_in(roled_role(mut g, t, orders, done, "p-1", "home", "chores")?)
         assert says_as(given, "tenant") == "\"home\"" && says_as(given, "only_automatons") == "[\"chores\"]" && says_as(given, "roles") == ""
+        // One for the whole tenant is for reading, and so is one for an automaton if that is asked for.
+        let all = roled_token_in(roled_role(mut g, t, orders, done, "p-1", "home", "", ",\"read_only\":true")?)
+        assert says_as(all, "tenant") == "\"home\"" && says_as(all, "only_automatons") == "" && says_as(all, "only_moves") == "[]" && says_as(all, "role") == "\"editor\""
+        let one = roled_token_in(roled_role(mut g, t, orders, done, "p-1", "home", "chores", ",\"read_only\":true")?)
+        assert says_as(one, "only_automatons") == "[\"chores\"]" && says_as(one, "only_moves") == "[]" && says_as(given, "only_moves") == ""
+        assert roled_role(mut g, t, orders, done, "p-1", "home", "")?.starts_with("HTTP/1.1 400")
+        assert roled_role(mut g, t, orders, done, "p-2", "home", "", ",\"read_only\":true")?.starts_with("HTTP/1.1 403")
         // Who has no role there gets none, and a role in one tenant is none in another that has the same name.
         assert roled_role(mut g, t, orders, done, "p-2", "home", "chores")?.starts_with("HTTP/1.1 403")
         assert roled_role(mut g, t, orders, done, "p-1", "work", "chores")?.starts_with("HTTP/1.1 403")

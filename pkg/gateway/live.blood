@@ -226,7 +226,7 @@ priv fn Gateway.signed_in(g: Gateway, r: Request) -> Option<str> needs { std.sys
     g.issuer.verify(said["Bearer ".len()..said.len()], wall_ms() / 1_000)
 }
 
-/// Start on a request to `/api/automatons`, `/api/tenants/<tenant>/automatons` or `/api/authorize`. False if this is no such request.
+/// Start on a request to `/api/automatons`, `/api/tenants/<tenant>/automatons`, `/api/tenants/<tenant>/search` or `/api/authorize`. False if this is no such request.
 fn Gateway.serve_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { Loop } {
     if parts.len() == 3 && parts[1] == "api" && parts[2] == "authorize" {
         if r.method == "POST" {
@@ -240,6 +240,14 @@ fn Gateway.serve_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> boo
         if r.method == "GET" { g.list(i, r, "/tenants/${parts[3]}/status"); return true }
         let answer: Option<Answer> = if r.method == "POST" { g.construct(i, r, "/tenants/${parts[3]}/automatons") } else { .Some(Answer.refuse(405, "this path takes GET or POST")) }
         if answer is .Some(said) { g.reply_to(g.conns[i].token, said, r.keep_alive) }
+        return true
+    }
+    if parts.len() == 5 && parts[1] == "api" && parts[2] == "tenants" && parts[4] == "search" && is_id(parts[3]) {
+        if r.method == "GET" {
+            g.pass(i, r, "/tenants/${parts[3]}/search", false)
+        } else {
+            g.reply_to(g.conns[i].token, Answer.refuse(405, "this path takes GET"), r.keep_alive)
+        }
         return true
     }
     if parts.len() < 3 || parts[1] != "api" || parts[2] != "automatons" { return false }

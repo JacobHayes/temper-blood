@@ -116,8 +116,9 @@ fn Gateway.own_token(mut g: Gateway, now_secs: u64) -> str {
     g.own_token.clone()
 }
 
+/// Without `app` it is for every automaton of the tenant, and then it has to be `read_only`.
 @derive(std.Json)
-priv struct TokenAsk { tenant: str = "", app: str = "" }
+pub struct TokenAsk { tenant: str = "", app: str = "", read_only: bool = false }
 
 @derive(std.Json)
 priv struct DeviceAsk { id: str = "", code: str = "" }
@@ -185,9 +186,9 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             let .Some(subject) = known else { g.reply_to(conn, Answer.refuse(401, "sign in first"), r.keep_alive); return }
             let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
             let ask: TokenAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => TokenAsk {} }
-            if !is_id(ask.tenant) || !is_id(ask.app) { g.reply_to(conn, Answer.refuse(400, "the body should name an automaton in `app`, and its tenant in `tenant`"), r.keep_alive); return }
+            if !is_id(ask.tenant) || !(is_id(ask.app) || ask.app.is_empty() && ask.read_only) { g.reply_to(conn, Answer.refuse(400, "the body should name an automaton in `app`, and its tenant in `tenant`. One that names none should be `read_only`"), r.keep_alive); return }
             g.conns[i].waiting = true
-            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, app: ask.app.clone(), tenant: ask.tenant.clone() })
+            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, ask: ask.clone() })
         },
         "agent" => {
             let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
@@ -260,18 +261,22 @@ priv fn Gateway.ask_members(mut g: Gateway, rule: RolesRule, tenant: str, move w
     g.ask(.Read { key, token: g.own_token(wall_ms() / 1_000), beyond: .None, patience_ms: 0 }, why)
 }
 
-/// Temper has said who is in the tenant. Give the person a token with their role, for that automaton alone.
-fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, app: str, tenant: str, reply: Reply) needs { std.sys.Clock } {
+/// Temper has said who is in the tenant. Give the person a token with their role, for that automaton
+/// alone, or for all of them if it makes no moves.
+fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, ask: TokenAsk, reply: Reply) needs { std.sys.Clock } {
     let .Some(rule) = g.config.sessions.roles.clone() else { return }
     let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this tenant"), keep_alive); return }
     let .Some(role) = role_in(rule, snapshot, subject) else { g.reply_to(conn, Answer.refuse(403, "you have no role in this tenant"), keep_alive); return }
     let now = wall_ms() / 1_000
     let secs = g.config.sessions.token_secs
-    let token = g.issuer.sign_for(subject, g.config.realm.audience, [("tenant", std.json.encode(tenant)), ("only_automatons", "[${std.json.encode(app)}]"), ("role", std.json.encode(role))], now, secs)
+    let says: Vec<(str, str)> = [("tenant", std.json.encode(ask.tenant)), ("role", std.json.encode(role))]
+    if !ask.app.is_empty() { says.push(("only_automatons", "[${std.json.encode(ask.app)}]")) }
+    if ask.read_only { says.push(("only_moves", "[]")) }
+    let token = g.issuer.sign_for(subject, g.config.realm.audience, says, now, secs)
     g.reply_to(conn, Answer.json(200, object([
         ("subject", std.json.encode(subject)),
-        ("app", std.json.encode(app)),
-        ("tenant", std.json.encode(tenant)),
+        ("app", if ask.app.is_empty() { "null" } else { std.json.encode(ask.app) }),
+        ("tenant", std.json.encode(ask.tenant)),
         ("role", std.json.encode(role)),
         ("token", std.json.encode(token)),
         ("expiresAt", "${(now + secs) * 1_000}"),

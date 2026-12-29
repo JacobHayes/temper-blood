@@ -72,7 +72,7 @@ priv enum Why {
     /// To answer a request with what Temper says. After one that `changes` something, look again.
     Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool },
     /// To know who is in a tenant, for a token of a person's or of their agent's.
-    RoleTenant { conn: u64, keep_alive: bool, subject: str, app: str, tenant: str },
+    RoleTenant { conn: u64, keep_alive: bool, subject: str, ask: TokenAsk },
     AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
     /// To know whose the record behind an agent's key is.
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
@@ -578,7 +578,7 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, found),
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, found),
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
-        .RoleTenant { conn, keep_alive, subject, app, tenant } => g.role_tenant(conn, keep_alive, subject, app, tenant, found),
+        .RoleTenant { conn, keep_alive, subject, ask } => g.role_tenant(conn, keep_alive, subject, ask, found),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
     }
 }
