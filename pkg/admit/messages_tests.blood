@@ -1,0 +1,69 @@
+/// Moves that a message makes, and who else could make them.
+namespace temper_admit
+
+priv const KEYS: str = r#"
+@temper.automaton(name: "keys", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Forge moves [found, approve_key]")
+@temper.statement("permit role(owner) on Key moves [make]")
+@temper.statement("@WHO@ on Key moves [approve]")
+
+pub enum ForgeState { Open }
+
+@derive(temper.Entity)
+pub struct Forge { pub state: ForgeState }
+
+@derive(temper.Transitions)
+impl Forge {
+    @temper.action
+    pub fn found() -> Forge { Forge { state: ForgeState.Open } }
+
+    @temper.action
+    pub fn approve_key(mut self, key: temper.Id<Key>) { temper.send(Key, key, "approve", {}) }
+}
+
+pub enum KeyState { Asked, Good }
+
+@derive(temper.Entity)
+pub struct Key { pub state: KeyState, pub forge: String }
+
+@derive(temper.Transitions)
+impl Key {
+    @temper.action
+    pub fn make(forge: String) -> Key { Key { state: KeyState.Asked, forge: forge } }
+
+    @temper.action
+    pub fn approve(mut self, ctx: temper.Context) {
+        @GUARD@
+        self.state = KeyState.Good
+    }
+}
+"#
+
+priv fn keys_admitted(who: str, guard: str) -> AdmittedApp needs { std.test.Asserts } fails { AdmitError } {
+    match admit_spec(KEYS.replace("@WHO@", who).replace("@GUARD@", guard), 1, AdmitConfig.default()) { .Ok(a) => a.clone(), .Err(e) => { std.test.fail_msg("$guard: ${std.text.show(e)}"); fail e.clone() } }
+}
+
+priv const FROM_ITS_FORGE: str = "if !ctx.by_message() || as_text(ctx.sender()) != self.forge { fail \"Only its own forge.\" }"
+
+priv fn keys_told(a: AdmittedApp) -> bool { a.advisories.any { line => line.contains("permit itself on Key moves [approve]") } }
+
+test "whoever lets any automaton make a move that another one's message could is told, unless the move sees to it" {
+    // The id of a record is no proof of whose record it is.
+    assert keys_told(keys_admitted("permit automaton", FROM_ITS_FORGE)?)
+    assert keys_told(keys_admitted("permit automaton", "if false { fail \"No.\" }")?)
+    for guard in ["if !ctx.by_timer() { fail \"No.\" }", "if ctx.by_message() { fail \"No.\" }", "if ctx.sender_automaton() != \"keys\" { fail \"No.\" }"] {
+        std.test.assert_eq(guard, keys_told(keys_admitted("permit automaton", guard)?), false)
+    }
+    for who in ["permit itself", "permit automaton(keys)", "permit automaton(other)"] { std.test.assert_eq(who, keys_told(keys_admitted(who, FROM_ITS_FORGE)?), false) }
+}
+
+test "`itself` is the automaton whose source says it, by whichever name" {
+    let a = keys_admitted("permit itself", FROM_ITS_FORGE)?
+    assert a.app.statements.any { s => s.who == .CallerAppNamed("keys") }
+    let copy = temper_parse.parse_spec(temper_parse.renamed(KEYS.replace("@WHO@", "permit itself").replace("@GUARD@", FROM_ITS_FORGE), "copy")?, 1)?
+    assert copy.statements.any { s => s.who == .CallerAppNamed("copy") } && !copy.statements.any { s => s.who == .CallerAppNamed("keys") }
+    // A rule put on a running automaton names it.
+    assert temper_parse.parse_statement("forbid itself on Key moves [approve]").is_err()
+}

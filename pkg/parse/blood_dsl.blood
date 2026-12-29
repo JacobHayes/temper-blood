@@ -105,6 +105,8 @@ priv struct BsParser {
     priv at: u64 = 0,
     priv pool: temper_ir.ExprPool,
     priv level: u64 = 0,
+    /// What `itself` names, or nothing where no automaton speaks for itself.
+    priv own: str = "",
 }
 
 fn BsParser.descend(mut p: BsParser) fails { ParseError } {
@@ -220,10 +222,11 @@ priv fn bs_parse_str_list(mut p: BsParser) -> Vec<str> fails { ParseError } {
     out
 }
 
-/// One statement by itself, as live temporal policy rules and `@temper.policy_stmt(...)` use them.
-pub fn parse_statement(source: str) -> Result<temper_ir.PolicyStmt, ParseError> {
+/// One statement by itself, as live temporal policy rules and `@temper.policy_stmt(...)` use them. `own` is the name of
+/// the automaton whose source says it, which `itself` stands for there.
+pub fn parse_statement(source: str, own: str = "") -> Result<temper_ir.PolicyStmt, ParseError> {
     try {
-        let p = BsParser { toks: bs_lex(source)?, pool: temper_ir.ExprPool.new() }
+        let p = BsParser { toks: bs_lex(source)?, pool: temper_ir.ExprPool.new(), own: own.clone() }
         let stmt = bs_parse_policy_stmt(mut p)?
         p.skip_sep()
         if p.peek().kind != .End { fail wrong(p.peek().pos, "the statement goes on after its end, at `${p.peek().text}`") }
@@ -412,6 +415,11 @@ priv fn bs_parse_who(mut p: BsParser) -> temper_ir.Who fails { ParseError } {
             let name = if p.peek().kind == .Text { p.expect_text()? } else { p.expect_ident()? }
             p.expect_sign(")")?
             .CallerAppNamed(name)
+        },
+        // What the automaton does by itself, whatever it is called: a copy of it means the copy.
+        "itself" => {
+            if p.own.is_empty() { fail wrong(p.peek().pos, "`itself` is for an automaton's own source. Say `automaton(<its name>)` here") }
+            .CallerAppNamed(p.own.clone())
         },
         "platform" | "CallerPlatform" => .CallerPlatform,
         "hook" | "CallerHook" => .CallerHook,

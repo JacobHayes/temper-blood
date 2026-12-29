@@ -430,7 +430,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
     for a in policy_stmt_attrs {
         let .Some(v) = battr_first_pos(a) else { fail wrong(a.pos, "`@temper.policy_stmt` expects a statement string") }
         let .Some(raw) = bval_as_str(v) else { fail wrong(a.pos, "`@temper.policy_stmt` expects a string literal") }
-        let stmt = parse_statement(raw) catch { e => fail ParseError { line: a.pos.line, col: a.pos.col, message: e.message } }
+        let stmt = parse_statement(raw, app_name) catch { e => fail ParseError { line: a.pos.line, col: a.pos.col, message: e.message } }
         match stmt.who {
             .HasRole(r) => if !l.explicit_roles { l.ensure_role(r) },
             .InGroup(g) => l.ensure_group(g),

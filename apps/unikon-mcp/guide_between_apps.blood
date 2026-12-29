@@ -16,8 +16,9 @@ temper.send_app(tally, Tally, id, "hear", { what: what }, applied: "told_it", fa
 ```
 
 - The import lists every move you send. A move that is not listed, or that the other app does not have, is refused when you deploy.
-- `applied` and `failed` are moves of your own record that hear what came of it. Your policy needs `permit automaton on <Record> moves [told_it, not_told]`. Give the `failed` move `why: String` and `code: String` to keep the other app's reason and code on your record.
+- `applied` and `failed` are moves of your own record that hear what came of it. Your policy needs `permit itself on <Record> moves [told_it, not_told]`: `itself` is your own app and no other, and a copy of your app under another name means the copy. Give the `failed` move `why: String` and `code: String` to keep the other app's reason and code on your record.
 - The other app's policy has to let your app make the move: `permit automaton(<your app>) on Tally moves [hear]`. `permit automaton` without a name lets every app of the same tenant.
+- Admission advises you of each `permit automaton` that another app's message could use. Write `permit itself` for what only your own timers, answers and messages make, and a name for what another app sends. Keep the bare form only for a move that any app may make, and let that move read `ctx.sender_automaton()`: the id in `ctx.sender()` alone proves nothing, since another app's record may have the same id.
 - The move over there is made as your app, not as the person whose move set it off. In that move `ctx.sender_automaton()` is your app's name and `ctx.sender()` the id of your record; `ctx.user()` fails.
 - Who began it comes with the message, and the node says it, not your app: in the move over there `ctx.origin_user()` is the person whose move set it all off (`Option<User>`, `None` if nobody did), `ctx.origin_agent()` their agent's name and `ctx.origin_agent_kind()` its kind (`""` if no agent made that move). It is the same through any number of apps, in the timers and effects those moves set going and in the moves that hear of them, and after a restart. So inputs named `by` and `agent` are not needed any more, and a sender cannot say somebody else. It is a name to show and to keep: it gives the move no rights, and a policy's predicate may not read it.
 - To change the other app later without breaking yours, its author sees `BrokenImports` when a version takes away what you import.
@@ -59,9 +60,9 @@ temper.take_grant(to, members(members))
 
 A timer, a message to another record and the answer to an effect are done as the person whose move set them off, with what that person holds when they happen, not when they were set off. If they lost the role meanwhile the move is refused and the node's troubles say so. So:
 
-- A move that only a timer or an effect answer should make needs a guard (`if !ctx.by_timer() { fail "..." }`) and a permit for the role of whoever arms it, or `permit automaton on <Record> moves [...]` so that it goes on whoever armed it.
+- A move that only a timer or an effect answer should make needs a guard (`if !ctx.by_timer() { fail "..." }`) and a permit for the role of whoever arms it, or `permit itself on <Record> moves [...]` so that it goes on whoever armed it.
 - For work that must go on whoever leaves, permit the automaton itself rather than a role.
-- To show that a firing was refused, name a move for it: `@temper.timer(name: "t", action: "run", refused: "missed")` with `permit automaton on <Record> moves [missed]`. `missed` is made by the app when `run` was refused, and can count it or set a status. Give it `why: String` and `code: String` to keep the reason on the record. No second timer is needed.
+- To show that a firing was refused, name a move for it: `@temper.timer(name: "t", action: "run", refused: "missed")` with `permit itself on <Record> moves [missed]`. `missed` is made by the app when `run` was refused, and can count it or set a status. Give it `why: String` and `code: String` to keep the reason on the record. No second timer is needed.
 
 ## Secrets
 

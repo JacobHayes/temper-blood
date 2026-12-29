@@ -178,6 +178,26 @@ priv fn parents_first(app: temper_ir.AppIr) -> Vec<temper_ir.RecordIr> {
     out
 }
 
+/// Where the policy lets any automaton do what another one could: a move that a message from anywhere could make, and
+/// what whoever listens is told.
+priv fn open_permits(app: temper_ir.AppIr) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in app.statements {
+        if !(s.decide is .Permit && s.who is .CallerApp) { continue }
+        match s.what {
+            .MovesOf { record, moves } => {
+                let .Some(rec) = app.find_record(record) else { continue }
+                let open = std.text.join(open_to_messages(app, rec, moves), ", ")
+                if open.is_empty() { continue }
+                out.push("$record: `permit automaton` lets any other automaton that can send here make [$open], as well as this one. For moves that only this automaton's own timers, answers and messages make, write `permit itself on $record moves [$open]`. For what another one sends, name it: `permit automaton(<its name>) on $record moves [...]`.")
+            },
+            .ReadsOf { record, .. } => out.push("$record: `permit automaton` lets any other automaton listen to its moves. Name the one that does: `permit automaton(<its name>) on $record read [...]`."),
+            _ => {},
+        }
+    }
+    out
+}
+
 priv fn admit(app: temper_ir.AppIr, config: AdmitConfig) -> AdmittedApp fails { AdmitError } {
     check_still(app)?
     let proofs: Vec<RecordProof> = []
@@ -201,6 +221,7 @@ priv fn admit(app: temper_ir.AppIr, config: AdmitConfig) -> AdmittedApp fails { 
     for (record, name) in temper_policy.unpermitted_moves(app) {
         advisories.fix.push("$record: no policy statement permits the move `$name`, so nobody can make it. Add `permit role(<role>) on $record moves [$name]`, or `permit automaton on $record moves [$name]` if only a timer or a message makes it.")
     }
+    advisories.fix.append_cloned(open_permits(app))
     AdmittedApp {
         app: app.clone(),
         bundle_hash: temper_ir.bundle_hash(app),

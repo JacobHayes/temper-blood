@@ -28,6 +28,8 @@ priv struct Reads {
     priv caller_type: bool,
     priv caller_person: bool,
     priv sender: bool,
+    /// Whether it asks which automaton sent the message.
+    priv sender_app: bool,
     priv clock: bool,
 }
 
@@ -43,6 +45,7 @@ priv fn no_reads() -> Reads {
         caller_type: false,
         caller_person: false,
         sender: false,
+        sender_app: false,
         clock: false,
     }
 }
@@ -61,7 +64,8 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .InputField(name) => { reads.inputs.insert(name.clone()) },
             .RowStatus | .OldStatus | .NewStatus | .CtxOwnId | .CtxMintedId | .CtxOrigin(_) => {},
             .CtxActingFor | .CtxUser => { reads.caller_person = true },
-            .CtxSender | .CtxSenderApp => { reads.sender = true },
+            .CtxSender => { reads.sender = true },
+            .CtxSenderApp => { reads.sender = true; reads.sender_app = true },
             .CtxNow => { reads.clock = true },
             .CtxCauseIs(cause) => reads.causes.push(cause),
             .CtxIsPerson | .CtxIsAgent | .CtxAgentName => { reads.caller_type = true },
@@ -363,6 +367,19 @@ priv fn callers_for(reads: Reads, rules: Reads, times: Vec<i64>, every_cause: bo
                 for sender in senders { out.push(temper_ir.Ctx { sender: sender.clone(), ..ctx.clone() }) }
             }
         }
+    }
+    out
+}
+
+/// The moves of `rec` among `moves` that another automaton's message could make, as far as the move itself says: none of
+/// its guards turns such a message away whoever sends it, and it never asks which automaton did.
+priv fn open_to_messages(app: temper_ir.AppIr, rec: temper_ir.RecordIr, moves: Vec<str>) -> Vec<str> {
+    let all = Set.new<str>()
+    for f in rec.fields { all.insert(f.name.clone()) }
+    let from = temper_ir.Ctx { principal: .App("another"), roles: [], groups: [], now_ms: NOW_MS, cause: .ByMessage, own_id: "id1", sender: "id2" }
+    let out: Vec<str> = []
+    for mv in rec.moves {
+        if moves.contains(mv.name) && !reads_of_move(app.exprs, mv, all, [], Set.new<str>()).sender_app && !turned_away(app.exprs, mv, from) { out.push(mv.name.clone()) }
     }
     out
 }
