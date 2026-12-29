@@ -21,6 +21,13 @@ pub fn is_tenant(text: str) -> bool {
     !text.is_empty() && text.len() <= TENANT_MAX && b[0] != '-' && b[0] != '_' && b.all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
 }
 
+/// Whether a new automaton can have this for its name: small letters, digits and `_`, with a letter first, and no more of
+/// them than a tenant's id has. An automaton is a file of its name, and `Lunch` and `lunch` are one file on some disks.
+pub fn is_automaton_name(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    !text.is_empty() && text.len() <= TENANT_MAX && b[0] >= 'a' && b[0] <= 'z' && b.all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' }
+}
+
 /// The address as one text, `<tenant>/<name>`. Neither part has a slash in it.
 pub fn Address.text(a: Address) -> str { "${a.tenant}/${a.name}" }
 

@@ -334,6 +334,8 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     let admit_ms = ms_since(start)
     let its = admitted.app
     if p.old is .Some(old) && its.name != old.name { return .Err(Answer.refuse(422, "the source is of the automaton `${its.name}`, not of `${old.name}`")) }
+    // One that is there keeps the name it has.
+    if p.old.is_none() && !(p.came is .AsBundle { .. }) && !temper_sqldb.is_automaton_name(its.name) { return .Err(bad_name(422, its.name, "source")) }
     // What an automaton sends to another and hears of it, it does for whoever deployed it. One whose token is for some
     // automatons alone deploys none that sends to any other or listens to one, new or as the next version, whoever
     // deployed the one before.

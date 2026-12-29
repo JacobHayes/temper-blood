@@ -386,7 +386,7 @@ Without either the caller is named by `X-Caller-Role` and `X-Caller-Group` (seve
 
 ### Tenants
 
-An automaton is `<tenant>/<name>`. Two tenants may each have a `lunch`, and nothing of the one is the other's: not its records, versions, pages, keys, grants, timers or sockets, which are kept in a file or a schema of their own. A tenant's name is up to 64 small letters, digits, `-` and `_`, and starts with a letter or a digit. It is made by the first automaton that is deployed there, except on a node that is run for tenants.
+An automaton is `<tenant>/<name>`. The name of a new one is up to 64 small letters, digits and `_`, with a letter first, and any other is refused with `bad_name`. Two tenants may each have a `lunch`, and nothing of the one is the other's: not its records, versions, pages, keys, grants, timers or sockets, which are kept in a file or a schema of their own. A tenant's name is up to 64 small letters, digits, `-` and `_`, and starts with a letter or a digit. It is made by the first automaton that is deployed there, except on a node that is run for tenants.
 
 A source, a grant and a token name an automaton as its own tenant does: `lunch` is the one in the same tenant. No word names one of another tenant, so nothing has to be checked when a message leaves or comes.
 

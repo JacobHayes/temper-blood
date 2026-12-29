@@ -152,6 +152,21 @@ test "an automaton writes to those of its own tenant and to those of the system 
     }
 }
 
+test "a new automaton has a name that every disk, page and list can tell from the others, or its maker is told what one is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let long: str = std.text.join(["x" for _ in 0..64], "")
+        for name in ["pen", "pen_2", "constructor", "system", long.clone()] { std.test.assert_eq(name, a.admit("t1", cards(name, "pen")).status, 200) }
+        for name in ["Pen", "pEn", "_pen", "2pens", "${long}x"] {
+            let told = a.admit("t1", cards(name, "pen"))
+            std.test.assert_eq(name, (told.status, a.stores.standing(addressed("t1", name))?.is_some()), (422, false))
+            assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/pen/replicate", OWNER, "{\"new_name\":\"$name\"}")).status == 400
+        }
+    }
+}
+
 test "a policy names an automaton of the system tenant, and not one of its own tenant that has the same name" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()

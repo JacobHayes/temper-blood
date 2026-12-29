@@ -76,7 +76,8 @@ priv fn Engine.replicate_once(mut e: Engine, app: temper_sqldb.Address, new_name
     let i = e.load(app)?
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(answer) { fail Turned { answer } }
     let .Some(row) = e.stores.find(app)? else { fail Turned { answer: no_automaton(app) } }
-    let bad = coded(400, "bad_name", "an automaton can't be called `$new_name`", "new_name")
+    let bad = bad_name(400, new_name, "new_name")
+    if !temper_sqldb.is_automaton_name(new_name) { fail Turned { answer: bad } }
     let source = match temper_parse.renamed(row.spec_source, new_name) { .Ok(text) => text.clone(), .Err(_) => fail Turned { answer: bad } }
     let .Ok(copied) = temper_parse.parse_spec(source, 1) else { fail Turned { answer: bad } }
     let into = tenant ?? row.tenant
@@ -84,6 +85,11 @@ priv fn Engine.replicate_once(mut e: Engine, app: temper_sqldb.Address, new_name
     // Asked again when it is deployed.
     if e.stores.standing(addressed(into, new_name))?.is_some() { fail Turned { answer: name_taken(new_name) } }
     Proposal { surface: e.stores.surface(app)?, pages: e.stores.whole_pages(app)?, is_copy: true, ..e.propose(source, held_modules(row.modules), into, caller) }
+}
+
+/// What whoever picks a name for a new automaton is told when it can't have that one.
+fn bad_name(status: u64, name: str, field: str) -> Answer {
+    coded(status, "bad_name", "an automaton can't be called `$name`: a name is up to ${temper_sqldb.TENANT_MAX} small letters, digits and _, with a letter first. Pick another", field)
 }
 
 priv fn name_taken(name: str) -> Answer { Answer.refuse(409, "the name $name is taken") }
