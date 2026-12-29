@@ -98,8 +98,9 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
                 c.sessions.roles = .Some(RolesRule { kind, members: p[0].clone() })
             },
             "--agent-key" => {
-                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<who field>", 1)?
-                c.sessions.keys = .Some(KeyRule { kind, who: p[0].clone() })
+                let shape = "<name>/<Record>=<who field>[,<tenant field>]"
+                let (kind, p) = kind_and_parts(flag, value, shape, if value.contains(",") { 2 } else { 1 })?
+                c.sessions.keys = .Some(KeyRule { kind, who: p[0].clone(), tenant: if p.len() == 2 { .Some(p[1].clone()) } else { .None } })
             },
             "--agent-key-wide" => {
                 let parts = value.split(",")

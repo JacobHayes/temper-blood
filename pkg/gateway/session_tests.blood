@@ -345,6 +345,47 @@ priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Or
     roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
 }
 
+test "a key is given only for the tenant that its record names, where the gateway is told which field says so" {
+    provide { std.sys.Host } {
+        let g = roled_gateway(" --agent-key system/molten/AgentKey=who,forge --agent-key-wide wide,approved_by")?
+        defer Gateway.close(move g)
+        let approved = ",\"wide\":true,\"approved_by\":\"p-9\""
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        for apps in ["", "[\"chores\"]"] {
+            // Approved in another tenant is not approved here, though they are in both.
+            for other in ["$approved,\"forge\":\"work\"", "$approved,\"forge\":null", approved.clone()] {
+                t.key_more = other.clone()
+                std.test.assert_eq("$apps with $other", roled_key(mut g, t, orders, done, "p-1", apps)?.starts_with("HTTP/1.1 403"), true)
+            }
+            t.key_more = "$approved,\"forge\":\"home\""
+            let key = roled_key_in(roled_key(mut g, t, orders, done, "p-1", apps)?)
+            assert !key.is_empty() && !roled_key_in(roled_renew(mut g, t, orders, done, key)?).is_empty()
+        }
+    }
+}
+
+test "whatever comes from Temper is sent as a page of no address, by each path that has pages" {
+    provide { std.sys.Host } {
+        let g = roled_gateway(" --sandbox-pages")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[]" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        for path in ["/apps/chores/ui/", "/apps/chores/pages/widget", "/api/automatons/chores/surface", "/api/automatons/chores/surfaces/widget", "/api/automatons/chores/tdata/Task"] {
+            let fd = roled_call(g, "GET $path HTTP/1.1\r\nHost: home.test\r\n\r\n")?
+            defer std.sys.Net.close_quiet(move fd)
+            let answer = roled_turns(mut g, t, orders, done, fd, "\"passed\"", 5_000)?.text
+            std.test.assert_eq("$path: $answer", answer.contains("\"passed\"") && answer.contains("Content-Security-Policy: sandbox "), true)
+        }
+    }
+}
+
 test "a key may be left for a code, which fetches it once and holds nothing itself" {
     provide { std.sys.Host } {
         let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?

@@ -161,7 +161,7 @@ priv fn Gateway.take_status(mut g: Gateway, status: Status) needs { std.sys.Cloc
 /// named pages, which are at `pages/<page>` under its path. False if this is no such request.
 fn Gateway.serve_surface(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { Loop } {
     if r.method == "GET" && parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "pages" && is_id(parts[4]) && !parts[4].contains(".") && g.known_as(parts[2]) is .Some(name) {
-        g.pass_as(i, Request { query: "", ..r.clone() }, "${g.temper_path(name)}/surfaces/${parts[4]}", false, true)
+        g.pass(i, Request { query: "", ..r.clone() }, "${g.temper_path(name)}/surfaces/${parts[4]}", false)
         return true
     }
     if r.method != "GET" || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "ui" || g.ui_dir(parts[2]).is_some() { return false }
@@ -169,7 +169,7 @@ fn Gateway.serve_surface(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) ->
     // It is one file, which draws whatever paths it has.
     if parts[parts.len() - 1].contains(".") { return false }
     // What the address has after a `?` is for the page's own code, and no business of Temper's.
-    g.pass_as(i, Request { query: "", ..r.clone() }, "${g.temper_path(name)}/surface", false, true)
+    g.pass(i, Request { query: "", ..r.clone() }, "${g.temper_path(name)}/surface", false)
     true
 }
 
@@ -186,10 +186,10 @@ priv fn passed_on(r: Request) -> Vec<(str, str)> {
 /// gateway's address to the browser, so it reads nothing that the pages of that address keep and sends no cookie.
 priv const SANDBOX: (str, str) = ("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-modals allow-popups")
 
-/// The headers that an answer of Temper's is sent on with. A page that Temper keeps is kept apart from this address
-/// if `--sandbox-pages` says so.
-fn Gateway.headers_for(g: Gateway, is_page: bool) -> Vec<(str, str)> {
-    if is_page && g.config.sandbox_pages { [("Cache-Control", "no-store"), SANDBOX.clone()] } else { [("Cache-Control", "no-store")] }
+/// The headers that an answer of Temper's is sent on with. If `--sandbox-pages` says so, each is kept apart from this
+/// address, whatever path it came by: a page may be among them, and to anything else the header says nothing.
+fn Gateway.headers_for(g: Gateway) -> Vec<(str, str)> {
+    if g.config.sandbox_pages { [("Cache-Control", "no-store"), SANDBOX.clone()] } else { [("Cache-Control", "no-store")] }
 }
 
 /// Answer a request with what Temper said to it.
@@ -313,15 +313,13 @@ priv fn asked_at(path: str, query: str, may_hold: bool) -> str {
     if whole.is_empty() { path.clone() } else { "$path?$whole" }
 }
 
-priv fn Gateway.pass(mut g: Gateway, i: u64, r: Request, path: str, changes: bool) needs { std.sys.Clock } { g.pass_as(i, r, path, changes, false) }
-
-priv fn Gateway.pass_as(mut g: Gateway, i: u64, r: Request, path: str, changes: bool, is_page: bool) needs { std.sys.Clock } {
+priv fn Gateway.pass(mut g: Gateway, i: u64, r: Request, path: str, changes: bool) needs { std.sys.Clock } {
     g.conns[i].waiting = true
     let may_wait = path.ends_with("/tdata/$$events")
     let is_held = r.method == "GET" && may_wait && g.held < HELD_MAX
     if is_held { g.held += 1 }
     let whole = asked_at(path, r.query, is_held || !may_wait)
-    g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, is_page, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
+    g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
 }
 
 /// Have Temper deploy a new automaton, as whoever asks. Only with `--dev-constructor-token` does someone this gateway

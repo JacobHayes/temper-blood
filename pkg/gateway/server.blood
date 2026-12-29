@@ -69,9 +69,8 @@ priv enum Why {
     Board { conn: u64, board: u64, slug: str },
     /// To know which automatons there are.
     Look { is_held: bool },
-    /// To answer a request with what Temper says. After one that `changes` something, look again. With `is_page`
-    /// the answer is a page that Temper keeps.
-    Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool, is_page: bool },
+    /// To answer a request with what Temper says. After one that `changes` something, look again.
+    Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool },
     /// To know who is in a tenant, for a token of a person's or of their agent's.
     RoleTenant { conn: u64, keep_alive: bool, subject: str, app: str, tenant: str },
     AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
@@ -563,17 +562,17 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
             g.conns[i].answer(answer, true)
         },
         .Look { is_held } => { if is_held { g.held -= 1 }; g.has_looked(reply) },
-        .Pass { conn, keep_alive, changes, is_held, is_page } => {
+        .Pass { conn, keep_alive, changes, is_held } => {
             if is_held { g.held -= 1 }
             if changes && reply is .Passed { status, .. } && status < 300 { g.look_soon() }
-            g.hand_back(conn, keep_alive, reply, g.headers_for(is_page))
+            g.hand_back(conn, keep_alive, reply, g.headers_for())
         },
         .List { conn, keep_alive, is_held } => {
             if is_held { g.held -= 1 }
             if reply is .Passed { status: 200, body, .. } && Status.read(body) is .Some(status) {
                 g.reply_to(conn, Answer.json(200, g.list_json(status)), keep_alive)
             } else {
-                g.hand_back(conn, keep_alive, reply, g.headers_for(false))
+                g.hand_back(conn, keep_alive, reply, g.headers_for())
             }
         },
         .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, found),
@@ -1041,10 +1040,10 @@ priv fn Gateway.learn(mut g: Gateway, key: Key, l: Lesson, s: Snapshot) -> Optio
 
 // ---- Frames that no record keeps
 
-/// Who may have a frame of this socket's. One about a record that the socket has not been shown goes to
-/// nobody.
+/// Who may have a frame of this socket's. One about a record that the socket has not been shown, or that is not
+/// there for it, goes to nobody.
 priv fn Gateway.verdict(g: Gateway, k: u64, key: Key, channel: str) -> Verdict {
-    if !g.sockets[k].subs.any({ sub => sub.key == key && sub.sent.is_some() }) { return .Drop }
+    if !g.sockets[k].subs.any({ sub => sub.key == key && sub.is_there }) { return .Drop }
     let subject = g.sockets[k].subject
     g.config.rules.judge(kind_of(key), channel, Person { subject: subject.clone(), player: g.player_of(key.app, subject) }, g.body_of(key))
 }
@@ -1059,7 +1058,7 @@ priv fn Gateway.relay(mut g: Gateway, k: u64, key: Key, channel: str, data: str)
     let text = ephemeral_text(target_of(key), channel, from, data)
     let to: Vec<u64> = []
     for o in g.sockets {
-        if o.at == sender || !o.subs.any({ sub => sub.key == key && sub.sent.is_some() }) { continue }
+        if o.at == sender || !o.subs.any({ sub => sub.key == key && sub.is_there }) { continue }
         if only is .Some(players) && !players.contains(g.player_of(key.app, o.subject)) { continue }
         to.push(o.at)
     }

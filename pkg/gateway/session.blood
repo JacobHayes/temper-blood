@@ -17,9 +17,10 @@ pub struct RolesRule { pub kind: Kind, pub members: str }
 @derive(Eq, Show)
 pub struct DeviceRule { pub kind: Kind, pub name: str, pub who: str }
 
-/// The type of record that stands for an agent's key, and the field that says whose key it is while it is good.
+/// The type of record that stands for an agent's key, and the field that says whose key it is while it is good. `tenant`
+/// is the field that says which tenant it is for, where a record is for one.
 @derive(Eq, Show)
-pub struct KeyRule { pub kind: Kind, pub who: str, pub wide: Option<WideRule> = .None }
+pub struct KeyRule { pub kind: Kind, pub who: str, pub tenant: Option<str> = .None, pub wide: Option<WideRule> = .None }
 
 /// How a key's record says that it is for every automaton of its tenant: `wide` is true and `approved` names whoever
 /// let it be.
@@ -297,14 +298,14 @@ fn Gateway.device_done(mut g: Gateway, conn: u64, keep_alive: bool, over_tls: bo
 
 /// A request that waits for Temper to say whether its token's role is still its holder's.
 pub struct Passing {
-    pub conn: u64, pub keep_alive: bool, pub changes: bool, pub is_held: bool = false, pub is_page: bool = false,
+    pub conn: u64, pub keep_alive: bool, pub changes: bool, pub is_held: bool = false,
     pub method: str, pub path: str = "", pub headers: Vec<(str, str)>, pub body: Vec<u8>
 }
 
 /// Send a request on to Temper with the token it came with. What that token lets its caller do is Temper's to say.
 fn Gateway.send_on(mut g: Gateway, p: Passing) {
     let errand: Errand = .Pass { method: p.method.clone(), path: p.path.clone(), headers: p.headers.clone(), body: p.body.clone(), is_held: p.is_held }
-    g.ask(errand, .Pass { conn: p.conn, keep_alive: p.keep_alive, changes: p.changes, is_held: p.is_held, is_page: p.is_page })
+    g.ask(errand, .Pass { conn: p.conn, keep_alive: p.keep_alive, changes: p.changes, is_held: p.is_held })
 }
 
 /// The role that a tenant's record gives this person, if it gives them one.
@@ -324,11 +325,12 @@ priv fn bearer_of(r: Request) -> Option<str> {
 
 // ---- Tokens for an agent
 
-/// Whose key a record says it is, if it is anyone's now.
-priv fn key_owner(rule: KeyRule, reply: Reply) -> Option<str> {
+/// Whose key for this tenant a record says it is, if it is anyone's now.
+priv fn key_owner(rule: KeyRule, tenant: str, reply: Reply) -> Option<str> {
     let .Seen { snapshot } = reply else { return .None }
     let text = fields_in(snapshot.body)
     let doc = read(text)
+    if rule.tenant is .Some(field) && doc.root().get(field)?.as_str()? != tenant { return .None }
     user_in(doc.root().get(rule.who)?)
 }
 
@@ -345,7 +347,7 @@ priv fn is_wide(rule: KeyRule, reply: Reply) -> bool {
 /// given once that is known.
 fn Gateway.key_give(mut g: Gateway, conn: u64, keep_alive: bool, ask: AgentAsk, reply: Reply) needs { std.sys.Clock } {
     let (.Some(rule), .Some(roles)) = (g.config.sessions.keys.clone(), g.config.sessions.roles.clone()) else { return }
-    if key_owner(rule, reply) != .Some(ask.person.clone()) { g.reply_to(conn, Answer.refuse(403, "this is no key of yours"), keep_alive); return }
+    if key_owner(rule, ask.tenant, reply) != .Some(ask.person.clone()) { g.reply_to(conn, Answer.refuse(403, "this is no key of yours"), keep_alive); return }
     if ask.wide && !is_wide(rule, reply) { g.reply_to(conn, Answer.refuse(403, "nobody has approved this key for the whole tenant"), keep_alive); return }
     g.ask_members(roles, ask.tenant, .AgentTenant { conn, keep_alive, ask: ask.clone() })
 }
@@ -401,8 +403,9 @@ fn Gateway.key_renew(mut g: Gateway, conn: u64, keep_alive: bool, key: str, repl
     let now = wall_ms() / 1_000
     let more = says_more(key)
     let who = g.issuer.verify(key, now)
+    let tenant = if more.find({ m => m.0 == "tenant" }) is .Some((_, said)) { std.json.decode<str>(said) catch { std.json.Bad { .. } => "" } } else { "" }
     let is_whole = !more.any({ m => m.0 == "only_automatons" })
-    if who.is_none() || key_owner(rule, reply) != who || is_whole && !is_wide(rule, reply) { g.reply_to(conn, coded(401, "delegation_ended", "this key was taken back, or has ended"), keep_alive); return }
+    if who.is_none() || key_owner(rule, tenant, reply) != who || is_whole && !is_wide(rule, reply) { g.reply_to(conn, coded(401, "delegation_ended", "this key was taken back, or has ended"), keep_alive); return }
     let secs = g.config.sessions.key_secs
     let next = g.issuer.sign_for(who ?? "", g.config.realm.audience, more, now, secs)
     g.reply_to(conn, Answer.json(200, object([("key", std.json.encode(next)), ("expiresAt", "${(now + secs) * 1_000}")])), keep_alive)

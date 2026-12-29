@@ -60,7 +60,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       see it. Never give it where several people use the gateway: without it every request reaches Temper with the
       caller's own ES256 token, and the policy decides for that caller.
 
-      --sandbox-pages sends each page that Temper keeps with a header that gives it an origin of its own, in a
+      --sandbox-pages sends each page that Temper keeps, and whatever else comes from it, with a header that gives it an origin of its own, in a
       frame and by itself. Such a page reads nothing that the pages of this address keep, sends no cookie and can
       ask this gateway for nothing: whatever shows it in a frame has to pass its requests on. The files of --ui
       are not such pages.
@@ -94,7 +94,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
           With "use_only": true the token caps the agent at the roles its person holds at each request, and Temper
           lets such an agent change nothing of an automaton. With "moves": ["<app>/<Record>.<move>"] it is held to
           those moves (`only_moves`, which the body may call it too), `<Record>.*` being every move of a type.
-      --agent-key system/<name>/<Record>=<who field>
+      --agent-key system/<name>/<Record>=<who field>[,<tenant field>]
           Lets a person give an agent of their own a key. They make a <Record> first, whose <who field> says that it
           is theirs for as long as the key is to be good. POST /auth/key {"key","tenant","apps","agent"} then gives
           whoever is signed in a key for that record's id: a token that Temper takes from the agent itself, good
@@ -104,6 +104,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
           it names the key's person. So whoever may change the record ends the key at once, and this gateway is
           asked nothing when the key is used. A key is given for automatons of a tenant that its person has a role
           in, and takes "use_only" and "moves" as --runner does. What its person may do then is Temper's to say.
+          With a <tenant field>, a key is given only for the tenant that the record names there.
           With "as_code": true the answer is a short `code` in place of the key, good once and for ten minutes:
           POST /auth/redeem {"code"} gives whoever brings it the key, so a command that starts an agent elsewhere
           need not carry the key itself. A code is lost if this gateway is started again.

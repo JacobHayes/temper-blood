@@ -116,6 +116,36 @@ test "a socket is sent a record's moves as its own caller may read them, also wh
     }
 }
 
+priv fn cursor_frame(said: str) -> Vec<u8> { text_frame(0x81, "{\"type\":\"EPHEMERAL\",\"channel\":\"cursor\",\"data\":\"$said\"}") }
+
+test "a frame that no record keeps goes to those the record is there for, and comes from nobody else" {
+    provide { std.sys.Host } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, none_for: ["lee"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let vera = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move vera)
+        let ada = played_socket(g, t, "ada", 600)?
+        defer std.sys.Net.close_quiet(move ada)
+        let lee = played_socket(g, t, "lee", 600)?
+        defer std.sys.Net.close_quiet(move lee)
+        assert played_turns(mut g, t, orders, done, vera, "\"SNAPSHOT\"", 5_000)?.text.contains("\"SNAPSHOT\"")
+        assert played_turns(mut g, t, orders, done, ada, "\"SNAPSHOT\"", 5_000)?.text.contains("\"SNAPSHOT\"")
+        assert played_turns(mut g, t, orders, done, lee, "\"SNAPSHOT\"", 5_000)?.text.contains("\"SNAPSHOT\"")
+
+        // To whom Temper has no such record, neither side of it is there.
+        played_send(lee, cursor_frame("from-lee"))?
+        assert !played_turns(mut g, t, orders, done, ada, "from-lee", 600)?.text.contains("from-lee")
+        played_send(vera, cursor_frame("from-vera"))?
+        assert played_turns(mut g, t, orders, done, ada, "from-vera", 5_000)?.text.contains("from-vera")
+        assert !played_turns(mut g, t, orders, done, lee, "from-vera", 600)?.text.contains("from-vera")
+    }
+}
+
 test "a record that Temper has for a socket's caller and not for the gateway's reader is sent as that caller may read it" {
     provide { std.sys.Host } {
         let g = played_gateway()?
