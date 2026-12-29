@@ -6,8 +6,8 @@ namespace temper_serve
 priv fn club_holds(mut a: Engine, mut b: Engine, app: str) needs { Outside, std.test.Asserts } {
     let rita = bearer("rita", ",\"roles\":[\"owner\"]")
     let kim = bearer("kim")
-    let room = "/apps/$app/Room('r1')"
-    let note = "/apps/$app/tdata/Note"
+    let room = "/tenants/t1/apps/$app/Room('r1')"
+    let note = "/tenants/t1/apps/$app/tdata/Note"
     let _ = ask_as(mut a, 200, "POST $room/App.start", rita, "{}")
 
     // One move changes the room and makes the note, which the other node reads at once.
@@ -26,18 +26,18 @@ priv fn club_holds(mut a: Engine, mut b: Engine, app: str) needs { Outside, std.
     // A member's own move gives them the role that reads notes, by the notes' own rule, and another takes it back.
     let _ = ask_as(mut a, 200, "POST $room/App.say", rita, "{\"by\":\"staff\",\"words\":[\"between\",\"us\"]}")
     let _ = ask_as(mut a, 403, "GET $note('r1.n-1')", kim)
-    let _ = ask_as(mut a, 200, "POST /apps/$app/Member('m1')/App.join", rita, "{\"user\":\"kim\"}")
+    let _ = ask_as(mut a, 200, "POST /tenants/t1/apps/$app/Member('m1')/App.join", rita, "{\"user\":\"kim\"}")
     let seen = ask_as(mut b, 200, "GET $note", kim)
     assert has(seen, ["\"r1.n-1\"", "\"text\":\"bye\""]) && !seen.contains("r1.n-2") && !seen.contains("edits")
     let _ = ask_as(mut b, 403, "GET $note('r1.n-2')", kim)
     let _ = ask_as(mut b, 403, "GET $room", kim)
-    assert has(ask_as(mut b, 200, "GET /apps/$app/grants", rita), ["\"subject\":\"kim\"", "\"value\":\"reader\""])
-    let _ = ask_as(mut a, 200, "POST /apps/$app/Member('m1')/App.leave", rita, "{}")
+    assert has(ask_as(mut b, 200, "GET /tenants/t1/apps/$app/grants", rita), ["\"subject\":\"kim\"", "\"value\":\"reader\""])
+    let _ = ask_as(mut a, 200, "POST /tenants/t1/apps/$app/Member('m1')/App.leave", rita, "{}")
     let _ = ask_as(mut b, 403, "GET $note('r1.n-1')", kim)
 
     // What the automaton says of itself has the notes and the moves that write them.
-    assert has(ask_as(mut a, 200, "GET /apps/$app/$$sheet", rita), ["State diagram of Note", "Open --> Open: say", "In --> Out: leave"])
-    assert has(ask_as(mut a, 200, "GET /apps/$app/openapi.json", rita), ["/tdata/Room('{id}')/App.edit", "/tdata/Note('{id}')/App.strike"])
+    assert has(ask_as(mut a, 200, "GET /tenants/t1/apps/$app/$$sheet", rita), ["State diagram of Note", "Open --> Open: say", "In --> Out: leave"])
+    assert has(ask_as(mut a, 200, "GET /tenants/t1/apps/$app/openapi.json", rita), ["/tdata/Room('{id}')/App.edit", "/tdata/Note('{id}')/App.strike"])
 }
 
 test "a room's moves write the notes under it, and a member's moves give a role, on every node" {
@@ -51,10 +51,13 @@ test "a room's moves write the notes under it, and a member's moves give a role,
             defer Engine.close(move a)
             let b = node("b", at, dir.join("sql")?)?
             defer Engine.close(move b)
-            let made = a.admit(source)
+            let made = a.admit("t1", source)
             std.test.assert_eq("it is admitted: ${made.body}", made.status, 200)
             club_holds(mut a, mut b, "club_served")
             forget(at, ["club_served"])?
         }
     }
 }
+
+/// The automaton of the tenant `t1` that has this name.
+fn t1(name: str) -> temper_sqldb.Address { addressed("t1", name) }

@@ -18,14 +18,16 @@ pub struct Links {
     pub resource: str = "",
     /// Who signs people in for it.
     pub auth_server: str = "",
-    /// An app's address, with `{app}` where its name goes.
+    /// An app's address, with `{app}` where its name goes and `{tenant}` where its tenant's does.
     pub app: str = "",
     /// What this server says that it is, and the guides it has.
     pub about: About = About {},
 }
 
 /// An app's address.
-fn Links.app_at(l: Links, app: str) -> Option<str> { if l.app.is_empty() || app.is_empty() { .None } else { .Some(l.app.replace("{app}", app)) } }
+fn Links.app_at(l: Links, token: str, app: str) -> Option<str> {
+    if l.app.is_empty() || app.is_empty() { .None } else { .Some(l.app.replace("{app}", sides_of(app).1).replace("{tenant}", tenant_of(token, app))) }
+}
 
 /// Where a client reads who signs people in (RFC 9728), or none.
 priv fn Links.metadata_at(l: Links) -> Option<str> {

@@ -225,6 +225,8 @@ pub struct Ctx {
     pub only_moves: Option<Vec<str>> = .None,
     /// Whether the automaton is for the people on a list alone, and this caller is not on it. No permit counts for them.
     pub outside: bool = false,
+    /// The tenant of the other automaton whose message this is, or "" if it has none.
+    pub sender_tenant: str = "",
     pub now_ms: i64,
     pub cause: Cause,
     pub own_id: str,

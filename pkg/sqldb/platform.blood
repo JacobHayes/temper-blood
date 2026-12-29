@@ -126,8 +126,8 @@ priv fn run_make<E>(dialect: Dialect, a: Automaton, key: str, ask: |SqlQuery| ->
     let w = Writer { dialect }
     w.push("UPDATE ${registry_table(dialect)} SET \"made_key\" = ")
     w.bind(.Text(key.clone()))
-    w.push(" WHERE \"name\" = ")
-    w.bind(.Text(a.name.clone()))
+    w.push(" WHERE ")
+    w.push_address(a.at())
     let _ = ask(w.done())?
     .Made { name: a.name.clone() }
 }

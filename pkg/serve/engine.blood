@@ -28,21 +28,21 @@ priv const SEND_HOLD_MS: u64 = 5_000
 priv const OVERLAP_MS: u64 = 5_000
 
 /// An automaton at the version this node knows, and when to look for its work next. `digest` is that of the bundle it was
-/// deployed from, `tenant` is whose it is for good, and one that is `held` does no work by itself.
-priv struct Loaded { admitted: temper_admit.AdmittedApp, digest: str, tenant: str, held: bool = false, look_ms: u64 = 0 }
+/// deployed from, and one that is `held` does no work by itself.
+priv struct Loaded { at: temper_sqldb.Address, admitted: temper_admit.AdmittedApp, digest: str, held: bool = false, look_ms: u64 = 0 }
 
 /// A version that can't be run, so that it isn't tried again and again.
 priv struct Broken { row: temper_sqldb.Automaton, why: str }
 
 /// The moves of an automaton that were found in the last search, by record and number.
-priv struct Watched { app: str, seen: Map<str, bool> }
+priv struct Watched { app: temper_sqldb.Address, seen: Map<str, bool> }
 
 /// What came of an effect, until the database has it.
-priv struct Unsettled { app: str, effect: temper_sqldb.Effect, outcome: Outcome, answer: str }
+priv struct Unsettled { app: temper_sqldb.Address, effect: temper_sqldb.Effect, outcome: Outcome, answer: str }
 
 /// A move that is news to this node's watchers.
 @derive(Eq, Show)
-pub struct News { pub app: str, pub happened: temper_sqldb.Happened }
+pub struct News { pub app: temper_sqldb.Address, pub happened: temper_sqldb.Happened }
 
 /// A request has its answer already, and nothing more is done for it.
 @derive(Eq, Show)
@@ -54,7 +54,7 @@ pub linear struct Engine {
     priv loaded: Vec<Loaded>,
     priv broken: Vec<Broken>,
     /// Automatons that the registry has in a version this node hasn't, and when to ask it again.
-    priv to_load: Vec<str>,
+    priv to_load: Vec<temper_sqldb.Address>,
     priv ask_ms: u64,
     /// The automaton whose work was looked at last.
     priv at: u64,
@@ -73,18 +73,18 @@ pub linear struct Engine {
     priv to_sync: Vec<Listening> = [],
     priv sync_ms: u64 = 0,
     /// Automatons that this node moved a record of since `take_moved`.
-    priv moved: Vec<str>,
+    priv moved: Vec<temper_sqldb.Address>,
     /// Each automaton that takes its callers' roles from a record of another, with that other one.
-    priv listing: Vec<(str, str)>,
+    priv listing: Vec<(temper_sqldb.Address, temper_sqldb.Address)>,
     /// Automatons whose callers may hold other roles since `take_relisted`.
-    priv relisted: Vec<str>,
+    priv relisted: Vec<temper_sqldb.Address>,
     priv watched: Vec<Watched>,
     priv news: Vec<News>,
     /// What went wrong, for whoever runs this node.
     priv troubles: Vec<str>,
 }
 
-/// What `GET /health` says. `apps` is what clients from before automatons had their name read.
+/// What `GET /health` says: the automatons that are there for whoever asks, as they would name them. `apps` is what clients from before automatons had their name read.
 @derive(Eq, Show, std.Json)
 pub struct Health { ok: bool = true, node: str, automatons: Vec<str>, apps: Vec<str> }
 
@@ -93,7 +93,7 @@ pub struct Health { ok: bool = true, node: str, automatons: Vec<str>, apps: Vec<
 pub struct Status { ok: bool = true, node: str, backend: str, automatons: Vec<Deployment> }
 
 @derive(Eq, Show, std.Json)
-pub struct Deployment { name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt> }
+pub struct Deployment { tenant: str, name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt> }
 
 /// Run a node called `name` over the databases of `backend`.
 pub fn Engine.open(name: str, move backend: Backend, move edges: Edges) -> Engine needs { Outside } fails { temper_sqldb.StoreError } {
@@ -141,71 +141,55 @@ fn Engine.now(mut e: Engine) -> u64 needs { std.sys.Clock } {
 
 // ---- Which automatons there are
 
-priv fn no_automaton(name: str) -> Answer { Answer.refuse(404, "there is no automaton `$name`") }
+priv fn no_automaton(app: temper_sqldb.Address) -> Answer { Answer.refuse(404, "there is no automaton `${app.name}`") }
 
-priv fn retired(name: str) -> Answer { Answer.refuse(410, "the automaton `$name` is retired") }
+priv fn retired(app: temper_sqldb.Address) -> Answer { Answer.refuse(410, "the automaton `${app.name}` is retired") }
 
 /// Where this node has the current version of an automaton. The registry is asked each time, so what another node
 /// deployed or retired holds here from the next request on.
-fn Engine.load(mut e: Engine, name: str) -> u64 needs { Outside } fails { Turned } {
-    let row = e.stores.standing(name) catch { why => fail Turned { answer: e.answer_for(name, why) } }
-    let .Some(now) = row else { e.drop(name); fail Turned { answer: no_automaton(name) } }
-    if now.deleted { e.drop(name); fail Turned { answer: retired(name) } }
-    if now.version == 0 { fail Turned { answer: coded(404, "no_bundle", "the automaton `$name` has no version yet", name) } }
-    if e.place_of(name) is .Some(i) && e.loaded[i].admitted.app.version == now.version && e.loaded[i].admitted.bundle_hash == now.bundle_hash {
+fn Engine.load(mut e: Engine, app: temper_sqldb.Address) -> u64 needs { Outside } fails { Turned } {
+    let row = e.stores.standing(app) catch { why => fail Turned { answer: e.answer_for(app, why) } }
+    let .Some(now) = row else { e.drop(app); fail Turned { answer: no_automaton(app) } }
+    if now.deleted { e.drop(app); fail Turned { answer: retired(app) } }
+    if now.version == 0 { fail Turned { answer: coded(404, "no_bundle", "the automaton `${app.name}` has no version yet", app.name) } }
+    if e.place_of(app) is .Some(i) && e.loaded[i].admitted.app.version == now.version && e.loaded[i].admitted.bundle_hash == now.bundle_hash {
         e.loaded[i].held = now.held
         return i
     }
     if e.broken.find_index({ b => b.row == now }) is .Some(b) { fail Turned { answer: Answer.retry(e.broken[b].why) } }
-    let whole = e.stores.find(name) catch { why => fail Turned { answer: e.answer_for(name, why) } }
-    let .Some(found) = whole else { fail Turned { answer: no_automaton(name) } }
+    let whole = e.stores.find(app) catch { why => fail Turned { answer: e.answer_for(app, why) } }
+    let .Some(found) = whole else { fail Turned { answer: no_automaton(app) } }
     let modules = modules_of(found)
     // What was proved of this source when it was deployed is in the registry, and holds on every node. A kernel
     // may read a source otherwise than the one that admitted it, and then it is read as that one did: the digest
     // says which way that was.
     let editions: Vec<u64> = [temper_parse.EDITION - n for n in 0..temper_parse.EDITION]
     for edition in editions {
-        if temper_admit.recall(found.spec_source, found.version, modules, found.bundle_hash, found.admitted_json, edition) is .Some(a) && a.app.name == name { return e.keep(a, found) }
+        if temper_admit.recall(found.spec_source, found.version, modules, found.bundle_hash, found.admitted_json, edition) is .Some(a) && a.app.name == app.name { return e.keep(a, found) }
     }
     // Nobody wrote it down, or not in a way that this node can use. This keeps the node busy, but only once.
     let why: str = "its source is no longer admitted"
     for edition in editions {
         if temper_admit.admit_spec(found.spec_source, found.version, temper_admit.AdmitConfig { edition, ..admit_with(modules) }) is .Ok(a) {
-            if a.bundle_hash == found.bundle_hash && a.app.name == name {
+            if a.bundle_hash == found.bundle_hash && a.app.name == app.name {
                 // If it can't be written now, the next node to load it tries again.
-                let _ = (try e.stores.put_evidence(name, found.bundle_hash, temper_admit.evidence_json(a))).is_ok()
+                let _ = (try e.stores.put_evidence(app, found.bundle_hash, temper_admit.evidence_json(a))).is_ok()
                 return e.keep(a, found)
             }
             why = "its source is not the one that was deployed"
         }
     }
-    let text = "the automaton $name can't be loaded: $why"
-    e.drop(name)
+    let text = "the automaton ${app.text()} can't be loaded: $why"
+    e.drop(app)
     e.broken.push(Broken { row: now, why: text.clone() })
     e.troubles.push(text.clone())
     fail Turned { answer: Answer.retry(text) }
 }
 
-fn Engine.place_of(e: Engine, name: str) -> Option<u64> { e.loaded.find_index { l => l.admitted.app.name == name } }
+fn Engine.place_of(e: Engine, app: temper_sqldb.Address) -> Option<u64> { e.loaded.find_index { l => l.at == app } }
 
 /// The digest of the bundle that this node runs `app` from, or "" if it runs none.
-fn Engine.bundle_of(e: Engine, app: str) -> str { if e.place_of(app) is .Some(i) { e.loaded[i].digest.clone() } else { "" } }
-
-/// The answer to a request whose path says that `app` is `tenant`'s, if it isn't: the same as if it were not
-/// here at all.
-pub fn Engine.not_of(mut e: Engine, tenant: str, app: str) -> Option<Answer> needs { Outside } {
-    let row = e.stores.standing(app) catch { why => return .Some(e.answer_for(app, why)) }
-    if belongs(row, tenant) { .None } else { .Some(no_automaton(app)) }
-}
-
-priv fn belongs(row: Option<temper_sqldb.Automaton>, tenant: str) -> bool { row is .Some(a) && a.tenant == tenant }
-
-/// Where this node has the automaton `name` of `tenant`, as `load` says it. One of another tenant is not there,
-/// whatever it is, and is not loaded for the asking.
-fn Engine.load_of(mut e: Engine, tenant: str, name: str) -> u64 needs { Outside } fails { Turned } {
-    if e.not_of(tenant, name) is .Some(answer) { fail Turned { answer } }
-    e.load(name)?
-}
+fn Engine.bundle_of(e: Engine, app: temper_sqldb.Address) -> str { if e.place_of(app) is .Some(i) { e.loaded[i].digest.clone() } else { "" } }
 
 /// Run this version from now on. `row` is what the registry has of it.
 fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sqldb.Automaton) -> u64 needs { std.sys.Fs } {
@@ -217,66 +201,72 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
         }
     }
     let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.spec_source, modules)) } else { row.digest.clone() }
-    let next = Loaded { admitted: admitted.clone(), digest, tenant: row.tenant.clone(), held: row.held }
-    e.broken.retain { b => b.row.name != admitted.app.name }
-    e.owes_listening(admitted.app)
-    if e.place_of(admitted.app.name) is .Some(i) { e.loaded[i] = next; return i }
+    let at = row.at()
+    let next = Loaded { at: at.clone(), admitted: admitted.clone(), digest, held: row.held }
+    e.broken.retain { b => b.row.at() != at }
+    e.owes_listening(admitted.app, at.tenant)
+    if e.place_of(at) is .Some(i) { e.loaded[i] = next; return i }
     e.loaded.push(next)
     e.loaded.len() - 1
 }
 
 /// Stop running an automaton, and let go of its tables.
-fn Engine.drop(mut e: Engine, name: str) needs { Outside } {
-    e.broken.retain { b => b.row.name != name }
-    let .Some(i) = e.place_of(name) else { return }
-    e.stores.forget(name)
+fn Engine.drop(mut e: Engine, app: temper_sqldb.Address) needs { Outside } {
+    e.broken.retain { b => b.row.at() != app }
+    let .Some(i) = e.place_of(app) else { return }
+    e.stores.forget(app)
     let _ = e.loaded.try_remove(i)
-    e.calls.retain { c => c.app != name }
-    e.runs.retain { r => r.app != name }
-    e.tellings.retain { t => t.app != name }
-    e.unsettled.retain { u => u.app != name }
+    e.calls.retain { c => c.app != app }
+    e.runs.retain { r => r.app != app }
+    e.tellings.retain { t => t.app != app }
+    e.unsettled.retain { u => u.app != app }
 }
 
 /// What a client is told of a failure in the database, whose own words are for whoever runs this node.
-fn Engine.answer_for(mut e: Engine, name: str, why: temper_sqldb.StoreError) -> Answer {
+fn Engine.answer_for(mut e: Engine, app: temper_sqldb.Address, why: temper_sqldb.StoreError) -> Answer {
+    if why is .Stale { .. } { return Answer.retry("the automaton ${app.name} is being changed") }
+    e.answer_about(app.text(), why)
+}
+
+/// The same for what is of no automaton. `what` is for whoever runs this node.
+fn Engine.answer_about(mut e: Engine, what: str, why: temper_sqldb.StoreError) -> Answer {
     if why is .Refused(r) { return refusal_of(r).answer() }
-    if why is .Stale { .. } { return Answer.retry("the automaton $name is being changed") }
-    e.troubles.push("$name: the database failed: ${std.text.show(why)}")
+    e.troubles.push("$what: the database failed: ${std.text.show(why)}")
     Answer.retry("the database gave no clear answer, and the request may have taken effect")
 }
 
-/// The automatons that run and are there for this caller.
+/// The automatons that run and are there for this caller. One who names no tenant is shown those of none.
 priv fn Engine.shown_to(mut e: Engine, all: Vec<temper_sqldb.Automaton>, caller: Caller) -> Vec<temper_sqldb.Automaton> needs { Outside } {
     let shown: Vec<temper_sqldb.Automaton> = []
-    for a in all { if !a.deleted && a.version > 0 && caller.reaches(a.name) && !e.is_hidden(a, caller) { shown.push(a.clone()) } }
+    for a in all { if !a.deleted && a.version > 0 && caller.reaches(a.at()) && (!caller.tenant.is_empty() || caller.is_platform || caller.everywhere) && caller.is_let_into(a.tenant) && !e.is_hidden(a, caller) { shown.push(a.clone()) } }
     shown
 }
 
-pub fn Engine.health(mut e: Engine, caller: Caller = Caller {}) -> Health needs { Outside } {
+pub fn Engine.health(mut e: Engine, caller: Caller = Caller { everywhere: true }) -> Health needs { Outside } {
     // A database that can't be asked is no reason to call the node unwell.
-    let names = [a.name.clone() for a in e.shown_to((try e.stores.all()).ok() ?? [], caller)]
+    let names = [a.at().said_in(caller.tenant) for a in e.shown_to((try e.stores.all()).ok() ?? [], caller)]
     Health { node: e.name.clone(), automatons: names.clone(), apps: names }
 }
 
 /// Whether the node can answer: its database does.
 pub fn Engine.ready(mut e: Engine) -> Answer needs { Outside } {
-    let _ = e.stores.has_tenant("") catch { why => return e.answer_for("the registry", why) }
+    let _ = e.stores.has_tenant("") catch { why => return e.answer_about("the registry", why) }
     Answer { status: 200, body: "{\"ok\":true}" }
 }
 
-pub fn Engine.status(mut e: Engine, caller: Caller = Caller {}) -> Answer needs { Outside } {
-    let all = e.stores.all() catch { why => return e.answer_for("the registry", why) }
-    let automatons = [Deployment { name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in e.shown_to(all, caller)]
+pub fn Engine.status(mut e: Engine, caller: Caller = Caller { everywhere: true }) -> Answer needs { Outside } {
+    let all = e.stores.all() catch { why => return e.answer_about("the registry", why) }
+    let automatons = [Deployment { tenant: a.tenant.clone(), name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone() } for a in e.shown_to(all, caller)]
     Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), automatons }) }
 }
 
 /// What was proved of an automaton, for people to read: as text, or with `lines` as JSON.
-pub fn Engine.sheet(mut e: Engine, app: str, lines: bool = false) -> Answer needs { Outside } {
+pub fn Engine.sheet(mut e: Engine, app: temper_sqldb.Address, lines: bool = false) -> Answer needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return answer }
     let its = e.loaded[i].admitted.clone()
     let text = temper_admit.format_admit_sheet(its)
     let bundle: str = e.loaded[i].digest.clone()
-    let missed = e.missed_by(its.app, e.loaded[i].tenant.clone())
+    let missed = e.missed_by(its.app, app.tenant)
     if !missed.is_empty() { text.push("\nMoves it was not told of\n") }
     for line in missed { text.push("  $line\n") }
     if !lines { return Answer { status: 200, body: text, plain: true, bundle } }
@@ -284,14 +274,14 @@ pub fn Engine.sheet(mut e: Engine, app: str, lines: bool = false) -> Answer need
 }
 
 /// The OpenAPI document of an automaton.
-pub fn Engine.open_api(mut e: Engine, app: str) -> Answer needs { Outside } {
+pub fn Engine.open_api(mut e: Engine, app: temper_sqldb.Address) -> Answer needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return answer }
     let bundle: str = e.loaded[i].digest.clone()
-    Answer { status: 200, body: api_document(e.loaded[i].admitted.app, bundle), bundle }
+    Answer { status: 200, body: api_document(e.loaded[i].admitted.app, app, bundle), bundle }
 }
 
 /// The OData v4.01 `$metadata` CSDL XML document of an automaton.
-pub fn Engine.metadata(mut e: Engine, app: str) -> Answer needs { Outside } {
+pub fn Engine.metadata(mut e: Engine, app: temper_sqldb.Address) -> Answer needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return answer }
     Answer { status: 200, body: metadata_xml(e.loaded[i].admitted.app), xml: true, bundle: e.loaded[i].digest.clone() }
 }
@@ -310,7 +300,7 @@ pub fn Engine.ask(mut e: Engine, place: Place, command: Command) -> Answer needs
             why => e.answer_for(place.app, why),
         }
     }
-    Answer.retry("the automaton ${place.app} is being changed")
+    Answer.retry("the automaton ${place.app.name} is being changed")
 }
 
 priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
@@ -338,7 +328,9 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
         },
         // Another automaton comes as itself, with none of this one's roles.
         .Arrive { from_app, sender, key, move_name, inputs, hops, origin } => {
-            let ctx = temper_ir.Ctx { principal: .App(from_app.clone()), cause: .ByMessage, sender: sender.clone(), hops, origin: origin.clone(), ..(Caller {}).ctx(now, place.id) }
+            // Its messages to itself are from nobody else, so they have no other's tenant.
+            let sender_tenant: str = if from_app == place.app { "" } else { from_app.tenant.clone() }
+            let ctx = temper_ir.Ctx { principal: .App(from_app.said_in(place.app.tenant)), sender_tenant, cause: .ByMessage, sender: sender.clone(), hops, origin: origin.clone(), ..(Caller {}).ctx(now, place.id) }
             e.make_move(i, place, ctx, move_name, inputs, true, .Some(key.clone()))?
         },
         .Read { caller, brief } => e.read(i, place, e.granted(i, caller, now)?, now, brief)?,
@@ -367,12 +359,12 @@ priv fn Engine.ask_once(mut e: Engine, place: Place, command: Command) -> Answer
 
 priv fn client_key(req_id: Option<str>) -> Option<str> { if req_id is .Some(req) { .Some("$CLIENT_KEY$req") } else { .None } }
 
-priv fn no_record_type(place: Place) -> Answer { coded(404, "undeclared_set", "${place.app} has no record type `${place.record}`", place.record) }
+priv fn no_record_type(place: Place) -> Answer { coded(404, "undeclared_set", "${place.app.name} has no record type `${place.record}`", place.record) }
 
 /// How large the files of these records are, if records of this type have any.
 fn Engine.sizes_of(mut e: Engine, i: u64, rec: temper_ir.RecordIr, ids: Vec<str>) -> Vec<temper_sqldb.FileSize> needs { Outside } fails { temper_sqldb.StoreError } {
     if ids.is_empty() || !rec.fields.any({ f => f.ty.is_file() }) { return [] }
-    e.stores.file_sizes(e.loaded[i].admitted, rec.name, ids)?
+    e.stores.file_sizes(e.loaded[i].at, e.loaded[i].admitted, rec.name, ids)?
 }
 
 /// Where the automaton of this record is, if it has such records.
@@ -408,7 +400,7 @@ priv fn Engine.receipt(mut e: Engine, i: u64, place: Place, called: str, done: t
     let row = row_with_status(rec, done.status, done.fields)
     if rec.fields.any({ f => f.ty.is_file() }) && (try std.json.Doc.parse(row)) is .Ok(doc) { row = object(with_files(rec, members_of(doc.root()), place.id, e.sizes_of(i, rec, [place.id.clone()])?)) }
     let answer = Answer { status: 200, body: std.json.encode(Receipt {
-        app: place.app.clone(),
+        app: place.app.name.clone(),
         record: place.record.clone(),
         id: place.id.clone(),
         move_name: called.clone(),
@@ -433,23 +425,23 @@ priv fn Engine.receipt(mut e: Engine, i: u64, place: Place, called: str, done: t
 /// This node moved a record of the automaton, so there may be work for it and news of it.
 fn Engine.has_moved(mut e: Engine, i: u64) {
     e.loaded[i].look_ms = 0
-    let name: str = e.loaded[i].admitted.app.name.clone()
-    e.relist(name)
-    if !e.moved.contains(name) { e.moved.push(name) }
+    let app = e.loaded[i].at.clone()
+    e.relist(app)
+    if !e.moved.contains(app) { e.moved.push(app) }
 }
 
 /// A record of `lister` moved, so whoever watches an automaton that takes its callers' roles from one may hold another now.
-priv fn Engine.relist(mut e: Engine, lister: str) {
+priv fn Engine.relist(mut e: Engine, lister: temper_sqldb.Address) {
     for pair in e.listing { if pair.1 == lister && !e.relisted.contains(pair.0) { e.relisted.push(pair.0.clone()) } }
 }
 
 /// The automatons whose callers may hold other roles since the last call, by a list that moved.
-pub fn Engine.take_relisted(mut e: Engine) -> Vec<str> { std.mem.replace(mut e.relisted, []) }
+pub fn Engine.take_relisted(mut e: Engine) -> Vec<temper_sqldb.Address> { std.mem.replace(mut e.relisted, []) }
 
 /// Whether the automaton takes roles from a list, as far as this node has seen.
-pub fn Engine.takes_lists(e: Engine, app: str) -> bool { e.listing.any { pair => pair.0 == app } }
+pub fn Engine.takes_lists(e: Engine, app: temper_sqldb.Address) -> bool { e.listing.any { pair => pair.0 == app } }
 
-priv fn Engine.note(mut e: Engine, app: str, notes: Vec<str>) { for n in notes { e.troubles.push("$app: $n") } }
+priv fn Engine.note(mut e: Engine, app: temper_sqldb.Address, notes: Vec<str>) { for n in notes { e.troubles.push("${app.text()}: $n") } }
 
 priv fn Engine.read(mut e: Engine, i: u64, place: Place, caller: Caller, now: u64, brief: bool) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let its = e.loaded[i].admitted
@@ -459,7 +451,7 @@ priv fn Engine.read(mut e: Engine, i: u64, place: Place, caller: Caller, now: u6
     let sizes = e.sizes_of(i, rec, [place.id.clone()])?
     let timers = [PendingTimer { name: t.name(), fires: t.fires.clone(), due_ms: t.due_ms } for t in waiting.timers]
     Answer { status: 200, body: std.json.encode(Shown {
-        app: place.app.clone(),
+        app: place.app.name.clone(),
         record: place.record.clone(),
         id: place.id.clone(),
         app_version: its.app.version,
@@ -500,14 +492,14 @@ priv fn Engine.events(mut e: Engine, i: u64, place: Place, caller: Caller, now: 
             row: object(with_files(rec, row_members(rec, m.to_status, m.fields), place.id, sizes)),
         })
     }
-    Answer { status: 200, body: std.json.encode(Log { app: place.app.clone(), record: place.record.clone(), id: place.id.clone(), node: e.name.clone(), chain_valid: past.chain_valid, events }) }
+    Answer { status: 200, body: std.json.encode(Log { app: place.app.name.clone(), record: place.record.clone(), id: place.id.clone(), node: e.name.clone(), chain_valid: past.chain_valid, events }) }
 }
 
 /// Whether this node knows of such records, going by the version it looked up last.
 pub fn Engine.has_type(e: Engine, place: Place) -> bool { e.place_of(place.app) is .Some(i) && e.loaded[i].admitted.app.find_record(place.record).is_some() }
 
 /// The records of one type that this caller may see.
-pub fn Engine.list(mut e: Engine, app: str, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } {
+pub fn Engine.list(mut e: Engine, app: temper_sqldb.Address, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } {
     for _ in 0..TURNS {
         return e.list_once(app, record, ask, caller) catch {
             Turned { answer } => answer,
@@ -515,17 +507,17 @@ pub fn Engine.list(mut e: Engine, app: str, record: str, ask: ListAsk, caller: C
             why => e.answer_for(app, why),
         }
     }
-    Answer.retry("the automaton $app is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
-priv fn Engine.list_once(mut e: Engine, app: str, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.list_once(mut e: Engine, app: temper_sqldb.Address, record: str, ask: ListAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
     let who = e.granted(i, caller, now)?
     let its = e.loaded[i].admitted
     let .Some(rec) = its.app.find_record(record) else { return no_record_type(Place { app: app.clone(), record: record.clone(), id: "" }) }
     if unknown_field(rec, ask.select) is .Some(name) { return coded(400, "unknown_property", "${rec.name} has no field `$name`", name) }
-    let page = e.stores.list_records(its, record, ask, who.ctx(now, ""), who.others(now, ""))?
+    let page = e.stores.list_records(app, its, record, ask, who.ctx(now, ""), who.others(now, ""))?
     let sizes = e.sizes_of(i, rec, [r.id.clone() for r in page.rows])?
     Answer { status: 200, body: page_json(rec, page, ask.select, sizes) }
 }
@@ -539,7 +531,7 @@ pub fn Engine.file(mut e: Engine, place: Place, caller: Caller) -> Result<temper
             why => return .Err(e.answer_for(place.app, why)),
         })
     }
-    .Err(Answer.retry("the automaton ${place.app} is being changed"))
+    .Err(Answer.retry("the automaton ${place.app.name} is being changed"))
 }
 
 priv fn Engine.file_once(mut e: Engine, place: Place, caller: Caller) -> temper_sqldb.StoredFile needs { Outside } fails { temper_sqldb.StoreError, Turned } {
@@ -556,7 +548,7 @@ priv fn Engine.file_once(mut e: Engine, place: Place, caller: Caller) -> temper_
 pub fn Engine.hear(mut e: Engine, k: Knock) -> Result<Check, Answer> needs { Outside } {
     let i = e.load(k.app) catch { Turned { answer } => return .Err(answer) }
     let its = e.loaded[i].admitted.clone()
-    let keys = e.keys_of(its) catch { why => return .Err(e.answer_for(k.app, why)) }
+    let keys = e.keys_of(k.app, its) catch { why => return .Err(e.answer_for(k.app, why)) }
     match hear_knock(its.app, keys, k) {
         .Ok(check) => .Ok(check),
         .Err(refused) => .Err(e.unheard(k.app, refused)),
@@ -577,7 +569,7 @@ pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.
 
 /// Turn away a request that was not believed. A private automaton tells it no more than if it were not there, unless
 /// its route could not be asked.
-priv fn Engine.unheard(mut e: Engine, app: str, refused: Unheard) -> Answer {
+priv fn Engine.unheard(mut e: Engine, app: temper_sqldb.Address, refused: Unheard) -> Answer {
     let answer = e.turn_away(refused)
     if answer.status >= 400 && answer.status < 500 && e.place_of(app) is .Some(i) && e.loaded[i].admitted.app.is_private { no_automaton(app) } else { answer }
 }
@@ -590,13 +582,13 @@ priv fn Engine.turn_away(mut e: Engine, refused: Unheard) -> Answer {
 // ---- Watching an automaton
 
 /// Whether this caller may watch the automaton's moves. The moves of now are looked up, so that later ones are news.
-pub fn Engine.watch(mut e: Engine, app: str, caller: Caller) -> Option<Answer> needs { Outside } {
+pub fn Engine.watch(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Option<Answer> needs { Outside } {
     let refused = e.may_watch(app, caller)
     if refused.is_some() { refused } else { e.look_around(app) }
 }
 
 /// The answer to a caller who may not watch the automaton's moves, or `.None` for one who may.
-fn Engine.may_watch(mut e: Engine, app: str, caller: Caller) -> Option<Answer> needs { Outside } {
+fn Engine.may_watch(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Option<Answer> needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return .Some(answer) }
     let now = e.now()
     let who = e.granted(i, caller, now) catch { why => return .Some(e.answer_for(app, why)) }
@@ -611,11 +603,11 @@ fn Engine.may_watch(mut e: Engine, app: str, caller: Caller) -> Option<Answer> n
 
 /// Look for the moves of an automaton that are news, whichever node made them. Gives the answer that says so if
 /// the automaton is gone.
-pub fn Engine.look_around(mut e: Engine, app: str) -> Option<Answer> needs { Outside } {
+pub fn Engine.look_around(mut e: Engine, app: temper_sqldb.Address) -> Option<Answer> needs { Outside } {
     let i = e.load(app) catch { Turned { answer } => return if answer.status == 503 { .None } else { .Some(answer) } }
     let since = std.u64.saturating_sub(e.now(), OVERLAP_MS).to_i64()
     // What can't be read now is read the next time.
-    let .Ok(found) = try e.stores.moves_since(e.loaded[i].admitted, since) else { return .None }
+    let .Ok(found) = try e.stores.moves_since(app, e.loaded[i].admitted, since) else { return .None }
     let at = e.watched.find_index { w => w.app == app }
     let seen = Map.new<str, bool>()
     for h in found {
@@ -628,13 +620,13 @@ pub fn Engine.look_around(mut e: Engine, app: str) -> Option<Answer> needs { Out
 }
 
 /// Look no more for the moves of any automaton but these.
-pub fn Engine.watch_only(mut e: Engine, apps: Vec<str>) { e.watched.retain { w => apps.contains(w.app) } }
+pub fn Engine.watch_only(mut e: Engine, apps: Vec<temper_sqldb.Address>) { e.watched.retain { w => apps.contains(w.app) } }
 
 /// The moves that were news since the last call.
 pub fn Engine.take_news(mut e: Engine) -> Vec<News> { std.mem.replace(mut e.news, []) }
 
 /// The automatons that this node moved a record of since the last call.
-pub fn Engine.take_moved(mut e: Engine) -> Vec<str> { std.mem.replace(mut e.moved, []) }
+pub fn Engine.take_moved(mut e: Engine) -> Vec<temper_sqldb.Address> { std.mem.replace(mut e.moved, []) }
 
 /// Take note of what the connections of other nodes did: moves are news, and a deployed version is there to load.
 pub fn Engine.overhear(mut e: Engine, words: Vec<temper_sqldb.Word>) {
@@ -657,7 +649,7 @@ priv struct ShownMove {
 }
 
 /// The caller with what they hold now, for `news_for`, or `.None` if that can't be asked.
-pub fn Engine.held_now(mut e: Engine, app: str, caller: Caller) -> Option<Caller> needs { Outside } {
+pub fn Engine.held_now(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Option<Caller> needs { Outside } {
     let now = e.now()
     let i = e.place_of(app)?
     (try e.granted(i, caller, now)).ok()
@@ -719,10 +711,10 @@ pub fn Engine.tick(mut e: Engine, room: Room) needs { Outside } {
         // Whatever goes wrong here, the next look tries again.
         e.loaded[e.at].look_ms = now + ROUND_MS
         if e.loaded[e.at].held { continue }
-        let name: str = e.loaded[e.at].admitted.app.name.clone()
+        let app = e.loaded[e.at].at.clone()
         e.work_of(e.at, mut left) catch {
-            temper_sqldb.StoreError.Stale { .. } => e.drop(name),
-            why => { let _ = e.answer_for(name, why) },
+            temper_sqldb.StoreError.Stale { .. } => e.drop(app),
+            why => { let _ = e.answer_for(app, why) },
         }
         if elapsed_ms() >= until { return }
     }
@@ -733,27 +725,27 @@ pub fn Engine.tick(mut e: Engine, room: Room) needs { Outside } {
 priv fn Engine.find_automatons(mut e: Engine, now: u64) needs { Outside } {
     if now >= e.ask_ms {
         e.ask_ms = now + ROUND_MS
-        let all = e.stores.all() catch { why => { let _ = e.answer_for("the registry", why); return } }
+        let all = e.stores.all() catch { why => { let _ = e.answer_about("the registry", why); return } }
         e.to_load = []
         for a in all {
-            let here = e.place_of(a.name)
-            if a.deleted { if here.is_some() { e.drop(a.name) }; continue }
+            let here = e.place_of(a.at())
+            if a.deleted { if here.is_some() { e.drop(a.at()) }; continue }
             if a.version == 0 { continue }
             let same = here is .Some(i) && e.loaded[i].admitted.bundle_hash == a.bundle_hash && e.loaded[i].admitted.app.version == a.version
             if here is .Some(i) { e.loaded[i].held = a.held }
-            if !same && !e.broken.any({ b => b.row == a }) { e.to_load.push(a.name.clone()) }
+            if !same && !e.broken.any({ b => b.row == a }) { e.to_load.push(a.at()) }
         }
     }
     // Why one can't be loaded is among the troubles then.
-    if e.to_load.try_remove(0) is .Some(name) { let _ = (try e.load(name)).is_ok() }
+    if e.to_load.try_remove(0) is .Some(app) { let _ = (try e.load(app)).is_ok() }
 }
 
 /// Do the work of one automaton that is due.
 priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } fails { temper_sqldb.StoreError } {
+    let app = e.loaded[i].at.clone()
     let its = e.loaded[i].admitted.clone()
-    let tenant: str = e.loaded[i].tenant.clone()
     let now = e.now()
-    let agenda = e.stores.agenda(its, BATCH)?
+    let agenda = e.stores.agenda(app, its, BATCH)?
     let next = now + ROUND_MS
     let did = false
     for t in agenda.timers {
@@ -761,59 +753,62 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
         // Whoever armed it fires it with what they hold now. If that can't be asked, it waits for the next look.
         let stands = e.stands_now(i, t.said, now) catch { Turned { .. } => continue, temper_sqldb.StoreError.Stale { .. } => return, why => fail why }
         // Another node may have been faster.
-        if e.stores.fire_timer(its, t.standing(stands), e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
+        if e.stores.fire_timer(app, its, t.standing(stands), e.now().to_i64())? is .Some(w) { e.note(app, w.notes) }
         did = true
     }
     let sends = [k for k in agenda.kinds if k is .Intent | .SendToRecord | .MakeIfMissing | .SendToApp | .TellApp | .GrantToApp]
     if !sends.is_empty() {
-        for x in e.stores.claim(its, sends, BATCH, now.to_i64(), SEND_HOLD_MS)? {
+        for x in e.stores.claim(app, its, sends, BATCH, now.to_i64(), SEND_HOLD_MS)? {
             did = true
-            if x.kind is .SendToApp | .TellApp { e.send_to(its.app.name, tenant, x); continue }
-            if x.kind is .GrantToApp { e.grant_to(its.app.name, x); continue }
+            if x.kind is .SendToApp | .TellApp { e.send_to(app, x); continue }
+            if x.kind is .GrantToApp { e.grant_to(app, x); continue }
             let stands = e.stands_now(i, x.said, now) catch { Turned { .. } => continue, temper_sqldb.StoreError.Stale { .. } => return, why => fail why }
-            if e.stores.carry_out(its, temper_sqldb.Effect { stands, ..x.clone() }, e.now().to_i64())? is .Some(w) { e.note(its.app.name, w.notes) }
+            if e.stores.carry_out(app, its, temper_sqldb.Effect { stands, ..x.clone() }, e.now().to_i64())? is .Some(w) { e.note(app, w.notes) }
         }
     }
     if agenda.kinds.contains(.CallEgress) && room.calls > 0 {
-        for x in e.stores.claim(its, [.CallEgress], room.calls, now.to_i64(), call_hold_ms(its.app))? {
+        for x in e.stores.claim(app, its, [.CallEgress], room.calls, now.to_i64(), call_hold_ms(its.app))? {
             room.calls -= 1
-            let keys = e.keys_of(its)?
-            e.call_out(its.app, x, keys)
+            let keys = e.keys_of(app, its)?
+            e.call_out(app, its.app, x, keys)
         }
     }
     if agenda.kinds.contains(.RunModule) && room.runs > 0 {
-        for x in e.stores.claim(its, [.RunModule], room.runs, now.to_i64(), run_hold_ms(its.app))? {
+        for x in e.stores.claim(app, its, [.RunModule], room.runs, now.to_i64(), run_hold_ms(its.app))? {
             room.runs -= 1
             let calls = find_module(its.app, x.target) is .Some(m) && m.form is .Calling(_)
-            let keys = if calls { e.keys_of(its)? } else { Map.new() }
-            e.run_module(its.app, x, keys)
+            let keys = if calls { e.keys_of(app, its)? } else { Map.new() }
+            e.run_module(app, its.app, x, keys)
         }
     }
     if agenda.notice_ms is .Some(due) {
-        if due > now.to_i64() { next = std.num.min(next, due.to_u64()) } else if e.claim_notices(its)? { did = true }
+        if due > now.to_i64() { next = std.num.min(next, due.to_u64()) } else if e.claim_notices(app, its)? { did = true }
     }
-    let .Some(at) = e.place_of(its.app.name) else { return }
+    let .Some(at) = e.place_of(app) else { return }
     // `settle` may have asked for another look meanwhile.
     if did { e.has_moved(at) } else if e.loaded[at].look_ms > 0 { e.loaded[at].look_ms = next }
 }
 
-/// Take a message to another automaton, or what it is told of a move, once however often it is sent. `tenant` is the
-/// sender's, and an automaton that is not that tenant's is not there for it, as under a tenant's path: nothing is asked of it.
-priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Effect) needs { Outside } {
-    let place = Place { app: x.target.clone(), record: x.target_record.clone(), id: x.target_id.clone() }
+/// Take a message to another automaton, or what it is told of a move, once however often it is sent. `app` can name one
+/// of its own tenant or of the system tenant, and no other.
+priv fn Engine.send_to(mut e: Engine, app: temper_sqldb.Address, x: temper_sqldb.Effect) needs { Outside } {
     let name = effect_name(app, x)
     let told = x.kind is .TellApp
     // Its automaton listens no more, and what `app` holds of it is put right.
-    if told && !e.listens(app, tenant, x) { e.settle(app, x, .Refused, why_json("it listens no more", "refused")); return }
-    let answer = if e.not_of(tenant, x.target) is .Some(apart) { apart } else {
-        e.ask(place, .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 }, origin: x.origin.clone() })
+    if told && !e.listens(app, x) { e.settle(app, x, .Refused, why_json("it listens no more", "refused")); return }
+    let answer = match temper_sqldb.meant_in(app.tenant, x.target) {
+        .Some(target) => e.ask(
+            Place { app: target, record: x.target_record.clone(), id: x.target_id.clone() },
+            .Arrive { from_app: app.clone(), sender: x.id.clone(), key: "sent/$name", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: x.hops + if told { 1 } else { 0 }, origin: x.origin.clone() },
+        ),
+        .None => Answer.refuse(404, "there is no automaton `${x.target}`"),
     }
     // Nobody can say yet. The claim runs out, and then it is sent again, but not for ever to an automaton that listens.
     if answer.status == 503 {
         if told && e.now().to_i64() >= x.created_ms + GIVE_UP_MS.to_i64() { e.give_up(app, x) }
         return
     }
-    if answer.status != 200 { e.troubles.push("$name: its message to ${place.name()} was refused: ${answer.body}") }
+    if answer.status != 200 { e.troubles.push("$name: its message to ${x.target}:${x.target_record}:${x.target_id} was refused: ${answer.body}") }
     if answer.status == 200 { e.settle(app, x, .Applied, "{}"); return }
     // The move that hears of it is told why, in whichever of the inputs `why` and `code` it takes.
     let (why, code): (str, str) = match (try std.json.Doc.parse(answer.body)) {
@@ -826,28 +821,28 @@ priv fn Engine.send_to(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Eff
 /// What a move is told of something that was refused: `why` in words, and the `code` a caller would have been answered.
 priv fn why_json(why: str, code: str) -> str { "{\"why\":${std.json.encode(why)},\"code\":${std.json.encode(code)}}" }
 
-priv fn Engine.call_out(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
+priv fn Engine.call_out(mut e: Engine, app: temper_sqldb.Address, ir: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
     // Whoever had it before may have made the call, and this egress is not to be called twice.
-    if x.again && find_egress(app, x.target) is .Some(d) && d.at_most_once { e.settle(app.name, x, .Unknown, "{}"); return }
-    match move (try outbound(app, e.edges.overrides, keys, x)) {
+    if x.again && find_egress(ir, x.target) is .Some(d) && d.at_most_once { e.settle(app, x, .Unknown, "{}"); return }
+    match move (try outbound(app, ir, e.edges.overrides, keys, x)) {
         .Ok(call) => e.calls.push(call),
         .Err(CannotCall { why }) => {
-            e.troubles.push("${effect_name(app.name, x)}: $why")
-            e.settle(app.name, x, .Refused, "{}")
+            e.troubles.push("${effect_name(app, x)}: $why")
+            e.settle(app, x, .Refused, "{}")
         },
     }
 }
 
-fn Engine.run_module(mut e: Engine, app: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
-    if find_module(app, x.target) is .Some(decl) {
+fn Engine.run_module(mut e: Engine, app: temper_sqldb.Address, ir: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
+    if find_module(ir, x.target) is .Some(decl) {
         // Whoever had it before may have made its calls, and one of its egresses is not to be called twice.
-        if x.again && decl.form is .Calling(names) && names.any({ n => find_egress(app, n) is .Some(d) && d.at_most_once }) { e.settle(app.name, x, .Unknown, "{}"); return }
-        let reach = reach_of(app, e.edges.overrides, keys, x, decl)
-        e.runs.push(ModuleRun { app: app.name.clone(), effect: x.clone(), decl, reach })
+        if x.again && decl.form is .Calling(names) && names.any({ n => find_egress(ir, n) is .Some(d) && d.at_most_once }) { e.settle(app, x, .Unknown, "{}"); return }
+        let reach = reach_of(app, ir, e.edges.overrides, keys, x, decl)
+        e.runs.push(ModuleRun { app: app.clone(), effect: x.clone(), decl, reach })
         return
     }
-    e.troubles.push("${effect_name(app.name, x)}: the automaton has no module `${x.target}`")
-    e.settle(app.name, x, .Refused, "{}")
+    e.troubles.push("${effect_name(app, x)}: the automaton has no module `${x.target}`")
+    e.settle(app, x, .Refused, "{}")
 }
 
 /// The requests to make, each once. `settle` says what came of one.
@@ -867,7 +862,7 @@ pub fn Engine.take_troubles(mut e: Engine) -> Vec<str> { std.mem.replace(mut e.t
 
 /// Tell a record what came of its effect. `answer` is a JSON object the next move may take its inputs from. While
 /// the database can't be asked, it is kept and tried again.
-pub fn Engine.settle(mut e: Engine, app: str, effect: temper_sqldb.Effect, outcome: Outcome, answer: str) needs { Outside } {
+pub fn Engine.settle(mut e: Engine, app: temper_sqldb.Address, effect: temper_sqldb.Effect, outcome: Outcome, answer: str) needs { Outside } {
     e.unsettled.push(Unsettled { app: app.clone(), effect: effect.clone(), outcome, answer: answer.clone() })
     e.settle_all()
 }
@@ -913,6 +908,6 @@ priv fn Engine.settle_once(mut e: Engine, u: Unsettled) needs { Outside } fails 
         if !moves.is_empty() || misfit.is_empty() { break }
     }
     if !misfit.is_empty() && u.outcome is .Applied { e.troubles.push("$name: the answer does not fit: $misfit") }
-    if e.stores.complete(its, temper_sqldb.Effect { stands, ..x.clone() }, moves, e.now().to_i64())? is .Some(w) { e.note(u.app, w.notes) }
+    if e.stores.complete(u.app, its, temper_sqldb.Effect { stands, ..x.clone() }, moves, e.now().to_i64())? is .Some(w) { e.note(u.app, w.notes) }
     e.has_moved(i)
 }

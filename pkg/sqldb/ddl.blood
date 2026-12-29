@@ -45,13 +45,14 @@ priv fn quoted(name: str, dialect: Dialect) -> str {
     "\"${fitting.replace("\"", "\"\"")}\""
 }
 
-priv fn schema_name(app_name: str) -> str { quoted("app_$app_name", .Postgres) }
+/// The schema of the automaton at `space`, which is its address as text.
+priv fn schema_name(space: str) -> str { quoted("app_$space", .Postgres) }
 
 /// A table of the automaton. In SQLite the automaton has a file to itself, and in Postgres a schema.
-priv fn table_name(app_name: str, name: str, dialect: Dialect) -> str {
+priv fn table_name(space: str, name: str, dialect: Dialect) -> str {
     match dialect {
         .Sqlite => quoted(name, dialect),
-        .Postgres => "${schema_name(app_name)}.${quoted(name, dialect)}",
+        .Postgres => "${schema_name(space)}.${quoted(name, dialect)}",
     }
 }
 
@@ -76,7 +77,6 @@ priv fn unique_index_name(record: str, cols: Vec<str>) -> str {
 priv fn check_app(app: temper_ir.AppIr, dialect: Dialect) fails { SchemaError } {
     if !is_plain(app.name) { fail .BadName { name: app.name.clone(), why: "an automaton's name should be letters, digits and _" } }
     // The registry has the file `_registry.db` beside the automatons' own.
-    if std.text.ascii_lower_str(app.name) == REGISTRY_FILE { fail .BadName { name: app.name.clone(), why: "the registry has this name" } }
     let tables: Vec<str> = []
     for r in app.records {
         if !is_plain(r.name) { fail .BadName { name: r.name.clone(), why: "a record type's name should be letters, digits and _" } }
@@ -172,7 +172,7 @@ priv fn literal(value: SqlParam, dialect: Dialect) -> Option<str> {
 
 // ---- Statements
 
-priv fn create_table(app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Dialect) -> str {
+priv fn create_table(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> str {
     let lines: Vec<str> = [
         "\"id\" ${words(dialect, " PRIMARY KEY")}",
         "${column(r.status_field, dialect)} ${words(dialect, " NOT NULL")}",
@@ -183,45 +183,45 @@ priv fn create_table(app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Diale
     ]
     // A later version may drop a field, and its column stays. It can't be `NOT NULL` then.
     for f in r.fields { lines.push("${column(f.name, dialect)} ${column_type(f.ty, dialect)}") }
-    "CREATE TABLE IF NOT EXISTS ${table_name(app.name, r.name, dialect)} (\n  ${std.text.join(lines, ",\n  ")}\n)"
+    "CREATE TABLE IF NOT EXISTS ${table_name(space, r.name, dialect)} (\n  ${std.text.join(lines, ",\n  ")}\n)"
 }
 
-priv fn create_index(app: temper_ir.AppIr, r: temper_ir.RecordIr, field: str, dialect: Dialect) -> str {
+priv fn create_index(space: str, r: temper_ir.RecordIr, field: str, dialect: Dialect) -> str {
     // A B-tree of Postgres refuses a row whose text is longer than about 2,700 bytes, so an index on
     // free text would refuse the move that writes it. A hash index holds any length, and answers `eq`.
     let any_length = r.find_field(field) is .Some(f) && (f.ty is .TStr || held(f.ty) is .Json)
     let how = if dialect is .Postgres && any_length { " USING hash" } else { "" }
-    "CREATE INDEX IF NOT EXISTS ${quoted(index_name(r.name, field), dialect)} ON ${table_name(app.name, r.name, dialect)}$how (${column(field, dialect)})"
+    "CREATE INDEX IF NOT EXISTS ${quoted(index_name(r.name, field), dialect)} ON ${table_name(space, r.name, dialect)}$how (${column(field, dialect)})"
 }
 
-priv fn create_unique_index(app: temper_ir.AppIr, r: temper_ir.RecordIr, cols: Vec<str>, dialect: Dialect) -> str {
+priv fn create_unique_index(space: str, r: temper_ir.RecordIr, cols: Vec<str>, dialect: Dialect) -> str {
     let col_list = std.text.join([column(c, dialect) for c in cols], ", ")
-    "CREATE UNIQUE INDEX IF NOT EXISTS ${quoted(unique_index_name(r.name, cols), dialect)} ON ${table_name(app.name, r.name, dialect)} ($col_list)"
+    "CREATE UNIQUE INDEX IF NOT EXISTS ${quoted(unique_index_name(r.name, cols), dialect)} ON ${table_name(space, r.name, dialect)} ($col_list)"
 }
 
-priv fn drop_unique_index(app_name: str, record: str, cols: Vec<str>, dialect: Dialect) -> str {
+priv fn drop_unique_index(space: str, record: str, cols: Vec<str>, dialect: Dialect) -> str {
     let name = quoted(unique_index_name(record, cols), dialect)
-    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(app_name)}.$name" } else { name }}"
+    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(space)}.$name" } else { name }}"
 }
 
-priv fn create_record(app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
-    let made: Vec<str> = [create_table(app, r, dialect)]
-    for field in indexed(r) { made.push(create_index(app, r, field, dialect)) }
-    for cols in r.unique_keys { made.push(create_unique_index(app, r, cols, dialect)) }
-    made.push("CREATE INDEX IF NOT EXISTS ${quoted("${r.name}.updated.id", dialect)} ON ${table_name(app.name, r.name, dialect)} (\"updated\", \"id\")")
+priv fn create_record(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
+    let made: Vec<str> = [create_table(space, r, dialect)]
+    for field in indexed(r) { made.push(create_index(space, r, field, dialect)) }
+    for cols in r.unique_keys { made.push(create_unique_index(space, r, cols, dialect)) }
+    made.push("CREATE INDEX IF NOT EXISTS ${quoted("${r.name}.updated.id", dialect)} ON ${table_name(space, r.name, dialect)} (\"updated\", \"id\")")
     made
 }
 
 /// The automaton's version, and what its tables hold.
-priv fn create_meta(app_name: str, dialect: Dialect) -> str {
-    "CREATE TABLE IF NOT EXISTS ${table_name(app_name, "__meta", dialect)} (\n  \"key\" ${words(dialect, " PRIMARY KEY")},\n  \"value\" ${words(dialect, " NOT NULL")}\n)"
+priv fn create_meta(space: str, dialect: Dialect) -> str {
+    "CREATE TABLE IF NOT EXISTS ${table_name(space, "__meta", dialect)} (\n  \"key\" ${words(dialect, " PRIMARY KEY")},\n  \"value\" ${words(dialect, " NOT NULL")}\n)"
 }
 
 /// What a column of the package's own tables holds.
 @derive(Copy)
 priv enum Own { Text, MaybeText, Whole, MaybeWhole, Json, Bytes }
 
-priv fn own_table(app_name: str, name: str, columns: Vec<(str, Own)>, key: str, dialect: Dialect) -> str {
+priv fn own_table(space: str, name: str, columns: Vec<(str, Own)>, key: str, dialect: Dialect) -> str {
     let lines: Vec<str> = []
     for (column, holds) in columns {
         lines.push("\"$column\" ${match holds {
@@ -234,55 +234,55 @@ priv fn own_table(app_name: str, name: str, columns: Vec<(str, Own)>, key: str, 
         }}")
     }
     lines.push("PRIMARY KEY ($key)")
-    "CREATE TABLE IF NOT EXISTS ${table_name(app_name, name, dialect)} (\n  ${std.text.join(lines, ",\n  ")}\n)"
+    "CREATE TABLE IF NOT EXISTS ${table_name(space, name, dialect)} (\n  ${std.text.join(lines, ",\n  ")}\n)"
 }
 
 /// Which tables `create_own` makes. A database that was made with others gets the ones it lacks when it is opened.
 priv const OWN_TABLES: str = "4"
 
 /// The tables every automaton has.
-priv fn create_own(app_name: str, dialect: Dialect) -> Vec<str> {
+priv fn create_own(space: str, dialect: Dialect) -> Vec<str> {
     let of_record = "\"record\", \"record_id\""
-    let events = table_name(app_name, "__events", dialect)
+    let events = table_name(space, "__events", dialect)
     let made: Vec<str> = [
-        create_meta(app_name, dialect),
-        own_table(app_name, "__events", [
+        create_meta(space, dialect),
+        own_table(space, "__events", [
             ("record", .Text), ("record_id", .Text), ("seq", .Whole), ("prev_hash", .Text), ("event_hash", .Text), ("move_name", .Text),
             ("from_status", .MaybeText), ("to_status", .Text), ("principal", .Text), ("cause", .Text), ("now_ms", .Whole), ("row", .Json),
         ], "$of_record, \"seq\"", dialect),
         "CREATE INDEX IF NOT EXISTS \"__events.now_ms\" ON $events (\"now_ms\")",
         "CREATE INDEX IF NOT EXISTS \"__events.move_name\" ON $events (\"move_name\", \"record\", \"now_ms\")",
-        own_table(app_name, "__timers", [
+        own_table(space, "__timers", [
             ("record", .Text), ("record_id", .Text), ("name", .Text), ("fires", .Text), ("due_ms", .Whole), ("inputs", .Json), ("caller", .Json),
         ], "$of_record, \"name\"", dialect),
-        "CREATE INDEX IF NOT EXISTS \"__timers.due_ms\" ON ${table_name(app_name, "__timers", dialect)} (\"due_ms\")",
-        own_table(app_name, "__outbox", [
+        "CREATE INDEX IF NOT EXISTS \"__timers.due_ms\" ON ${table_name(space, "__timers", dialect)} (\"due_ms\")",
+        own_table(space, "__outbox", [
             ("record", .Text), ("record_id", .Text), ("seq", .Whole), ("n", .Whole), ("kind", .Text), ("target", .Text), ("target_record", .Text),
             ("target_id", .Text), ("move_name", .Text), ("inputs", .Json), ("paths", .Json), ("caller", .Json), ("created_ms", .Whole), ("state", .Text),
             ("reason", .Text), ("claimed_ms", .Whole),
         ], "$of_record, \"seq\", \"n\"", dialect),
-        "CREATE INDEX IF NOT EXISTS \"__outbox.state\" ON ${table_name(app_name, "__outbox", dialect)} (\"state\", \"created_ms\")",
-        own_table(app_name, "__idempotency", [
+        "CREATE INDEX IF NOT EXISTS \"__outbox.state\" ON ${table_name(space, "__outbox", dialect)} (\"state\", \"created_ms\")",
+        own_table(space, "__idempotency", [
             ("record", .Text), ("record_id", .Text), ("key", .Text), ("asked", .Text), ("receipt", .Text), ("now_ms", .Whole),
         ], "$of_record, \"key\"", dialect),
-        own_table(app_name, "__blobs", [
+        own_table(space, "__blobs", [
             ("record", .Text), ("record_id", .Text), ("digest", .Text), ("body", .Bytes), ("now_ms", .Whole),
         ], "$of_record, \"digest\"", dialect),
-        own_table(app_name, "__webhooks", [
+        own_table(space, "__webhooks", [
             ("id", .Text), ("url", .Text), ("secret_key", .Text), ("records", .Json), ("asked_by", .Json), ("claimed_ms", .Whole),
         ], "\"id\"", dialect),
-        own_table(app_name, "__notices", [
+        own_table(space, "__notices", [
             ("hook", .Text), ("record", .Text), ("record_id", .Text), ("seq", .Whole), ("tries", .Whole), ("since_ms", .Whole), ("due_ms", .Whole),
         ], "\"hook\", $of_record, \"seq\"", dialect),
-        "CREATE INDEX IF NOT EXISTS \"__notices.due_ms\" ON ${table_name(app_name, "__notices", dialect)} (\"hook\", \"due_ms\")",
-        own_table(app_name, "__sets", [("record", .Text), ("position", .Whole)], "\"record\"", dialect),
-        own_table(app_name, "__changes", [("record", .Text), ("record_id", .Text), ("position", .Whole)], of_record, dialect),
-        "CREATE INDEX IF NOT EXISTS \"__changes.position\" ON ${table_name(app_name, "__changes", dialect)} (\"record\", \"position\")",
-        own_table(app_name, "__grants", [
+        "CREATE INDEX IF NOT EXISTS \"__notices.due_ms\" ON ${table_name(space, "__notices", dialect)} (\"hook\", \"due_ms\")",
+        own_table(space, "__sets", [("record", .Text), ("position", .Whole)], "\"record\"", dialect),
+        own_table(space, "__changes", [("record", .Text), ("record_id", .Text), ("position", .Whole)], of_record, dialect),
+        "CREATE INDEX IF NOT EXISTS \"__changes.position\" ON ${table_name(space, "__changes", dialect)} (\"record\", \"position\")",
+        own_table(space, "__grants", [
             ("id", .Text), ("subject", .Text), ("issuer", .Text), ("kind", .Text), ("value", .Text), ("expiry_ms", .MaybeWhole), ("granted_by", .Text), ("created_at", .Whole),
         ], "\"id\"", dialect),
-        "CREATE INDEX IF NOT EXISTS \"__grants.subject\" ON ${table_name(app_name, "__grants", dialect)} (\"subject\", \"issuer\")",
-        own_table(app_name, "__vault", [("handle", .Text), ("version", .Whole), ("ciphertext", .Text), ("updated_at", .Whole)], "\"handle\"", dialect),
+        "CREATE INDEX IF NOT EXISTS \"__grants.subject\" ON ${table_name(space, "__grants", dialect)} (\"subject\", \"issuer\")",
+        own_table(space, "__vault", [("handle", .Text), ("version", .Whole), ("ciphertext", .Text), ("updated_at", .Whole)], "\"handle\"", dialect),
     ]
     if dialect is .Postgres {
         // Where an event is among all of them, which SQLite numbers its rows by anyway. Two can have one time.
@@ -292,13 +292,13 @@ priv fn create_own(app_name: str, dialect: Dialect) -> Vec<str> {
     made
 }
 
-/// Every statement that a new automaton's database needs. All of them can be run again.
-pub fn schema_ddl(app: temper_ir.AppIr, dialect: Dialect) -> Vec<str> fails { SchemaError } {
+/// Every statement that a new automaton's database needs, which is at `space` on a server. All of them can be run again.
+pub fn schema_ddl(app: temper_ir.AppIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
     check_app(app, dialect)?
     let made: Vec<str> = []
-    if dialect is .Postgres { made.push("CREATE SCHEMA IF NOT EXISTS ${schema_name(app.name)}") }
-    for r in app.records { made.append_move(create_record(app, r, dialect)) }
-    made.append_move(create_own(app.name, dialect))
+    if dialect is .Postgres { made.push("CREATE SCHEMA IF NOT EXISTS ${schema_name(space)}") }
+    for r in app.records { made.append_move(create_record(space, r, dialect)) }
+    made.append_move(create_own(space, dialect))
     made
 }
 
@@ -307,31 +307,31 @@ pub fn schema_ddl(app: temper_ir.AppIr, dialect: Dialect) -> Vec<str> fails { Sc
 ///
 /// A field the new version leaves out keeps its column under another name, `<field>~<version>`. A later
 /// version may then have a field of that name again, and of another type.
-pub fn evolve_ddl(old_app: temper_ir.AppIr, new_app: temper_ir.AppIr, dialect: Dialect) -> Vec<str> fails { SchemaError } {
+pub fn evolve_ddl(old_app: temper_ir.AppIr, new_app: temper_ir.AppIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
     check_app(new_app, dialect)?
     if temper_ir.check_evolution(old_app, new_app, old_app.version) is .Err(errors) { fail .NotAdditive { errors: errors.clone() } }
     let made: Vec<str> = []
     for now in new_app.records {
         match old_app.find_record(now.name) {
-            .Some(was) => made.append_move(evolve_record(new_app, was, now, dialect)?),
-            .None => made.append_move(create_record(new_app, now, dialect)),
+            .Some(was) => made.append_move(evolve_record(new_app, was, now, dialect, space)?),
+            .None => made.append_move(create_record(space, now, dialect)),
         }
     }
     made
 }
 
-priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> fails { SchemaError } {
+priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper_ir.RecordIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
     let made: Vec<str> = []
-    let place = table_name(app.name, now.name, dialect)
+    let place = table_name(space, now.name, dialect)
     let had = indexed(was)
     // Names are given up before they are taken again.
     for f in was.fields {
         if now.find_field(f.name).is_some() { continue }
-        if had.contains(f.name) { made.push(drop_index(app.name, was.name, f.name, dialect)) }
+        if had.contains(f.name) { made.push(drop_index(space, was.name, f.name, dialect)) }
         made.push("ALTER TABLE $place RENAME COLUMN ${column(f.name, dialect)} TO ${quoted("${column_name(f.name)}~${app.version}", dialect)}")
     }
     if was.status_field != now.status_field {
-        if had.contains(was.status_field) { made.push(drop_index(app.name, was.name, was.status_field, dialect)) }
+        if had.contains(was.status_field) { made.push(drop_index(space, was.name, was.status_field, dialect)) }
         made.push("ALTER TABLE $place RENAME COLUMN ${column(was.status_field, dialect)} TO ${column(now.status_field, dialect)}")
     }
     for f in now.fields {
@@ -349,23 +349,23 @@ priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper
     }
     for field in indexed(now) {
         let kept = had.contains(field) && (was.find_field(field).is_some() || field == was.status_field && field == now.status_field)
-        if !kept { made.push(create_index(app, now, field, dialect)) }
+        if !kept { made.push(create_index(space, now, field, dialect)) }
     }
     for cols in was.unique_keys {
         let dropped_col = cols.any({ c => c != now.status_field && now.find_field(c).is_none() })
         if dropped_col || !now.unique_keys.contains(cols) {
-            made.push(drop_unique_index(app.name, was.name, cols, dialect))
+            made.push(drop_unique_index(space, was.name, cols, dialect))
         }
     }
     for cols in now.unique_keys {
         if !was.unique_keys.contains(cols) {
-            made.push(create_unique_index(app, now, cols, dialect))
+            made.push(create_unique_index(space, now, cols, dialect))
         }
     }
     made
 }
 
-priv fn drop_index(app_name: str, record: str, field: str, dialect: Dialect) -> str {
+priv fn drop_index(space: str, record: str, field: str, dialect: Dialect) -> str {
     let name = quoted(index_name(record, field), dialect)
-    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(app_name)}.$name" } else { name }}"
+    "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(space)}.$name" } else { name }}"
 }

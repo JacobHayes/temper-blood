@@ -17,10 +17,10 @@ pub enum HookWork { List, Add { ask: HookAsk }, Drop { id: str } }
 
 /// One request to an address, for a worker to make. It holds a signature and no key.
 @derive(Eq, Show)
-pub struct Telling { pub app: str, pub notice: temper_sqldb.Notice, pub signature: str, pub event_id: str, pub body: str }
+pub struct Telling { pub app: temper_sqldb.Address, pub notice: temper_sqldb.Notice, pub signature: str, pub event_id: str, pub body: str }
 
 /// The one name of a notice, the same however often it is sent.
-fn Telling.name(t: Telling) -> str { "${t.app}/${t.notice.hook.id}/${t.event_id}" }
+fn Telling.name(t: Telling) -> str { "${t.app.text()}/${t.notice.hook.id}/${t.event_id}" }
 
 /// How long one request may take, its wait for a worker included.
 pub const NOTICE_MS: u64 = 10_000
@@ -55,7 +55,7 @@ priv fn hex_sha256(bytes: Vec<u8>) -> str { std.enc.hex_str(std.crypto.sha256(by
 
 /// List an automaton's addresses, add one or change the one that has its url, or take one away. Only who may
 /// deploy the automaton may do any of it.
-pub fn Engine.webhooks(mut e: Engine, app: str, caller: Caller, work: HookWork) -> Answer needs { Outside } {
+pub fn Engine.webhooks(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: HookWork) -> Answer needs { Outside } {
     for _ in 0..TURNS {
         return e.webhooks_once(app, caller, work) catch {
             Turned { answer } => answer,
@@ -63,22 +63,22 @@ pub fn Engine.webhooks(mut e: Engine, app: str, caller: Caller, work: HookWork) 
             why => e.answer_for(app, why),
         }
     }
-    Answer.retry("the automaton $app is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
-priv fn Engine.webhooks_once(mut e: Engine, app: str, caller: Caller, work: HookWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.webhooks_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: HookWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
     let its = e.loaded[i].admitted.clone()
     match work {
-        .List => Answer { status: 200, body: std.json.encode(HooksNow { webhooks: [shown_hook(h) for h in e.stores.webhooks(its)?] }) },
+        .List => Answer { status: 200, body: std.json.encode(HooksNow { webhooks: [shown_hook(h) for h in e.stores.webhooks(app, its)?] }) },
         .Add { ask } => {
             if !is_hook_url(ask.url) { return bad_option("url", "`url` should be http[s]://<host>[:<port>]/<path>") }
-            if e.keys_of(its)?.get_view(ask.secret_key).is_none() { return bad_option("secret_key", "`secret_key` should name a key in this server's vault") }
+            if e.keys_of(app, its)?.get_view(ask.secret_key).is_none() { return bad_option("secret_key", "`secret_key` should name a key in this server's vault") }
             let now = e.now()
             let who = e.granted(i, caller, now)?
             for name in ask.records {
-                if its.app.find_record(name).is_none() { return bad_option("records", "$app has no record type `$name`") }
+                if its.app.find_record(name).is_none() { return bad_option("records", "${app.name} has no record type `$name`") }
             }
             for r in its.app.records {
                 if (ask.records.is_empty() || ask.records.contains(r.name)) && !may_read_some(its.app, r, who) {
@@ -92,11 +92,11 @@ priv fn Engine.webhooks_once(mut e: Engine, app: str, caller: Caller, work: Hook
                 records: ask.records.clone(),
                 asked_by: std.json.encode(caller),
             }
-            e.stores.put_webhook(its, hook)?
+            e.stores.put_webhook(app, its, hook)?
             Answer { status: 200, body: std.json.encode(HookNow { webhook: shown_hook(hook) }) }
         },
         .Drop { id } => {
-            let .Some(hook) = e.stores.drop_webhook(its, id)? else { return Answer.refuse(404, "$app has no webhook `$id`") }
+            let .Some(hook) = e.stores.drop_webhook(app, its, id)? else { return Answer.refuse(404, "${app.name} has no webhook `$id`") }
             Answer { status: 200, body: std.json.encode(HookNow { webhook: shown_hook(hook) }) }
         },
     }
@@ -105,24 +105,24 @@ priv fn Engine.webhooks_once(mut e: Engine, app: str, caller: Caller, work: Hook
 // ---- Sending notices
 
 /// Take the notices that are due, one for each address that is sent none now. Gives whether there was any.
-fn Engine.claim_notices(mut e: Engine, its: temper_admit.AdmittedApp) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
+fn Engine.claim_notices(mut e: Engine, app: temper_sqldb.Address, its: temper_admit.AdmittedApp) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
     let now = e.now()
-    let taken = e.stores.claim_notices(its, now.to_i64(), NOTICE_MS + CLAIM_MARGIN_MS)?
+    let taken = e.stores.claim_notices(app, its, now.to_i64(), NOTICE_MS + CLAIM_MARGIN_MS)?
     if taken.is_empty() { return false }
-    let keys = e.keys_of(its)?
+    let keys = e.keys_of(app, its)?
     for n in taken {
         let h = n.about
         let caller: Caller = std.json.decode(n.hook.asked_by) catch { std.json.Bad { .. } => fail temper_sqldb.StoreError.Corrupt { what: "who asked for a webhook" } }
         // What the owner may read is decided now, so one who lost a role hears no more.
-        let .Some(i) = e.place_of(its.app.name) else { continue }
+        let .Some(i) = e.place_of(app) else { continue }
         // So is whether the delegation they named it under still stands. What can't be asked now waits for the claim to run out.
         let still = e.still_let(i, caller) catch { Turned { .. } => continue }
-        let .Some(caller) = still else { e.stores.told(its, n, .None)?; continue }
+        let .Some(caller) = still else { e.stores.told(app, its, n, .None)?; continue }
         let who = e.granted(i, caller, now)?
-        let .Some(shown) = shown_move(its.app, h, who, now) else { e.stores.told(its, n, .None)?; continue }
-        let event_id: str = hex_sha256(std.bytes.of_str("${its.app.name}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()
+        let .Some(shown) = shown_move(its.app, h, who, now) else { e.stores.told(app, its, n, .None)?; continue }
+        let event_id: str = hex_sha256(std.bytes.of_str("${app.text()}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()
         let body = "{\"event_id\":\"$event_id\",${shown[1..shown.len()]}"
-        let telling = Telling { app: its.app.name.clone(), notice: n.clone(), signature: "", event_id, body }
+        let telling = Telling { app: app.clone(), notice: n.clone(), signature: "", event_id, body }
         let .Some(secret) = keys.get_view(n.hook.secret_key).and_then({ move held => key_for(held.to_owned(), ["webhooks"]) }) else {
             e.not_told(its, telling, "`${n.hook.secret_key}` is not in this node's vault")?
             continue
@@ -150,7 +150,7 @@ pub fn Engine.told(mut e: Engine, t: Telling, why: Option<str>) needs { Outside 
 priv fn Engine.told_once(mut e: Engine, t: Telling, why: Option<str>) needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(t.app)?
     let its = e.loaded[i].admitted.clone()
-    if why is .Some(reason) { e.not_told(its, t, reason)? } else { e.stores.told(its, t.notice, .None)? }
+    if why is .Some(reason) { e.not_told(its, t, reason)? } else { e.stores.told(t.app, its, t.notice, .None)? }
     // The address may be sent the next one now.
     if e.place_of(t.app) is .Some(at) { e.loaded[at].look_ms = 0 }
 }
@@ -159,14 +159,14 @@ priv fn Engine.told_once(mut e: Engine, t: Telling, why: Option<str>) needs { Ou
 priv fn Engine.not_told(mut e: Engine, its: temper_admit.AdmittedApp, t: Telling, reason: str) needs { Outside } fails { temper_sqldb.StoreError } {
     let n = t.notice
     let now = e.now()
-    let about = "a webhook of ${t.app}, ${n.hook.id}"
+    let about = "a webhook of ${t.app.text()}, ${n.hook.id}"
     if now.to_i64() >= n.since_ms + GIVE_UP_MS.to_i64() {
         e.troubles.push("$about, did not take ${t.event_id} in a day, and won't hear of it: $reason")
-        return e.stores.told(its, n, .None)?
+        return e.stores.told(t.app, its, n, .None)?
     }
     e.troubles.push("$about: $reason")
     let wait = std.num.min(AGAIN_MS << std.num.min(n.tries, 12), AGAIN_MAX_MS)
-    e.stores.told(its, n, .Some((now + wait).to_i64()))?
+    e.stores.told(t.app, its, n, .Some((now + wait).to_i64()))?
 }
 
 /// Send a notice, and say what kept its address from taking it.

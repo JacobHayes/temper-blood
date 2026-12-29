@@ -30,7 +30,7 @@ priv fn shown_rule(g: temper_sqldb.Guardrail) -> ShownGuardrail {
 
 /// List an automaton's live rules, put one on or take one off. Who may deploy the automaton may, and who may set its
 /// standing policy.
-pub fn Engine.guardrails(mut e: Engine, app: str, caller: Caller, work: RuleWork) -> Answer needs { Outside } {
+pub fn Engine.guardrails(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: RuleWork) -> Answer needs { Outside } {
     for _ in 0..TURNS {
         return e.guardrails_once(app, caller, work) catch {
             Turned { answer } => answer,
@@ -38,18 +38,18 @@ pub fn Engine.guardrails(mut e: Engine, app: str, caller: Caller, work: RuleWork
             why => e.answer_for(app, why),
         }
     }
-    Answer.retry("the automaton $app is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
-priv fn Engine.guardrails_once(mut e: Engine, app: str, caller: Caller, work: RuleWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.guardrails_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: RuleWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
     let ctx = e.granted(i, caller, now)?.ctx(now, "")
     let its = e.loaded[i].admitted
     let rule = match work {
-        .List => return Answer { status: 200, body: std.json.encode(RulesNow { rules: [shown_rule(g) for g in e.stores.guardrails(its, ctx)?] }) },
-        .Put { ask } => e.stores.put_guardrail(its, ask.id, ask.statement, ctx)?,
-        .Drop { id } => e.stores.drop_guardrail(its, id, ctx)? ?? fail Turned { answer: Answer.refuse(404, "$app has no live rule `$id`") },
+        .List => return Answer { status: 200, body: std.json.encode(RulesNow { rules: [shown_rule(g) for g in e.stores.guardrails(app, its, ctx)?] }) },
+        .Put { ask } => e.stores.put_guardrail(app, its, ask.id, ask.statement, ctx)?,
+        .Drop { id } => e.stores.drop_guardrail(app, its, id, ctx)? ?? fail Turned { answer: Answer.refuse(404, "${app.name} has no live rule `$id`") },
     }
     Answer { status: 200, body: std.json.encode(RuleNow { rule: shown_rule(rule) }) }
 }
@@ -59,5 +59,5 @@ priv fn Engine.guardrails_once(mut e: Engine, app: str, caller: Caller, work: Ru
 fn Engine.kept_from(mut e: Engine, i: u64, changes: Vec<temper_ir.AppChangeKind>, caller: Caller, evolves: bool = false) -> Option<Answer> needs { Outside } fails { temper_sqldb.StoreError } {
     let now = e.now()
     let ctx = e.granted(i, caller, now)?.ctx(now, "")
-    if e.stores.may_change(e.loaded[i].admitted, changes, ctx, evolves)? is .Deny { reason } { .Some(Answer.refuse(403, reason)) } else { .None }
+    if e.stores.may_change(e.loaded[i].at, e.loaded[i].admitted, changes, ctx, evolves)? is .Deny { reason } { .Some(Answer.refuse(403, reason)) } else { .None }
 }

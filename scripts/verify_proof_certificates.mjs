@@ -134,7 +134,7 @@ async function deploy(name, dir, port, body = source) {
   try {
     for (let i = 0; i < 100 && node.exitCode === null; i++) {
       if (err.includes(' serves ')) {
-        const answer = await fetch(`http://127.0.0.1:${port}/automatons`, { method: 'POST', body })
+        const answer = await fetch(`http://127.0.0.1:${port}/tenants/lab/automatons`, { method: 'POST', body })
         return { status: answer.status, body: await answer.json() }
       }
       await new Promise(done => setTimeout(done, 50))

@@ -54,7 +54,7 @@ priv fn add_query_token(mut headers: Vec<(str, str)>, target: str) {
 }
 
 /// What a request to a socket's path asks for.
-priv fn socket_in(r: Request, app: str, caller: Caller) -> Result<Call, Answer> {
+priv fn socket_in(r: Request, app: temper_sqldb.Address, caller: Caller) -> Result<Call, Answer> {
     if r.method != "GET" { return .Err(wrong_method("GET")) }
     let key: Option<str> = if asks_for_socket(r) { .Some(r.header("Sec-WebSocket-Key") ?? "") } else { .None }
     if key is .Some(k) && !is_nonce(k) { return .Err(Answer.refuse(400, "the Sec-WebSocket-Key should be 16 bytes in base64")) }
@@ -101,7 +101,7 @@ struct SocketOpen { has_token: bool, keep_alive: bool }
 
 /// Open a socket on connection `i`, or give the answer that says why not. Nothing is upgraded before the caller is known
 /// and may read.
-fn Server.open_socket(mut s: Server, i: u64, app: str, caller: Caller, key: Option<str>, open: SocketOpen, until_ms: Option<u64>) -> Option<Answer> needs { Outside } {
+fn Server.open_socket(mut s: Server, i: u64, app: temper_sqldb.Address, caller: Caller, key: Option<str>, open: SocketOpen, until_ms: Option<u64>) -> Option<Answer> needs { Outside } {
     // A read without a token is nobody's, and may be allowed. A socket that stays open is never given to nobody where
     // callers can say who they are.
     let knows_callers = s.gate.jwt_secret.is_some() || s.gate.es256_key.is_some() || s.gate.platform.is_some()
@@ -128,17 +128,17 @@ fn Server.open_socket(mut s: Server, i: u64, app: str, caller: Caller, key: Opti
 }
 
 /// The version and the page that an automaton has now, in the registry and so on every node.
-priv fn Engine.stands(mut e: Engine, app: str) -> Result<Standing, Answer> needs { Outside } {
+priv fn Engine.stands(mut e: Engine, app: temper_sqldb.Address) -> Result<Standing, Answer> needs { Outside } {
     let row = e.stores.standing(app) catch { why => return .Err(e.answer_for(app, why)) }
     let .Some(a) = row else { return .Err(no_automaton(app)) }
-    if a.deleted { return .Err(Answer.refuse(410, "the automaton `$app` is retired")) }
+    if a.deleted { return .Err(Answer.refuse(410, "the automaton `${app.name}` is retired")) }
     .Ok(Standing { version: a.version, bundle_hash: a.bundle_hash.clone(), surface_version: a.surface_version, pages: a.pages.clone() })
 }
 
-priv fn standing_text(kind: str, app: str, at: Standing) -> str {
+priv fn standing_text(kind: str, app: temper_sqldb.Address, at: Standing) -> str {
     object([
         ("type", std.json.encode(kind)),
-        ("app", std.json.encode(app)),
+        ("app", std.json.encode(app.name)),
         ("version", "${at.version}"),
         ("bundle_hash", std.json.encode(at.bundle_hash)),
         ("surface_version", "${at.surface_version}"),
@@ -164,7 +164,7 @@ priv fn Engine.record_text(mut e: Engine, news: News, caller: Caller) -> Option<
     for f in rec.fields { if allowed.contains(f.name) && h.row.get(f.name) is .Some(value) { fields.push(temper_ir.FieldVal { name: f.name.clone(), value: value.to_owned() }) } }
     .Some(object([
         ("type", "\"RECORD\""),
-        ("app", std.json.encode(news.app)),
+        ("app", std.json.encode(news.app.name)),
         ("record", std.json.encode(h.record)),
         ("id", std.json.encode(h.id)),
         ("move", std.json.encode(h.move_name)),
@@ -182,7 +182,7 @@ fn Server.tell_evolved(mut s: Server) needs { Outside } {
     let now = elapsed_ms()
     if now < s.stand_ms { return }
     s.stand_ms = now + if s.hears ?? false { HEARING_MS } else { LOOK_MS }
-    let known: Vec<(str, Result<Standing, Answer>)> = []
+    let known: Vec<(temper_sqldb.Address, Result<Standing, Answer>)> = []
     for i in 0..s.conns.len_linear() {
         let .Some(w) = s.conns[i].watcher.take() else { continue }
         if w.socket.take() is .Some(k) {

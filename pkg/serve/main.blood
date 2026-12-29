@@ -19,6 +19,7 @@ temper-blood: runs automatons written in Blood
                      [--wasm-dir <dir>] [--module-runner-cmd <path>] [--module-runner-url <url>]
                      [--blood-bin <path>] [--jwt-issuer <url>] [--platform-issuer <file>]
                      [--creators <caller>[,<caller>]]
+                     [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
@@ -26,11 +27,11 @@ temper-blood: runs automatons written in Blood
       modules and tokens. --egress-override and --vault-key may be given more than once.
 
       --postgres-url postgres://<user>[:<password>]@<host>[:<port>]/<database>[?sslmode=disable] keeps them
-      in Postgres, in a schema app_<name> for each automaton. Others on this machine can read a flag, so a
+      in Postgres, in a schema "app_<tenant>/<name>" for each automaton. Others on this machine can read a flag, so a
       URL with a password is better in TEMPER_PG_URL, which is used if no flag names a database.
       No statement there takes longer than --pg-timeout-ms, or 5000 ms: the request gets a 503 then, and so
       it does soon after that from a server that has vanished.
-      --sql-dir keeps them in SQLite, in a file <dir>/<name>.db for each automaton. A node has its
+      --sql-dir keeps them in SQLite, in a file <dir>/<tenant>/<name>.db for each automaton. A node has its
       directory for itself: a second one is told where the first runs, and does not start. With --shared, which
       each of them has to say, any number of nodes on one machine share it. --data <dir> is the same as --sql-dir <dir>/sql, and so is
       --store <dir>, which counts only where no other flag names a database.
@@ -62,13 +63,23 @@ temper-blood: runs automatons written in Blood
       issuer, the key's id, and the x and y of a P-256 key in hex. Its tokens, for the audience "platform",
       make tenants (POST /tenants) and bind issuers to them (POST /tenants/<tenant>/issuers). No other token
       counts then but those of a bound issuer, for the audience it is bound with, and every request needs one
-      but those of hooks. TEMPER_KERNEL_COMMIT is the commit that GET /status/<automaton> says the node is of.
+      but those of hooks. TEMPER_KERNEL_COMMIT is the commit that GET /tenants/<tenant>/status/<automaton> says the node is of.
 
       --creators says who may deploy a new automaton, each in a policy's words: role(<name>), group(<name>),
       person, agent, agent_kind(<kind>), platform or anonymous. Nobody else then makes one, by POST /automatons,
       by a first bundle or by replicating one, and each automaton's own policy still says who deploys its next
       versions. A tenant's caller also needs an issuer that manages automatons, and whoever runs a node for
       tenants always may, so `platform` alone names nobody else. Without it, whoever gets in may.
+
+      Every automaton is of one tenant, which its paths name: /tenants/<tenant>/automatons/<name>. Two tenants may
+      each have one of the same name. A token says which tenant it is for in its `tenant`, and one that says none is
+      refused, so a path that names no tenant means the token's. It reaches that tenant's automatons and those of the
+      tenant `system`, whose automatons every tenant's may import and ask. Without tokens X-Caller-Tenant says it.
+
+      --installers says, in the same words, which tokens of the tenant `system` look after the whole install. They
+      reach every tenant's automatons, and only they, and whoever runs a node for tenants, make automatons of `system`.
+      One that is only for some automatons or some moves is no installer's. Where callers need no token, one that names
+      no tenant is one.
 
   temper-blood --help
 """
@@ -89,6 +100,7 @@ priv struct Serve {
     jwt_issuer: str = "",
     platform_issuer: str = "",
     creators: Option<Vec<temper_ir.Who>> = .None,
+    installers: Option<Vec<temper_ir.Who>> = .None,
     smt_on_admit: bool = false,
     shared: bool = false,
     pg_timeout_ms: u64 = temper_sqldb.PG_TIMEOUT_MS,
@@ -125,6 +137,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--creators" => {
                 let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--creators should name callers as a policy does, like role(builder),agent_kind(writer)" } }
                 s.creators = .Some(named.clone())
+            },
+            "--installers" => {
+                let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--installers should name callers as a policy does, like role(installer)" } }
+                s.installers = .Some(named.clone())
             },
             "--wasm-dir" => { s.wasm_dir = value },
             "--module-runner-cmd" => { s.runner_cmd = value },
@@ -359,6 +375,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     let gate = Gate {
         platform,
         creators: s.creators.clone(),
+        installers: s.installers.clone(),
         token: std.sys.Env.var_non_empty("TEMPER_AUTH_TOKEN"),
         jwt_secret: std.sys.Env.var_non_empty("TEMPER_JWT_SECRET"),
         es256_key,

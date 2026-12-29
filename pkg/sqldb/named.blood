@@ -11,11 +11,11 @@ priv fn run_field<E>(here: Here, record: str, id: str, field: str, ask: |SqlQuer
 }
 
 pub fn SqliteAppStore.field(mut s: SqliteAppStore, record_name: str, id: str, field: str) -> Option<temper_ir.Value> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<temper_ir.Value>>(mut s.db, "BEGIN", { mut db => try run_field<StoreError>(here, record_name, id, field, { q => ask_file(mut db, q)? }) })?
 }
 
 pub fn PgAppStore.field(mut s: PgAppStore, record_name: str, id: str, field: str) -> Option<temper_ir.Value> needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }
     server_run<Option<temper_ir.Value>>(mut s.conn, BEGIN_READING, { mut c => try run_field<StoreError>(here, record_name, id, field, { q => ask_server(mut c, q)? }) })?
 }

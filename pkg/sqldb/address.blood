@@ -1,0 +1,43 @@
+/// Where an automaton is: the tenant it is of, and its name there.
+///
+/// Every name is one tenant's. Two tenants may each have a `lunch`, and those are two automatons with nothing in
+/// common: neither their tables, nor their keys, nor anything that a request or a message for the one says to the
+/// other. The tables, the registry and whatever a node keeps of an automaton go by this.
+namespace temper_sqldb
+
+/// The tenant of what an install has one of for all its tenants. An automaton of any other may name one of these.
+pub const SYSTEM: str = temper_ir.SYSTEM_TENANT
+
+/// The most characters of a tenant's id.
+pub const TENANT_MAX: u64 = 64
+
+@derive(Eq, Show, std.Json)
+pub struct Address { pub tenant: str, pub name: str }
+
+/// Whether a tenant can have this for its id: small letters, digits, `-` and `_`, with a letter or a digit first. So
+/// one is the name of a directory as it is, and no two are one on a disk that does not tell capitals apart.
+pub fn is_tenant(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    !text.is_empty() && text.len() <= TENANT_MAX && b[0] != '-' && b[0] != '_' && b.all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
+}
+
+/// The address as one text, `<tenant>/<name>`. Neither part has a slash in it.
+pub fn Address.text(a: Address) -> str { "${a.tenant}/${a.name}" }
+
+pub fn Address.read(text: str) -> Option<Address> {
+    let parts = text.split("/")
+    if parts.len() != 2 || !is_tenant(parts[0]) || !is_plain(parts[1]) { return .None }
+    .Some(Address { tenant: parts[0].clone(), name: parts[1].clone() })
+}
+
+/// The automaton that one of `tenant` means by `said`: `<name>` for one of its own tenant, and `system/<name>` for one
+/// that is there for every tenant. There is no way to say any other.
+pub fn meant_in(tenant: str, said: str) -> Option<Address> {
+    let parts = said.split("/")
+    if parts.len() == 1 { return .Some(Address { tenant: tenant.clone(), name: said.clone() }) }
+    if parts.len() == 2 && parts[0] == SYSTEM { return .Some(Address { tenant: SYSTEM, name: parts[1].clone() }) }
+    .None
+}
+
+/// What the automaton `a` is called by one of `tenant`: its name alone there, and its whole address elsewhere.
+pub fn Address.said_in(a: Address, tenant: str) -> str { if a.tenant == tenant { a.name.clone() } else { a.text() } }

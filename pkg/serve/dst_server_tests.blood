@@ -183,9 +183,10 @@ priv fn key_columns(table: str) -> Vec<str> {
     if table.ends_with("__idempotency") { return ["record", "record_id", "key"] }
     if table.ends_with("__blobs") { return ["record", "record_id", "digest"] }
     if table.ends_with("__notices") { return ["hook", "record", "record_id", "seq"] }
-    if table.ends_with("__temper_automatons") || table == "sim_schemas" { return ["name"] }
-    if table.ends_with("__versions") { return ["name", "version"] }
-    if table.ends_with("__surfaces") { return ["name", "page"] }
+    if table == "sim_schemas" { return ["name"] }
+    if table.ends_with("__temper_automatons") { return ["tenant", "name"] }
+    if table.ends_with("__versions") { return ["tenant", "name", "version"] }
+    if table.ends_with("__surfaces") { return ["tenant", "name", "page"] }
     if table.ends_with("__sets") { return ["record"] }
     if table.ends_with("__changes") { return ["record", "record_id"] }
     if table.ends_with("__vault") { return ["handle"] }

@@ -154,9 +154,9 @@ priv fn member(text: str, name: str) -> str {
 
 priv fn owner() -> Caller { Caller { person: .Some("rita"), roles: ["owner"] } }
 
-priv fn probe(id: str) -> Place { Place { app: "watchloop", record: "Probe", id: id.clone() } }
+priv fn probe(id: str) -> Place { Place { app: t1("watchloop"), record: "Probe", id: id.clone() } }
 
-priv fn note(id: str) -> Place { Place { app: "notes", record: "Note", id: id.clone() } }
+priv fn note(id: str) -> Place { Place { app: t1("notes"), record: "Note", id: id.clone() } }
 
 priv fn make(mut e: Engine, place: Place, name: str, req_id: str, inputs: str) -> Answer needs { Outside } {
     e.ask(place, .Move { caller: owner(), move_name: name.clone(), req_id: if req_id.is_empty() { .None } else { .Some(req_id.clone()) }, inputs: inputs.clone() })
@@ -182,7 +182,7 @@ test "a probe checks its target by itself, and what a dead node had begun is don
         defer Engine.close(move a)
         let b = engine("b")?
         defer Engine.close(move b)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert has(make(mut a, probe("p1"), "create", "c1", CREATE).body, ["\"status\":\"Idle\"", "\"pending_timers\":1", "\"node\":\"a\""])
         assert a.take_calls().is_empty()
         pass(mut a, 5_200)
@@ -199,14 +199,14 @@ test "a probe checks its target by itself, and what a dead node had begun is don
         for _ in 0..20 { if b.calls.is_empty() { pass(mut b, 1_000) } }
         let again = b.take_calls()
         assert again.len() == 1 && again[0].request == calls[0].request && again[0].effect.again && !calls[0].effect.again
-        b.settle("watchloop", again[0].effect, .Applied, "{\"score\":98,\"cost\":2,\"extra\":true}")
+        b.settle(t1("watchloop"), again[0].effect, .Applied, "{\"score\":98,\"cost\":2,\"extra\":true}")
         assert has(look(mut b, probe("p1")), ["\"node\":\"b\"", "\"status\":\"Idle\"", "\"spent\":2", "\"pending_effects\":0"])
         assert has(b.ask(probe("p1"), .Events { caller: owner() }).body, ["\"chain_valid\":true", "\"cause\":\"effect_answer\""])
 
         // What `a` is told now changes nothing, and neither does a second answer to the same call.
         let before = member(look(mut a, probe("p1")), "event_hash")
-        a.settle("watchloop", calls[0].effect, .Failed, "{}")
-        b.settle("watchloop", again[0].effect, .Failed, "{}")
+        a.settle(t1("watchloop"), calls[0].effect, .Failed, "{}")
+        b.settle(t1("watchloop"), again[0].effect, .Failed, "{}")
         assert member(look(mut a, probe("p1")), "event_hash") == before
         assert has(make(mut a, probe("p1"), "create", "c1", CREATE).body, ["\"duplicate\":true", "\"event_seq\":1"])
     }
@@ -218,7 +218,7 @@ test "two failed checks halt a probe, with no timer left" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert make(mut a, probe("p"), "create", "", CREATE).status == 200
         for outcome in [Outcome.Failed, Outcome.Applied] {
             pass(mut a, 5_200)
@@ -241,7 +241,7 @@ test "a check that nobody answers ends by the status's own timer" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert make(mut a, probe("p"), "create", "", CREATE).status == 200
         pass(mut a, 5_200)
         assert has(look(mut a, probe("p")), ["\"status\":\"Checking\""])
@@ -256,7 +256,7 @@ test "a refused move says why in the automaton's words and leaves nothing behind
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         let p = probe("p")
         let nobody = Caller {}
         assert a.ask(p, .Move { caller: nobody.clone(), move_name: "create", req_id: .None, inputs: CREATE }).status == 403
@@ -280,8 +280,8 @@ test "a refused move says why in the automaton's words and leaves nothing behind
         assert has(look(mut a, p), ["\"event_seq\":1"])
         assert a.take_troubles().is_empty()
 
-        assert a.ask(Place { app: "nope", record: "Probe", id: "p" }, .Read { caller: owner() }).status == 404
-        assert a.ask(Place { app: "watchloop", record: "Nope", id: "p" }, .Read { caller: owner() }).status == 404
+        assert a.ask(Place { app: t1("nope"), record: "Probe", id: "p" }, .Read { caller: owner() }).status == 404
+        assert a.ask(Place { app: t1("watchloop"), record: "Nope", id: "p" }, .Read { caller: owner() }).status == 404
     }
 }
 
@@ -290,7 +290,7 @@ test "records write to each other once each, and hear what came of it" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        let admitted = a.admit(NOTES)
+        let admitted = a.admit("t1", NOTES)
         assert admitted.status == 200 && has(admitted.body, ["\"app\":\"notes\""])
         for id in ["x", "y:1", "z"] { assert make(mut a, note(id), "open", "", "{\"secret\":\"$id\"}").status == 200 }
         assert make(mut a, note("z"), "close", "", "{}").status == 200
@@ -304,9 +304,9 @@ test "records write to each other once each, and hear what came of it" {
         assert has(look(mut a, note("z")), ["\"heard\":0", "\"status\":\"Done\""])
 
         // A message from another automaton comes with no role of this one, not even one that says it is the same.
-        let twice = a.ask(note("y:1"), .Arrive { from_app: "notes", sender: "x", key: "sent/notes:Note:x#2.1", move_name: "hear", inputs: "{}" })
+        let twice = a.ask(note("y:1"), .Arrive { from_app: t1("notes"), sender: "x", key: "sent/notes:Note:x#2.1", move_name: "hear", inputs: "{}" })
         assert twice.status == 403 && has(look(mut a, note("y:1")), ["\"heard\":1"])
-        assert a.ask(note("y:1"), .Arrive { from_app: "other", sender: "1", key: "sent/other:R:1#1.0", move_name: "hear", inputs: "{}" }).status == 403
+        assert a.ask(note("y:1"), .Arrive { from_app: t1("other"), sender: "1", key: "sent/other:R:1#1.0", move_name: "hear", inputs: "{}" }).status == 403
     }
 }
 
@@ -315,7 +315,7 @@ test "a caller reads the fields the policy lets them, in the row, the log and a 
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(NOTES).status == 200
+        assert a.admit("t1", NOTES).status == 200
         let opened = make(mut a, note("x"), "open", "", "{\"secret\":\"hush\"}")
         assert opened.status == 200 && !opened.body.contains("secret") && !opened.body.contains("hush")
         for command in [Command.Read { caller: owner() }, Command.Events { caller: owner() }] {
@@ -336,28 +336,28 @@ test "a new version is one conditional write that every node follows, and old re
         defer Engine.close(move a)
         let b = engine("b")?
         defer Engine.close(move b)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         // The same automaton again is no change, and another under its name is refused.
-        assert b.admit(source).status == 200
-        assert b.admit(with_note(source)).status == 409
+        assert b.admit("t1", source).status == 200
+        assert b.admit("t1", with_note(source)).status == 409
         assert make(mut a, probe("p"), "create", "", CREATE).status == 200
 
-        assert b.evolve("watchloop", 1, with_note(source), Caller {}).status == 403
-        assert b.evolve("nope", 1, source, owner()).status == 404
-        assert b.evolve("watchloop", 1, "pub struct {", owner()).status == 422
-        assert b.evolve("watchloop", 1, NOTES, owner()).status == 422
-        let next = b.evolve("watchloop", 1, with_note(source), owner())
+        assert b.evolve(t1("watchloop"), 1, with_note(source), Caller {}).status == 403
+        assert b.evolve(t1("nope"), 1, source, owner()).status == 404
+        assert b.evolve(t1("watchloop"), 1, "pub struct {", owner()).status == 422
+        assert b.evolve(t1("watchloop"), 1, NOTES, owner()).status == 422
+        let next = b.evolve(t1("watchloop"), 1, with_note(source), owner())
         assert next.status == 200 && has(next.body, ["\"version\":2"])
-        assert a.evolve("watchloop", 1, with_note(source), owner()).status == 409
-        assert has(a.sheet("watchloop").body, ["watchloop, version 2"]) && a.sheet("watchloop").plain
+        assert a.evolve(t1("watchloop"), 1, with_note(source), owner()).status == 409
+        assert has(a.sheet(t1("watchloop")).body, ["watchloop, version 2"]) && a.sheet(t1("watchloop")).plain
 
         // `a` has the version before in memory. Its next read and move are of the one `b` deployed.
         assert has(look(mut a, probe("p")), ["\"app_version\":2", "\"note\":\"added\""])
         assert has(make(mut a, probe("p"), "halt", "", "{}").body, ["\"app_version\":2", "\"note\":\"added\"", "\"event_seq\":2"])
         assert has(a.ask(probe("p"), .Events { caller: owner() }).body, ["\"chain_valid\":true"])
-        assert a.stores.find("watchloop")? is .Some(kept) && kept.version == 2 && kept.spec_source == with_note(source)
-        assert a.health().automatons == ["watchloop"] && a.health().apps == ["watchloop"]
-        assert has(a.status().body, ["\"ok\":true", "\"node\":\"a\"", "\"backend\":\"sqlite\"", "\"automatons\":[{\"name\":\"watchloop\",\"version\":2,"])
+        assert a.stores.find(t1("watchloop"))? is .Some(kept) && kept.version == 2 && kept.spec_source == with_note(source)
+        assert a.health().automatons == ["t1/watchloop"] && a.health().apps == ["t1/watchloop"]
+        assert has(a.status().body, ["\"ok\":true", "\"node\":\"a\"", "\"backend\":\"sqlite\"", "\"automatons\":[{\"tenant\":\"t1\",\"name\":\"watchloop\",\"version\":2,"])
     }
 }
 
@@ -367,7 +367,7 @@ test "an automaton that breaks its own rule is refused with the run that breaks 
         let a = engine("a")?
         defer Engine.close(move a)
         let guard = "        if self.spent + cost > self.budget {\n            fail \"Remediation cannot exceed the hard budget ceiling.\"\n        }\n"
-        let refused = a.admit(edited(source, guard, ""))
+        let refused = a.admit("t1", edited(source, guard, ""))
         assert refused.status == 422 && has(refused.body, ["\"rule\":\"within_budget\"", "\"move\":\"remediate\""])
         assert a.health().apps.is_empty()
     }
@@ -386,17 +386,17 @@ test "a changed event breaks the chain, and a changed automaton is not run" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert make(mut a, probe("p"), "create", "", CREATE).status == 200
         assert make(mut a, probe("p"), "halt", "", "{}").status == 200
         assert has(a.ask(probe("p"), .Events { caller: owner() }).body, ["\"chain_valid\":true"])
-        meddle("watchloop", "UPDATE \"__events\" SET \"cause\" = 'timer' WHERE \"seq\" = 2")?
+        meddle("t1/watchloop", "UPDATE \"__events\" SET \"cause\" = 'timer' WHERE \"seq\" = 2")?
         assert has(a.ask(probe("p"), .Events { caller: owner() }).body, ["\"chain_valid\":false"])
 
         meddle("_registry", "UPDATE \"__temper_automatons\" SET \"spec_source\" = replace(\"spec_source\", 'cost must be positive', 'costs something')")?
         let b = engine("b")?
         defer Engine.close(move b)
-        assert b.sheet("watchloop").status == 503 && b.sheet("watchloop").status == 503
+        assert b.sheet(t1("watchloop")).status == 503 && b.sheet(t1("watchloop")).status == 503
         // It is said once, however often somebody asks.
         assert b.take_troubles().len() == 1
         assert make(mut b, probe("p"), "resume", "", "{}").status == 503
@@ -421,7 +421,7 @@ priv fn request_for(source: str, edges: Edges, inputs: str) -> str needs { std.t
     let effect = temper_sqldb.Effect {
         record: "Probe", id: "p", seq: 1, n: 0, kind: .CallEgress, target: "target_health", target_record: "", target_id: "", move_name: "", inputs: inputs.clone(), paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
-    let made = try outbound(a.app, edges.overrides, edges.vault, effect)
+    let made = try outbound(t1(a.app.name), a.app, edges.overrides, edges.vault, effect)
     match made {
         .Ok(call) => shown_call(call),
         .Err(CannotCall { why }) => "cannot: $why",
@@ -471,10 +471,10 @@ priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 priv fn turned_back(text: str) -> u64 { if parse_request(bytes(text)) is .Bad { answer } { answer.status } else { 0 } }
 
 test "a request is read once all of it is there, and what follows is left alone" {
-    let text = "POST /apps?x=1 HTTP/1.1\r\nHost: h\r\ncontent-LENGTH:  4 \r\n\r\n{\"a\""
+    let text = "POST /tenants/t1/apps?x=1 HTTP/1.1\r\nHost: h\r\ncontent-LENGTH:  4 \r\n\r\n{\"a\""
     let sent = bytes(text)
     for n in 0..sent.len() { assert parse_request(sent.slice(0, n)) == .Partial }
-    let want = Request { method: "POST", path: "/apps", headers: [("Host", "h"), ("content-LENGTH", "4")], body: bytes("{\"a\""), keep_alive: true }
+    let want = Request { method: "POST", path: "/tenants/t1/apps", headers: [("Host", "h"), ("content-LENGTH", "4")], body: bytes("{\"a\""), keep_alive: true }
     assert parse_request(sent) == .Whole { request: want.clone(), used: sent.len() }
     assert parse_request(bytes("${text}GET / HTTP/1.1\r\n\r\n")) == .Whole { request: want.clone(), used: sent.len() }
     assert want.header("HOST") == .Some("h") && want.header("x") == .None
@@ -501,26 +501,26 @@ priv fn meaning(method: str, path: str, headers: Vec<(str, str)>, body: str) -> 
 test "each path means one thing" {
     let as_owner: Vec<(str, str)> = [("x-caller-role", "owner, staff"), ("X-Caller-Person", "rita")]
     let caller = Caller { person: .Some("rita"), roles: ["owner", "staff"] }
-    let place = Place { app: "w", record: "Probe", id: "a/b:c" }
+    let place = Place { app: t1("w"), record: "Probe", id: "a/b:c" }
     assert meaning("GET", "/health", [], "") == .Ok(.Health { caller: Caller {} }) && meaning("GET", "/status", [], "") == .Ok(.Status { caller: Caller {} }) && meaning("POST", "/status", [], "") == .Err(405)
-    assert meaning("POST", "/apps", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
-    assert meaning("POST", "/apps", [], "{\"source\":\"@temper.automaton(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
-    assert meaning("GET", "/apps/w/sheet", [], "") == .Ok(.Sheet { app: "w" })
-    assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\"}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone() })
-    assert meaning("POST", "/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\",\"break_imports\":true}") == .Ok(.Evolve { app: "w", base: 1, source: "s", caller: caller.clone(), break_imports: true })
-    assert meaning("POST", "/apps/w/rewind", as_owner, "{\"target_version\":1,\"break_imports\":true}") == .Ok(.Rewind { app: "w", target: 1, caller: caller.clone(), break_imports: true })
-    assert meaning("GET", "/apps/w/Probe/a%2Fb:c", as_owner, "") == .Ok(.Tell { place: place.clone(), command: .Read { caller: caller.clone() } })
-    assert meaning("GET", "/apps/w/Probe/a%2Fb:c/events", [], "") == .Ok(.Tell { place: place.clone(), command: .Events { caller: Caller {} } })
-    let moves = meaning("POST", "/apps/w/Probe/a%2Fb:c/create", as_owner, "{\"title\":\"a\",\"req_id\":\"r\",\"n\":1}")
+    assert meaning("POST", "/tenants/t1/apps", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")", tenant: "t1" })
+    assert meaning("POST", "/tenants/t1/apps", [], "{\"source\":\"@temper.automaton(\\\"x\\\")\"}") == .Ok(.Admit { source: "@temper.automaton(\"x\")", tenant: "t1" })
+    assert meaning("GET", "/tenants/t1/apps/w/sheet", [], "") == .Ok(.Sheet { app: t1("w") })
+    assert meaning("POST", "/tenants/t1/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\"}") == .Ok(.Evolve { app: t1("w"), base: 1, source: "s", caller: caller.clone() })
+    assert meaning("POST", "/tenants/t1/apps/w/evolve", as_owner, "{\"base_version\":1,\"source\":\"s\",\"break_imports\":true}") == .Ok(.Evolve { app: t1("w"), base: 1, source: "s", caller: caller.clone(), break_imports: true })
+    assert meaning("POST", "/tenants/t1/apps/w/rewind", as_owner, "{\"target_version\":1,\"break_imports\":true}") == .Ok(.Rewind { app: t1("w"), target: 1, caller: caller.clone(), break_imports: true })
+    assert meaning("GET", "/tenants/t1/apps/w/Probe/a%2Fb:c", as_owner, "") == .Ok(.Tell { place: place.clone(), command: .Read { caller: caller.clone() } })
+    assert meaning("GET", "/tenants/t1/apps/w/Probe/a%2Fb:c/events", [], "") == .Ok(.Tell { place: place.clone(), command: .Events { caller: Caller {} } })
+    let moves = meaning("POST", "/tenants/t1/apps/w/Probe/a%2Fb:c/create", as_owner, "{\"title\":\"a\",\"req_id\":\"r\",\"n\":1}")
     assert moves == .Ok(.Tell { place: place.clone(), command: .Move { caller: caller.clone(), move_name: "create", req_id: .Some("r"), inputs: "{\"title\":\"a\",\"n\":1}" } })
-    assert meaning("POST", "/apps/w/Probe/a%2Fb:c/halt", [], "") == .Ok(.Tell { place, command: .Move { caller: Caller {}, move_name: "halt", req_id: .None, inputs: "{}" } })
+    assert meaning("POST", "/tenants/t1/apps/w/Probe/a%2Fb:c/halt", [], "") == .Ok(.Tell { place, command: .Move { caller: Caller {}, move_name: "halt", req_id: .None, inputs: "{}" } })
 
-    for body in ["{", "[]", "{\"req_id\":1}", "{\"req_id\":\"\"}", "{} x"] { assert meaning("POST", "/apps/w/Probe/p/create", [], body) == .Err(400) }
-    assert meaning("POST", "/apps/w/evolve", [], "{\"source\":\"s\"}") == .Err(400) && meaning("POST", "/apps", [], "{\"src\":\"s\"}") == .Err(400)
-    assert meaning("GET", "/apps/w/Probe/%zz", [], "") == .Err(400) && meaning("GET", "/apps/w/Probe/", [], "") == .Err(400)
+    for body in ["{", "[]", "{\"req_id\":1}", "{\"req_id\":\"\"}", "{} x"] { assert meaning("POST", "/tenants/t1/apps/w/Probe/p/create", [], body) == .Err(400) }
+    assert meaning("POST", "/tenants/t1/apps/w/evolve", [], "{\"source\":\"s\"}") == .Err(400) && meaning("POST", "/tenants/t1/apps", [], "{\"src\":\"s\"}") == .Err(400)
+    assert meaning("GET", "/tenants/t1/apps/w/Probe/%zz", [], "") == .Err(400) && meaning("GET", "/tenants/t1/apps/w/Probe/", [], "") == .Err(400)
     assert meaning("GET", "/", [], "") == .Ok(.Index) && meaning("POST", "/", [], "") == .Err(405)
-    for path in ["/health/x", "/apps/w", "/apps/w/x", "/apps/%2E%2E/sheet", "/apps/a%2Fb/sheet", "/apps/w/Pr:obe/p", "/apps/w/Probe/p/x/y"] { assert meaning("GET", path, [], "") == .Err(404) }
-    assert meaning("GET", "/apps", [], "") == .Err(405) && meaning("GET", "/apps/w/Probe/p/create", [], "") == .Err(405) && meaning("DELETE", "/apps/w/Probe/p", [], "") == .Err(405)
+    for path in ["/health/x", "/tenants/t1/apps/w/x", "/tenants/t1/apps/%2E%2E/sheet", "/tenants/t1/apps/a%2Fb/sheet", "/tenants/t1/apps/w/Pr:obe/p", "/tenants/t1/apps/w/Probe/p/x/y"] { assert meaning("GET", path, [], "") == .Err(404) }
+    assert meaning("GET", "/tenants/t1/apps", [], "") == .Err(405) && meaning("GET", "/tenants/t1/apps/w", [], "") == .Err(405) && meaning("GET", "/tenants/t1/apps/w/Probe/p/create", [], "") == .Err(405) && meaning("DELETE", "/tenants/t1/apps/w/Probe/p", [], "") == .Err(405)
 }
 
 test "an automaton is found under both of its paths" {
@@ -542,10 +542,10 @@ test "an automaton is found under both of its paths" {
         ("GET", "", "")
         ("GET", "/a%2Fb/sheet", "")
     ] {
-        assert meaning(method, "/automatons$rest", [], body) == meaning(method, "/apps$rest", [], body)
+        assert meaning(method, "/tenants/t1/automatons$rest", [], body) == meaning(method, "/tenants/t1/apps$rest", [], body)
     }
-    assert meaning("POST", "/automatons", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")" })
-    assert meaning("DELETE", "/tenants/t/automatons/w", [], "") == .Ok(.Retire { app: "w", caller: Caller {} })
+    assert meaning("POST", "/tenants/t1/automatons", [], "@temper.automaton(\"x\")") == .Ok(.Admit { source: "@temper.automaton(\"x\")", tenant: "t1" })
+    assert meaning("DELETE", "/tenants/t1/automatons/w", [], "") == .Ok(.Retire { app: t1("w"), caller: Caller {} })
 }
 
 test "who the headers say is calling" {
@@ -690,11 +690,11 @@ test "over real sockets, clients are answered and egresses are called" {
 /// What the client and the egress heard, in turn.
 priv fn talk_over_sockets(mut server: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, listener: std.os.Fd, source: str) -> Vec<str> needs { Outside } fails { std.sys.IoError } {
     let heard: Vec<str> = []
-    send_text(client, "POST /apps HTTP/1.1\r\nContent-Length: ${source.len()}\r\n\r\n$source")?
+    send_text(client, "POST /tenants/t1/apps HTTP/1.1\r\nContent-Length: ${source.len()}\r\n\r\n$source")?
     heard.push(hear(mut server, jobs, done, client, "}\n")?)
     // Two requests in one write.
-    let create = "POST /apps/watchloop/Probe/p/create HTTP/1.1\r\nX-Caller-Role: owner\r\nContent-Length: ${CREATE.len()}\r\n\r\n$CREATE"
-    send_text(client, "${create}GET /apps/watchloop/sheet HTTP/1.1\r\n\r\n")?
+    let create = "POST /tenants/t1/apps/watchloop/Probe/p/create HTTP/1.1\r\nX-Caller-Role: owner\r\nContent-Length: ${CREATE.len()}\r\n\r\n$CREATE"
+    send_text(client, "${create}GET /tenants/t1/apps/watchloop/sheet HTTP/1.1\r\n\r\n")?
     heard.push(hear(mut server, jobs, done, client, "Advisories")?)
 
     heard.push(play_egress(mut server, jobs, done, listener, "HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"score\":98,\"cost\":2} ")?)
@@ -702,7 +702,7 @@ priv fn talk_over_sockets(mut server: Server, jobs: std.sync.Channel<Order>, don
     let _ = play_egress(mut server, jobs, done, listener, "")?
     let _ = play_egress(mut server, jobs, done, listener, "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n")?
     for _ in 0..50 { server.turn(jobs, done, TICK_MS)? }
-    send_text(client, "GET /apps/watchloop/Probe/p HTTP/1.1\r\nX-Caller-Person: rita\r\n\r\n")?
+    send_text(client, "GET /tenants/t1/apps/watchloop/Probe/p HTTP/1.1\r\nX-Caller-Person: rita\r\n\r\n")?
     heard.push(hear(mut server, jobs, done, client, "}\n")?)
     send_text(client, "hello\r\n\r\n")?
     heard.push(hear(mut server, jobs, done, client, "}\n")?)

@@ -89,10 +89,10 @@ priv fn open_follow(t: Temper, app: str, thing: str, token: str, after: Option<u
         let _ = t.ask(Call { path: "/status", token: token.clone() })?
         return .None
     }
-    if !is_name(app) || thing.is_empty() { fail stop("bad_input", "A stream follows one thing of one app.", "Ask for /mcp?app=<app>&thing=<thing>.") }
-    let .Some(shape) = Shape.read(t.ask(Call { path: "/automatons/$app/openapi.json", token: token.clone() })?.body) else { fail stop("unavailable", "Temper does not say what $app is made of.", "Try again in a moment.") }
+    if !is_app(app) || thing.is_empty() { fail stop("bad_input", "A stream follows one thing of one app.", "Ask for /mcp?app=<app>&thing=<thing>.") }
+    let .Some(shape) = Shape.read(t.ask(Call { path: "${at(app)}/openapi.json", token: token.clone() })?.body) else { fail stop("unavailable", "Temper does not say what $app is made of.", "Try again in a moment.") }
     let .Some(kind) = shape.thing(thing) else { fail stop("not_found", "$app has no thing $thing.", "Read the app with inspect_app for its things.") }
-    let now = t.ask(Call { path: "/automatons/$app/tdata/$$events?set=${kind.name}&$$top=1", token: token.clone() })?
+    let now = t.ask(Call { path: "${at(app)}/tdata/$$events?set=${kind.name}&$$top=1", token: token.clone() })?
     let doc = std.json.Doc.parse(now.body) catch { std.json.Bad { .. } => fail stop("unavailable", "Temper's answer is not JSON.", "Try again in a moment.") }
     .Some(Follow { app: app.clone(), thing: kind, token: token.clone(), after: after ?? count_in(doc.root(), "after") })
 }
@@ -102,7 +102,7 @@ priv fn open_follow(t: Temper, app: str, thing: str, token: str, after: Option<u
 /// going on from any of them would be to miss the rest.
 priv fn next_changes(t: Temper, follow: Follow) -> Outcome needs { Reach } fails { Stop } {
     let reply = t.ask(Call {
-        path: "/automatons/${follow.app}/tdata/$$events?set=${follow.thing.name}&after=${follow.after}&timeout_ms=$HOLD_MS", token: follow.token.clone(), ms: HOLD_MS + 15_000,
+        path: "${at(follow.app)}/tdata/$$events?set=${follow.thing.name}&after=${follow.after}&timeout_ms=$HOLD_MS", token: follow.token.clone(), ms: HOLD_MS + 15_000,
     })?
     let doc = std.json.Doc.parse(reply.body) catch { std.json.Bad { .. } => fail stop("unavailable", "Temper's answer is not JSON.", "Try again in a moment.") }
     let after = count_in(doc.root(), "after")

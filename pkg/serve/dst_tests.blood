@@ -22,7 +22,13 @@ priv const EPOCH_NS: i64 = 1_798_000_000_000_000_000
 /// `OVERLAP_MS`.
 priv const SKEW_MS: u64 = 2_400
 
-priv const DESKS: [str; 2] = ["desk_a", "desk_b"]
+priv const DESKS: [str; 2] = ["tenant-a/desk_a", "tenant-a/desk_b"]
+
+/// The automaton that `said` names with its tenant.
+priv fn sim_at(said: str) -> temper_sqldb.Address { let parts = said.split("/"); addressed(parts[0], parts[1]) }
+
+/// The source of `DESKS[app]` at `version`.
+priv fn sim_desk(app: u64, version: u64) -> str { desk(sim_at(DESKS[app]).name, sim_at(DESKS[1 - app]).name, version) }
 priv const JOBS: [str; 3] = ["j1", "j2", "j3"]
 
 /// How often each kind of fault comes, in a thousand times that it could. A seed has some kinds and not others.
@@ -112,7 +118,7 @@ enum SimLater {
     /// The server finds that a client is gone.
     Bury { pid: u64 },
     /// An egress's answer reaches the node that called.
-    Answer { node: u64, run: u64, app: str, effect: temper_sqldb.Effect, outcome: Outcome },
+    Answer { node: u64, run: u64, app: temper_sqldb.Address, effect: temper_sqldb.Effect, outcome: Outcome },
     Hear { node: u64, words: Vec<temper_sqldb.Word> },
 }
 
@@ -298,7 +304,6 @@ fn Sim.came_to(mut m: Sim, n: u64, done: SimDone) {
     for c in done.calls { m.call(n, c) }
     let busy = std.mem.replace(mut m.nodes[n].busy, .Nothing)
     let .Some(answer) = done.answer else {
-        if busy is .Whose { theirs } && !theirs { m.note("n$n finds whose it is") } else if busy is .Whose { .. } { m.book.wrong.push("n$n shows a tenant the automaton of another") }
         return
     }
     m.note("n$n answers ${std.text.show(busy)}: ${answer.status} ${if answer.status == 200 { member(answer.body, "event_seq") } else { answer.body }}")
@@ -307,7 +312,7 @@ fn Sim.came_to(mut m: Sim, n: u64, done: SimDone) {
             if m.book.asks[i].told == .Some(503) && answer.status == 200 { m.seen.confirmed_after_doubt += 1 }
             m.book.told(i, answer)
             if answer.status == 503 { m.doubt(i) } else if answer.status == 200 { m.seen.confirmed += 1 } else { m.seen.refused += 1 }
-            for a in DESKS { if a != m.book.asks[i].place.app && answer.body.contains("mark-$a") { m.book.wrong.push("the answer to request ${m.book.asks[i].tag} shows what is of $a") } }
+            for a in DESKS { if a != m.book.asks[i].place.app.text() && answer.body.contains("mark-$a") { m.book.wrong.push("the answer to request ${m.book.asks[i].tag} shows what is of $a") } }
         },
         .Look { app, job, from } => { m.seen.reads += 1; m.book.shown(desk_job(app, job), from, answer) },
         .Evolve { app, base } => {
@@ -319,18 +324,18 @@ fn Sim.came_to(mut m: Sim, n: u64, done: SimDone) {
                 m.book.must(answer.status is 409 | 503, "version ${base + 1} of ${DESKS[app]} was answered with ${answer.status} ${answer.body}")
             }
         },
-        .Whose { theirs } => m.book.must(answer.status == 503 || (theirs && answer.status == 404), "n$n answers ${answer.status} to whose an automaton is"),
-        .Fresh { tenant } => if answer.status != 200 { m.book.must(answer.status is 403 | 404 | 409 | 503, "a new automaton was answered with ${answer.status} ${answer.body}") } else {
+        .Whose { theirs } => m.book.must(answer.status == 503 || answer.status == (if theirs { 404 } else { 200 }), "n$n answers ${answer.status} about a desk of ${if theirs { "a tenant that has none" } else { "its tenant" }}"),
+        .Fresh { tenant } => if answer.status != 200 { m.book.must(answer.status == 503, "a new automaton was answered with ${answer.status} ${answer.body}") } else {
             m.seen.names_taken += 1
             let hash = member(answer.body, "bundle_hash")
-            let .Some(i) = m.book.app("fresh") else { m.book.wrong.push("fresh was deployed, and is not there"); return }
-            m.book.must(m.book.apps[i].tenant == "tenant-$tenant" && m.book.apps[i].bundle == hash, "fresh was confirmed to tenant-$tenant, and is ${m.book.apps[i].tenant}'s")
+            let .Some(i) = m.book.app("tenant-$tenant/fresh") else { m.book.wrong.push("fresh was deployed, and is not there"); return }
+            m.book.must(m.book.apps[i].bundle == hash, "fresh was confirmed to tenant-$tenant, and is another there")
         },
         .Nothing => (),
     }
 }
 
-priv fn desk_job(app: u64, job: u64) -> Place { Place { app: DESKS[app].clone(), record: "Job", id: JOBS[job].clone() } }
+priv fn desk_job(app: u64, job: u64) -> Place { Place { app: sim_at(DESKS[app]), record: "Job", id: JOBS[job].clone() } }
 
 /// Node `n` calls through an egress. It hears something within the egress's deadline, or gives up then.
 fn Sim.call(mut m: Sim, n: u64, c: Outbound) {
@@ -374,7 +379,7 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
         m.seen.versions_raced += 1
         m.nodes[n].busy = .Evolve { app, base }
         m.note("n$n is asked for version ${base + 1} of ${DESKS[app]} too")
-        m.go(links, n, .Evolve { app: DESKS[app].clone(), base, source: desk(DESKS[app], DESKS[1 - app], base + 1) })
+        m.go(links, n, .Evolve { app: sim_at(DESKS[app]), base, source: sim_desk(app, base + 1) })
         return
     }
     if !waiting.is_empty() && roll < 5 {
@@ -391,7 +396,7 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
     if m.faulty && roll == 5 {
         let (app, job) = (m.below(2), m.below(3))
         let at = desk_job(app, job)
-        let from = m.book.job("${at.app}:${at.id}").seq
+        let from = m.book.job("${at.app.text()}:${at.id}").seq
         m.nodes[n].busy = .Look { app, job, from }
         m.note("n$n is asked to show ${at.name()}")
         m.go(links, n, .Ask { place: at, command: .Read { caller: sim_owner() } })
@@ -404,12 +409,12 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
         if base < 5 {
             m.nodes[n].busy = .Evolve { app, base }
             m.note("n$n is asked for version ${base + 1} of ${DESKS[app]}")
-            m.go(links, n, .Evolve { app: DESKS[app].clone(), base, source: desk(DESKS[app], DESKS[1 - app], base + 1) })
+            m.go(links, n, .Evolve { app: sim_at(DESKS[app]), base, source: sim_desk(app, base + 1) })
             return
         }
     }
     if m.faulty && m.fresh < 2 && m.now_ns > 3_000 * MS && (roll == 7 || (m.fresh == 1 && m.nodes.any({ k => k.busy is .Fresh { .. } }))) {
-        // Two tenants want the same name, often at once.
+        // Two tenants want the same name, often at once, and both get it.
         m.fresh += 1
         if m.nodes.any({ k => k.busy is .Fresh { .. } }) { m.seen.names_raced += 1 }
         m.nodes[n].busy = .Fresh { tenant: m.fresh }
@@ -421,13 +426,13 @@ fn Sim.employ(mut m: Sim, links: Vec<SimLink>, n: u64) needs { std.sys.Fs } {
         let app = m.below(2)
         let theirs = m.below(2) == 0
         m.nodes[n].busy = .Whose { theirs }
-        m.go(links, n, .Whose { tenant: if theirs { "tenant-b" } else { m.book.apps[app].tenant.clone() }, app: DESKS[app].clone() })
+        m.go(links, n, .Whose { app: addressed(if theirs { "tenant-b" } else { "tenant-a" }, sim_at(DESKS[app]).name) })
         return
     }
     m.go(links, n, .Tick)
 }
 
-/// An automaton that two tenants deploy under the same name.
+/// An automaton that two tenants each deploy under the same name.
 priv const FRESH: str = r##"
 @temper.automaton("fresh", roles: ["owner"])
 
@@ -462,7 +467,7 @@ fn Sim.wish(mut m: Sim) {
         ["add", "add", "arm", "arm", "tell", "tell", "write", "write", "ask_bank", "ask_bank", "send_mail", "send_mail", "pay", "pay", "pay", "add", "open", "arm", "write", "shut"][m.below(if m.next_tag > 40 { 20 } else { 19 })].clone()
     }
     let inputs: str = match called {
-        "open" => "{\"mark\":\"mark-${place.app}\",\"tag\":$tag}",
+        "open" => "{\"mark\":\"mark-${place.app.text()}\",\"tag\":$tag}",
         "add" => "{\"by\":${1 + m.below(9)},\"tag\":$tag}",
         "tell" | "write" => {
             let to = JOBS[m.below(3)].clone()
@@ -574,7 +579,7 @@ fn Sim.kept(mut m: Sim) needs { std.sys.Fs } {
         m.book.read(t)
         let words: Vec<temper_sqldb.Word> = []
         for (channel, text) in t.words {
-            let word = temper_sqldb.Word { app: text.split(":")[0].clone(), evolved: channel == "temper_evolved", by: t.pid.to_u32() }
+            let word = temper_sqldb.Word { app: sim_at(text.split(":")[0]), evolved: channel == "temper_evolved", by: t.pid.to_u32() }
             if !words.contains(word) { words.push(word) }
         }
         if words.is_empty() { continue }
@@ -758,7 +763,7 @@ fn Sim.look_everywhere(mut m: Sim, links: Vec<SimLink>) needs { std.sys.Fs } {
         for app in 0..2 {
             for job in 0..3 {
                 let at = desk_job(app, job)
-                let key = "${at.app}:${at.id}"
+                let key = "${at.app.text()}:${at.id}"
                 let j = m.book.job(key)
                 if j.seq == 0 { continue }
                 for which in 0..2 {
@@ -767,7 +772,7 @@ fn Sim.look_everywhere(mut m: Sim, links: Vec<SimLink>) needs { std.sys.Fs } {
                     let .Some(a) = last else { m.book.wrong.push("n$n gives no answer about $key at the end"); continue }
                     if which == 0 {
                         m.book.shown(at, j.seq, a)
-                        m.book.must(member(a.body, "app_version") == "${m.book.apps[app].version}", "n$n runs version ${member(a.body, "app_version")} of ${at.app}, and the registry has ${m.book.apps[app].version}")
+                        m.book.must(member(a.body, "app_version") == "${m.book.apps[app].version}", "n$n runs version ${member(a.body, "app_version")} of ${at.app.text()}, and the registry has ${m.book.apps[app].version}")
                     } else { m.book.must(a.status == 200 && member(a.body, "chain_valid") == "true", "the log of $key does not hold together: ${a.status}") }
                 }
             }
@@ -853,8 +858,8 @@ priv fn simulate(seed: u64) -> SimResult needs { std.tasks.Tasks, std.sys.Fs } f
 fn Sim.run(mut m: Sim, links: Vec<SimLink>) needs { std.sys.Fs } {
     m.go(links, 0, .Open { name: "n0" })
     let _ = m.finish_order(links, 0)
-    for app in 0..2 { m.prepare(links, .Admit { source: desk(DESKS[app], DESKS[1 - app], 1), tenant: m.book.apps[app].tenant.clone() }) }
-    for app in DESKS { m.prepare(links, .Rule { app: app.clone(), statement: PAY_RULE }) }
+    for app in 0..2 { m.prepare(links, .Admit { source: sim_desk(app, 1), tenant: "tenant-a" }) }
+    for app in DESKS { m.prepare(links, .Rule { app: sim_at(app), statement: PAY_RULE }) }
     if !m.book.wrong.is_empty() { return }
 
     m.faulty = true

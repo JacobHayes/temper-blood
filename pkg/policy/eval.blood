@@ -22,6 +22,9 @@ pub const NO_PERMIT: str = "NoMatchingPermit: nothing lets this caller do this."
 /// does not count.
 priv fn hired_to_use() -> Decision { .Deny { reason: "NoMatchingPermit: an agent whose token caps its roles changes nothing of an automaton itself." } }
 
+/// What an automaton of another tenant is told where only a permit for those of this one could have let it.
+priv fn of_another_tenant() -> Decision { .Deny { reason: "NoMatchingPermit: the automaton that sent this is of another tenant, and the policy here lets it neither by its name nor with `automaton(*)`." } }
+
 priv fn held_to_moves() -> Decision { .Deny { reason: "NoMatchingPermit: this caller's token is for other moves than this one." } }
 
 /// Whether the caller's token lets them ask for this move. One that names some moves is for those alone.
@@ -44,6 +47,12 @@ pub fn unpermitted_moves(app: temper_ir.AppIr) -> Vec<(str, str)> {
 
 priv fn forbidden() -> Decision { .Deny { reason: "ExplicitForbid: this caller is kept from doing this." } }
 
+/// Whether the caller is an automaton of another tenant, which has the tenant in the name it goes by here:
+/// `<tenant>/<name>`. One of the same tenant goes by its name alone.
+priv fn is_foreign(ctx: temper_ir.Ctx) -> bool {
+    match ctx.principal { .App(name) => name.contains("/"), _ => false }
+}
+
 /// Whether `who` names the caller of `ctx`. An agent is never the person it acts for.
 pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
     match who {
@@ -55,7 +64,7 @@ pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
             .Agent { kind, .. } => kind == wanted,
             _ => false,
         },
-        .CallerApp => ctx.principal is .App(_),
+        .CallerApp | .CallerAppAnywhere => ctx.principal is .App(_),
         .CallerAppNamed(wanted) => match ctx.principal {
             .App(name) => name == wanted,
             _ => false,
@@ -70,7 +79,7 @@ pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
 /// counts if it is for one of those, which the caller has to hold too, or for the agent's kind. A `Forbid`
 /// counts for every caller it names.
 pub fn who_permits(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
-    if ctx.outside || !who_matches(who, ctx) { return false }
+    if ctx.outside || !who_matches(who, ctx) || is_foreign(ctx) && who is .CallerApp { return false }
     let .Some(hired) = ctx.only_roles else { return true }
     match who {
         .HasRole(role) => hired.contains(role) || hired.contains("*"),
@@ -147,7 +156,7 @@ priv fn decide(
             .Permit => if who_permits(s.who, ctx) { permitted = true },
         }
     }
-    if permitted { .Allow } else { no_permit() }
+    if permitted { .Allow } else if is_foreign(ctx) { of_another_tenant() } else { no_permit() }
 }
 
 /// Whether the caller may make this move. A guard may still refuse it.

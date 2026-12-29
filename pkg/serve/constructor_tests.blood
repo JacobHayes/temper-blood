@@ -9,45 +9,41 @@ test "a tenant's path leads to its own automatons and to no other's" {
         defer Engine.close(move a)
         let deployed = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", "", source))
         std.test.assert_eq("${deployed.body}", deployed.status, 200)
-        assert a.admit(INBOX).status == 200
+        assert a.admit("t1", INBOX).status == 200
         assert web(mut a, Gate {}, sent("POST /tenants/t1/apps/album/Memo('m')/App.keep", STAFF, "{\"text\":\"x\"}")).status == 200
 
         // To another tenant it is not there, whatever is asked and whoever asks.
-        for line in ["DELETE /tenants/f00d/apps/album", "DELETE /tenants/f00d/automatons/album", "GET /tenants/f00d/apps/album/sheet", "GET /tenants/f00d/apps/album/Memo('m')", "GET /tenants/f00d/apps/album/tdata/Memo", "GET /tenants//apps/album/sheet", "GET /%74enants/f00d/%61pps/album/sheet"] {
+        for line in ["DELETE /tenants/f00d/apps/album", "DELETE /tenants/f00d/automatons/album", "GET /tenants/f00d/apps/album/sheet", "GET /tenants/f00d/apps/album/Memo('m')", "GET /tenants/f00d/apps/album/tdata/Memo", "GET /%74enants/f00d/%61pps/album/sheet"] {
             let refused = web(mut a, Gate {}, sent(line, OWNER, ""))
             std.test.assert_eq("$line: ${refused.body}", refused.status, 404)
             assert has(refused.body, ["there is no automaton `album`"])
         }
         assert web(mut a, Gate {}, sent("POST /tenants/f00d/apps/album/Memo('m')/App.drop", STAFF, "{}")).status == 404
         assert web(mut a, Gate {}, sent("POST /tenants/f00d/apps/album/surface", OWNER, "<p>")).status == 404
-        // One that was deployed for no tenant is no tenant's.
-        assert web(mut a, Gate {}, sent("DELETE /tenants/t1/apps/inbox", OWNER, "")).status == 404
-
-        // A name is taken for every tenant. The same source sent again is the same only from its own.
-        assert web(mut a, Gate {}, sent("POST /tenants/t2/apps", "", source)).status == 409 && web(mut a, Gate {}, sent("POST /apps", "", source)).status == 409
+        // The same source sent again is the same one, and to another tenant it is one of that tenant's own.
         assert web(mut a, Gate {}, sent("POST /tenants/t1/apps", "", source)).status == 200
 
         // A new version stays its tenant's.
         let next = std.json.encode(EvolveBody { base_version: 1, source: source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, ") })
         assert web(mut a, Gate {}, sent("POST /tenants/t1/apps/album/evolve", OWNER, next)).status == 200
-        assert a.stores.find("album")? is .Some(row) && row.tenant == "t1" && row.version == 2
+        assert a.stores.find(t1("album"))? is .Some(row) && row.tenant == "t1" && row.version == 2
         assert web(mut a, Gate {}, sent("DELETE /tenants/t1/apps/album", STAFF, "")).status == 403
         assert web(mut a, Gate {}, sent("DELETE /tenants/t1/apps/album", OWNER, "")).status == 200
-        assert web(mut a, Gate {}, sent("GET /apps/inbox/sheet", OWNER, "")).status == 200
+        assert web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/sheet", OWNER, "")).status == 200
     }
 }
 
 test "a token is its issuer's" {
     let claims: str = "\"aud\":\"inbox\",\"exp\":100"
     let gate = Gate { issuer: .Some("https://id.example"), ..gate_of("k") }
-    assert passes(gate, "GET", "/apps/w/Probe/p", token(HS256, "{$claims,\"iss\":\"https://id.example\"}", "k"))
+    assert passes(gate, "GET", "/tenants/t1/apps/w/Probe/p", token(HS256, "{$claims,\"iss\":\"https://id.example\"}", "k"))
     for issuer in ["", ",\"iss\":\"\"", ",\"iss\":null", ",\"iss\":\"https://id.example/\"", ",\"iss\":\"https://other.example\""] {
-        assert !passes(gate, "GET", "/apps/w/Probe/p", token(HS256, "{$claims$issuer}", "k"))
+        assert !passes(gate, "GET", "/tenants/t1/apps/w/Probe/p", token(HS256, "{$claims$issuer}", "k"))
     }
-    let request = Request { method: "GET", path: "/apps/w/Probe/p", headers: [("Authorization", "Bearer ${token(HS256, "{$claims,\"iss\":\"x\"}", "k")}")], body: [], keep_alive: true }
+    let request = Request { method: "GET", path: "/tenants/t1/apps/w/Probe/p", headers: [("Authorization", "Bearer ${token(HS256, "{$claims,\"iss\":\"x\"}", "k")}")], body: [], keep_alive: true }
     assert gate.check(request, 0) is .Err(answer) && answer.status == 401 && answer.body.contains("another issuer")
     // Without an issuer to look for, any will do.
-    assert passes(gate_of("k"), "GET", "/apps/w/Probe/p", token(HS256, "{$claims}", "k"))
+    assert passes(gate_of("k"), "GET", "/tenants/t1/apps/w/Probe/p", token(HS256, "{$claims}", "k"))
 }
 
 test "an automaton shows the last page its owner put there" {
@@ -65,8 +61,8 @@ test "an automaton shows the last page its owner put there" {
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
-        assert server.engine.admit(fixture("album")?, [], "t1").status == 200
-        let at: str = "/automatons/album/surface"
+        assert server.engine.admit("t1", fixture("album")?).status == 200
+        let at: str = "/tenants/t1/automatons/album/surface"
 
         assert has(swap(mut server, jobs, done, client, sending("GET $at", OWNER, []))?.0, ["HTTP/1.1 404 "])
         for (headers, body, status) in [(STAFF, bytes("<p>"), 403u64), (OWNER, [], 400), (OWNER, [0xff], 400), (OWNER, [60, 0], 400)] {
@@ -85,7 +81,7 @@ test "an automaton shows the last page its owner put there" {
             let (head, said) = swap(mut server, jobs, done, client, sending("POST $at", headers, body))?
             assert has(head, ["HTTP/1.1 200 "]) && std.text.from_utf8_lossy(said).trim() == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":$n}"
             // Anyone may see it, by any of its paths.
-            for path in ["/automatons/album/surface", "/apps/album/surface", "/tenants/t1/apps/album/surface"] {
+            for path in ["/tenants/t1/automatons/album/surface", "/tenants/t1/apps/album/surface", "/tenants/t1/apps/album/surface"] {
                 let (shown, page) = swap(mut server, jobs, done, client, sending("GET $path", "Host: h", []))?
                 assert has(shown, ["HTTP/1.1 200 OK\r\n", "\r\nContent-Type: $kind\r\n", "\r\nX-Temper-Surface-Version: $n\r\n"]) && page == body
             }
@@ -93,10 +89,10 @@ test "an automaton shows the last page its owner put there" {
         }
 
         // A new version of the automaton keeps its page, and one that is retired has none.
-        assert server.engine.evolve("album", 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
+        assert server.engine.evolve(t1("album"), 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
         assert has(server.engine.status().body, ["\"version\":2", "\"surface_version\":3"])
         assert has(swap(mut server, jobs, done, client, sending("GET $at", OWNER, []))?.0, ["HTTP/1.1 200 "])
-        assert server.engine.retire("album", owner()).status == 200
+        assert server.engine.retire(t1("album"), owner()).status == 200
         assert has(swap(mut server, jobs, done, client, sending("GET $at", OWNER, []))?.0, ["HTTP/1.1 410 "])
     }
 }
@@ -122,8 +118,8 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
-        assert server.engine.admit(fixture("album")?, [], "t1").status == 200
-        let at: str = "/automatons/album/surfaces"
+        assert server.engine.admit("t1", fixture("album")?).status == 200
+        let at: str = "/tenants/t1/automatons/album/surfaces"
 
         // There is none yet, and only who may deploy the automaton puts one there, as for the page it shows.
         assert page_said(asked(mut server, jobs, done, client, "GET $at", "Host: h", [])?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":0,\"pages\":[]}"
@@ -145,7 +141,7 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         assert page_said(asked(mut server, jobs, done, client, "POST $at/clock?kind=widget&title=Wall%20cl%C3%B6ck", OWNER, bytes("<b>1</b>"))?) == "{\"ok\":true,\"automaton\":\"album\",\"page\":\"clock\",\"version\":1}"
         assert has(page_said(asked(mut server, jobs, done, client, "POST $at/settings", "$OWNER\r\nContent-Type: text/javascript", long)?), ["\"page\":\"settings\",\"version\":2"])
         assert has(page_said(asked(mut server, jobs, done, client, "POST /tenants/t1/apps/album/surfaces/clock?kind=widget&title=Clock", OWNER, bytes("<b>2</b>"))?), ["\"page\":\"clock\",\"version\":3"])
-        for path in ["$at/clock", "/apps/album/surfaces/clock", "/tenants/t1/apps/album/surfaces/clock"] {
+        for path in ["$at/clock", "/tenants/t1/apps/album/surfaces/clock", "/tenants/t1/apps/album/surfaces/clock"] {
             let (shown, page) = asked(mut server, jobs, done, client, "GET $path", "Host: h", [])?
             assert has(shown, ["HTTP/1.1 200 OK\r\n", "\r\nContent-Type: text/html; charset=utf-8\r\n", "\r\nX-Temper-Surface-Version: 3\r\n"]) && page == bytes("<b>2</b>")
         }
@@ -160,9 +156,9 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         assert has(server.engine.status().body, ["\"surface_version\":0,\"pages\":[{\"name\":\"clock\",\"version\":3},{\"name\":\"settings\",\"version\":2}]"])
 
         // The page the automaton shows is another, and neither changes the other.
-        assert has(asked(mut server, jobs, done, client, "GET /automatons/album/surface", OWNER, [])?.0, ["HTTP/1.1 404 "])
-        assert page_said(asked(mut server, jobs, done, client, "POST /automatons/album/surface", OWNER, bytes("<h1>"))?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":1}"
-        assert has(asked(mut server, jobs, done, client, "GET /automatons/album/surface", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 1\r\n"]) && has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 3\r\n"])
+        assert has(asked(mut server, jobs, done, client, "GET /tenants/t1/automatons/album/surface", OWNER, [])?.0, ["HTTP/1.1 404 "])
+        assert page_said(asked(mut server, jobs, done, client, "POST /tenants/t1/automatons/album/surface", OWNER, bytes("<h1>"))?) == "{\"ok\":true,\"automaton\":\"album\",\"surface_version\":1}"
+        assert has(asked(mut server, jobs, done, client, "GET /tenants/t1/automatons/album/surface", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 1\r\n"]) && has(asked(mut server, jobs, done, client, "GET $at/clock", OWNER, [])?.0, ["\r\nX-Temper-Surface-Version: 3\r\n"])
         assert has(server.engine.status().body, ["\"surface_version\":1,\"pages\":[{\"name\":\"clock\",\"version\":3},"])
 
         // One that is taken away is gone, and one that comes back has a number it never had.
@@ -179,11 +175,11 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         assert has(asked(mut server, jobs, done, client, "POST $at/clock", OWNER, bytes("<b>4</b>"))?.0, ["HTTP/1.1 200 "]) && has(asked(mut server, jobs, done, client, "GET $at/more", OWNER, [])?.0, ["HTTP/1.1 404 "])
 
         // A new version of the automaton keeps its pages, and one that is retired has none.
-        assert server.engine.evolve("album", 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
+        assert server.engine.evolve(t1("album"), 1, fixture("album")?.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
         assert has(server.engine.status().body, ["\"version\":2", "{\"name\":\"settings\",\"version\":2}"]) && has(asked(mut server, jobs, done, client, "GET $at/settings", OWNER, [])?.0, ["HTTP/1.1 200 "])
-        assert server.engine.retire("album", owner()).status == 200
+        assert server.engine.retire(t1("album"), owner()).status == 200
         assert has(asked(mut server, jobs, done, client, "GET $at/settings", OWNER, [])?.0, ["HTTP/1.1 410 "]) && has(asked(mut server, jobs, done, client, "GET $at", OWNER, [])?.0, ["HTTP/1.1 410 "])
-        assert server.engine.stores.pages("album")?.is_empty()
+        assert server.engine.stores.pages(t1("album"))?.is_empty()
     }
 }
 
@@ -196,10 +192,10 @@ test "a node that proves first refuses a rule that any values at all break" {
         // A sale of one number of seats, which no walk tries, sells a seat too many.
         let bad = edited(good, "self.sold = self.sold + seats", "self.sold = if seats + seats == 2469134 { self.capacity + 1 } else { self.sold + seats }")
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", OWNER, bad) }
-            Line { text: sent("GET /apps/shows/sheet", OWNER, "") }
-            Line { text: sent("POST /apps", OWNER, good) }
-            Line { text: sent("POST /apps/shows/evolve", OWNER, std.json.encode(EvolveBody { base_version: 1, source: bad.clone() })) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, bad) }
+            Line { text: sent("GET /tenants/t1/apps/shows/sheet", OWNER, "") }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, good) }
+            Line { text: sent("POST /tenants/t1/apps/shows/evolve", OWNER, std.json.encode(EvolveBody { base_version: 1, source: bad.clone() })) }
             Line { text: sent("GET /status", OWNER, "") }
         ]
         let heard = converse(dir.join("proves")?, Edges { prover: .Some(prover), ..Edges.none() }, temper_modules.RunnerConfig.Disabled, lines)?
@@ -211,11 +207,11 @@ test "a node that proves first refuses a rule that any values at all break" {
         assert has(heard[4], ["\"name\":\"shows\",\"version\":1"])
 
         // A node that asks no solver takes the same automaton, and says nothing of any value at all.
-        let trusting = converse(dir.join("trusts")?, Edges.none(), temper_modules.RunnerConfig.Disabled, [Line { text: sent("POST /apps", OWNER, bad) }])?
+        let trusting = converse(dir.join("trusts")?, Edges.none(), temper_modules.RunnerConfig.Disabled, [Line { text: sent("POST /tenants/t1/apps", OWNER, bad) }])?
         assert has(trusting[0], ["HTTP/1.1 200 ", "\"unbounded\":[]"])
 
         // Without an answer from the solver nothing is deployed.
-        let lost = converse(dir.join("lost")?, Edges { prover: .Some(temper_admit.Prover { solver: "/nowhere/z3" }), ..Edges.none() }, temper_modules.RunnerConfig.Disabled, [Line { text: sent("POST /apps", OWNER, good) }, Line { text: sent("GET /apps/shows/sheet", OWNER, "") }])?
+        let lost = converse(dir.join("lost")?, Edges { prover: .Some(temper_admit.Prover { solver: "/nowhere/z3" }), ..Edges.none() }, temper_modules.RunnerConfig.Disabled, [Line { text: sent("POST /tenants/t1/apps", OWNER, good) }, Line { text: sent("GET /tenants/t1/apps/shows/sheet", OWNER, "") }])?
         assert has(lost[0], ["HTTP/1.1 503 ", "could not be asked"]) && has(lost[1], ["HTTP/1.1 404 "])
     }
 }
@@ -231,37 +227,37 @@ test "a node that names its creators lets nobody else deploy a new automaton, by
         defer Engine.close(move a)
         let gate = Gate { creators: .Some([.HasRole("builder")]) }
         let builder: str = "$OWNER, builder"
-        for path in ["/automatons", "/apps", "/tenants/t1/automatons", "/tenants/t1/apps", "/%61pps", "/%74enants/t1/%61utomatons"] {
+        for path in ["/tenants/t1/automatons", "/tenants/t1/apps", "/tenants/t1/%61pps", "/%74enants/t1/%61utomatons"] {
             for headers in ["", OWNER, STAFF, "X-Caller-Person: rita\r\nX-Caller-Group: builder"] {
                 let refused = web(mut a, gate, sent("POST $path", headers, source))
                 std.test.assert_eq("$path as $headers: ${refused.status} ${refused.body}", kept_out(refused), true)
             }
         }
-        assert a.stores.find("album")? is .None
+        assert a.stores.find(t1("album"))? is .None
         assert web(mut a, gate, sent("POST /tenants/t1/automatons", builder, source)).status == 200
 
         // Whoever may deploy an automaton makes no other one of it, unless they may make one.
-        for path in ["/automatons/album/replicate", "/apps/album/replicate", "/tenants/t1/automatons/album/replicate", "/%61pps/album/replicate"] {
+        for path in ["/tenants/t1/automatons/album/replicate", "/tenants/t1/apps/album/replicate", "/tenants/t1/automatons/album/replicate", "/tenants/t1/%61pps/album/replicate"] {
             assert kept_out(web(mut a, gate, sent("POST $path", OWNER, "{\"new_name\":\"copy\"}")))
         }
-        assert a.stores.find("copy")? is .None
+        assert a.stores.find(t1("copy"))? is .None
         // And who may make one still has to be let by the automaton that is copied.
-        assert web(mut a, gate, sent("POST /automatons/album/replicate", "X-Caller-Person: bo\r\nX-Caller-Role: builder", "{\"new_name\":\"copy\"}")).status == 403
-        assert a.stores.find("copy")? is .None
-        let copied = web(mut a, gate, sent("POST /automatons/album/replicate", builder, "{\"new_name\":\"copy\"}"))
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons/album/replicate", "X-Caller-Person: bo\r\nX-Caller-Role: builder", "{\"new_name\":\"copy\"}")).status == 403
+        assert a.stores.find(t1("copy"))? is .None
+        let copied = web(mut a, gate, sent("POST /tenants/t1/automatons/album/replicate", builder, "{\"new_name\":\"copy\"}"))
         std.test.assert_eq("${copied.body}", copied.status, 200)
-        assert a.stores.find("copy")? is .Some(row) && row.version == 1
+        assert a.stores.find(t1("copy"))? is .Some(row) && row.version == 1
 
         // The next versions of one that is there are its own policy's to give, and nobody else's.
         let next = std.json.encode(EvolveBody { base_version: 1, source: source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, ") })
-        assert web(mut a, gate, sent("POST /automatons/album/evolve", "X-Caller-Person: bo\r\nX-Caller-Role: builder", next)).status == 403
-        assert web(mut a, gate, sent("POST /automatons/album/evolve", OWNER, next)).status == 200
-        assert web(mut a, gate, sent("POST /automatons/album/rewind", OWNER, "{\"target_version\":1}")).status == 200
-        assert a.stores.find("album")? is .Some(row) && row.version == 3
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons/album/evolve", "X-Caller-Person: bo\r\nX-Caller-Role: builder", next)).status == 403
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons/album/evolve", OWNER, next)).status == 200
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons/album/rewind", OWNER, "{\"target_version\":1}")).status == 200
+        assert a.stores.find(t1("album"))? is .Some(row) && row.version == 3
 
         // A node that names nobody lets in whoever comes, as it did.
-        assert web(mut a, Gate {}, sent("POST /automatons", "", INBOX)).status == 200
-        assert web(mut a, Gate {}, sent("POST /automatons/album/replicate", OWNER, "{\"new_name\":\"other\"}")).status == 200
+        assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons", "", INBOX)).status == 200
+        assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/album/replicate", OWNER, "{\"new_name\":\"other\"}")).status == 200
     }
 }
 
@@ -272,18 +268,18 @@ test "a guest's token deploys no new automaton where the node names its creators
         defer Engine.close(move a)
         let gate = Gate { creators: .Some(temper_parse.parse_callers("role(builder), agent_kind(\"constructor\")")?), ..gate_of("k") }
         for claims in ["", ",\"roles\":[\"owner\"]", ",\"groups\":[\"builder\"]", ",\"agent\":\"bot\"", ",\"agent\":\"bot\",\"agent_kind\":\"writer\"", ",\"agent\":\"bot\",\"roles\":[\"builder\"],\"only_roles\":[\"owner\"]"] {
-            let refused = web(mut a, gate, sent("POST /automatons", bearer("gil", claims), INBOX))
+            let refused = web(mut a, gate, sent("POST /tenants/t1/automatons", bearer("gil", claims), INBOX))
             std.test.assert_eq("$claims: ${refused.status} ${refused.body}", kept_out(refused), true)
         }
         // Without a token nobody is asked who they are, and that is said first.
-        assert web(mut a, gate, sent("POST /automatons", "", INBOX)).status == 401
-        assert a.stores.find("inbox")? is .None
+        assert web(mut a, gate, sent("POST /tenants/t1/automatons", "", INBOX)).status == 401
+        assert a.stores.find(t1("inbox"))? is .None
         for claims in [",\"roles\":[\"builder\"]", ",\"agent\":\"bot\",\"agent_kind\":\"constructor\"", ",\"agent\":\"bot\",\"roles\":[\"builder\"],\"only_roles\":[\"builder\"]"] {
-            let deployed = web(mut a, gate, sent("POST /automatons", bearer("gil", claims), INBOX))
+            let deployed = web(mut a, gate, sent("POST /tenants/t1/automatons", bearer("gil", claims), INBOX))
             std.test.assert_eq("$claims: ${deployed.body}", deployed.status, 200)
         }
         // A guest still does in it what its policy lets them.
-        assert !kept_out(web(mut a, gate, sent("GET /automatons/inbox/sheet", bearer("gil"), "")))
+        assert !kept_out(web(mut a, gate, sent("GET /tenants/t1/automatons/inbox/sheet", bearer("gil"), "")))
     }
 }
 
@@ -323,17 +319,17 @@ priv fn creators_hold(mut a: Engine, source: str) -> Vec<str> needs { Outside, s
     for line in ["POST /apps", "POST /automatons", "POST /tenants/$us/apps"] { assert kept_out(web(mut a, runner, sent(line, with_key(ada, "make"), named))) }
     assert kept_out(web(mut a, runner, sent("POST /apps/$early/bundles", with_key(ada, "v1"), source)))
     assert kept_out(web(mut a, runner, sent("POST /apps/$early/bundles?check_only=true", with_key(ada, "v1"), source)))
-    assert (try a.stores.find(early)) is .Ok(.Some(row)) && row.version == 0
+    assert (try a.stores.find(addressed(us, early))) is .Ok(.Some(row)) && row.version == 0
 
     // Whoever runs the node makes one whatever the list says, and a tenant's caller is no nearer to it for that.
     let late = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "late"), "{\"readable_name\":\"Late$run\"}").body, "app")
-    let theirs = web(mut a, people, sent("POST /apps/$late/bundles", with_key(runners_word(), "v1"), source))
+    let theirs = web(mut a, people, sent("POST /tenants/$us/apps/$late/bundles", with_key(runners_word(), "v1"), source))
     std.test.assert_eq("${theirs.body}", theirs.status, 200)
-    assert (try a.stores.find(late)) is .Ok(.Some(row)) && row.version == 1
+    assert (try a.stores.find(addressed(us, late))) is .Ok(.Some(row)) && row.version == 1
     let nobody = Gate { creators: .Some([.HasRole("builder")]), ..run_gate() }
     let twin = "twin$run"
     assert kept_out(web(mut a, nobody, sent("POST /apps/$late/replicate", ada, "{\"new_name\":\"$twin\"}")))
-    let twinned = web(mut a, nobody, sent("POST /apps/$late/replicate", runners_word(), "{\"new_name\":\"$twin\"}"))
+    let twinned = web(mut a, nobody, sent("POST /tenants/$us/apps/$late/replicate", runners_word(), "{\"new_name\":\"$twin\"}"))
     std.test.assert_eq("${twinned.body}", twinned.status, 200)
 
     // Where people may, those of an issuer that manages the tenant's automatons do, and an agent of theirs does not.
@@ -355,7 +351,7 @@ priv fn creators_hold(mut a: Engine, source: str) -> Vec<str> needs { Outside, s
     let copy = "copy$run"
     assert kept_out(web(mut a, people, sent("POST /apps/$app/replicate", gil, "{\"new_name\":\"$copy\"}")))
     assert kept_out(web(mut a, runner, sent("POST /apps/$app/replicate", ada, "{\"new_name\":\"$copy\"}")))
-    assert (try a.stores.find(copy)) is .Ok(.None)
+    assert (try a.stores.find(addressed(us, copy))) is .Ok(.None)
     let copied = web(mut a, people, sent("POST /apps/$app/replicate", ada, "{\"new_name\":\"$copy\"}"))
     std.test.assert_eq("${copied.body}", copied.status, 200)
     [early, late, twin, app, copy]

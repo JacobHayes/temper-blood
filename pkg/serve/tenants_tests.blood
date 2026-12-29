@@ -1,0 +1,358 @@
+/// Tenants: each has automatons of its own, whatever other tenants call theirs, and all have those of the system tenant.
+namespace temper_serve
+
+/// An automaton whose cards write to those of another, and count what came of it.
+priv const CARDS: str = r#"
+@temper.automaton(name: "@NAME@", roles: ["owner"])
+@temper.import(alias: "other", automaton: "@OTHER@", moves: ["Card.hear"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Card moves [open, write]")
+@temper.statement("permit role(owner) on Card read *")
+@temper.statement("permit automaton on Card moves [hear, told_it, not_told]")
+
+pub enum CardPhase {
+    Open,
+}
+
+@derive(temper.Entity)
+pub struct Card {
+    pub phase: CardPhase,
+    pub heard: i64,
+    pub told: i64,
+    pub untold: i64,
+}
+
+@derive(temper.Transitions)
+impl Card {
+    @temper.action
+    pub fn open() -> Card {
+        Card { phase: CardPhase.Open, heard: 0, told: 0, untold: 0 }
+    }
+
+    @temper.action
+    pub fn write(mut self, to: temper.Id<Card>) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        temper.send_to_app("other", "Card", to, "hear", {}, applied: "told_it", failed: "not_told")
+    }
+
+    @temper.action
+    pub fn hear(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_message() { fail "Another card says it." }
+        self.heard = self.heard + 1
+    }
+
+    @temper.action
+    pub fn told_it(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other card answers." }
+        self.told = self.told + 1
+    }
+
+    @temper.action
+    pub fn not_told(mut self, ctx: temper.Context) {
+        if self.phase != CardPhase.Open { fail "invalid status" }
+        if !ctx.by_effect_answer() { fail "The other card answers." }
+        self.untold = self.untold + 1
+    }
+}
+"#
+
+/// The card of the automaton that `said` names with its tenant, as `t1/pen`.
+priv fn card_of(said: str) -> Place needs { std.test.Asserts } {
+    let .Some(app) = temper_sqldb.Address.read(said) else { std.test.fail_msg("$said names no automaton"); return Place { app: t1(""), record: "Card", id: "c" } }
+    Place { app, record: "Card", id: "c" }
+}
+
+priv fn cards(name: str, other: str) -> str { CARDS.replace("@NAME@", name).replace("@OTHER@", other) }
+
+/// Deploy `source` as the automaton that `said` names, with one card.
+priv fn deal(mut e: Engine, said: str, source: str) needs { Outside, std.test.Asserts } {
+    let place = card_of(said)
+    let came = e.admit(place.app.tenant, source)
+    std.test.assert_eq("$said is deployed: ${came.body}", came.status, 200)
+    std.test.assert_eq("$said has a card", make(mut e, place, "open", "", "{}").status, 200)
+}
+
+/// All that `caller` can learn of the card of `said`: the record and its log.
+priv fn card_seen(mut e: Engine, said: str) -> str needs { Outside, std.test.Asserts } {
+    "${look(mut e, card_of(said))}\n${e.ask(card_of(said), .History { caller: owner(), top: 50 }).body}"
+}
+
+/// Let the card of `from` write to that of its other automaton, and wait until every effect would have been sent again.
+priv fn card_written(mut e: Engine, from: str) needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
+    std.test.assert_eq("$from writes", make(mut e, card_of(from), "write", "", "{\"to\":\"c\"}").status, 200)
+    pass(mut e, 6_000)
+}
+
+priv fn cards_count(mut e: Engine, said: str, field: str) -> i64 needs { Outside, std.test.Asserts } {
+    let text = look(mut e, card_of(said))
+    (try std.num.parse_i64(member(member(text, "row"), field))).ok() ?? -1
+}
+
+/// Whether what `from` writes to `to` is heard there. `from` is told whichever it is.
+priv fn card_heard(mut e: Engine, from: str, to: str) -> bool needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
+    let (told, untold) = (cards_count(mut e, from, "told"), cards_count(mut e, from, "untold"))
+    let heard = cards_count(mut e, to, "heard")
+    card_written(mut e, from)
+    let came = cards_count(mut e, to, "heard") == heard + 1
+    std.test.assert_eq("$from is told of $to", (cards_count(mut e, from, "told"), cards_count(mut e, from, "untold")), if came { (told + 1, untold) } else { (told, untold + 1) })
+    came
+}
+
+test "two tenants have an automaton of the same name, and neither has anything of the other's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        for tenant in ["t1", "t2"] {
+            deal(mut a, "$tenant/pen", cards("pen", "desk").replace("on automaton deploy\")", "on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")"))
+            deal(mut a, "$tenant/desk", cards("desk", "pen"))
+        }
+        let before = (card_seen(mut a, "t2/pen"), card_seen(mut a, "t2/desk"))
+        assert card_heard(mut a, "t1/pen", "t1/desk") && card_heard(mut a, "t1/desk", "t1/pen")
+        assert (card_seen(mut a, "t2/pen"), card_seen(mut a, "t2/desk")) == before
+        // One's next version, and its end, are its own, on a node that comes later too.
+        let next = cards("desk", "pen").replace("Another card says it.", "A card says it.")
+        assert went(a.evolve(card_of("t1/desk").app, 1, next, owner())) && went(a.retire(card_of("t1/pen").app, owner()))
+        let b = engine("b")?
+        defer Engine.close(move b)
+        assert b.stores.standing(card_of("t1/desk").app)? is .Some(row) && row.version == 2
+        assert b.stores.standing(card_of("t2/desk").app)? is .Some(row) && row.version == 1
+        assert card_heard(mut b, "t2/pen", "t2/desk") && card_heard(mut b, "t2/desk", "t2/pen")
+        assert look(mut b, card_of("t1/desk")).contains("\"heard\":1")
+        std.test.assert_eq("a message to one that is retired", card_heard(mut b, "t1/desk", "t2/pen"), false)
+        assert a.take_troubles().is_empty()
+    }
+}
+
+test "an automaton writes to those of its own tenant and to those of the system tenant, and can name no other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", cards("pen", "t2/desk")).status == 422
+        // Another tenant's desk is none, and there is one once this tenant or the system has it.
+        deal(mut a, "t2/desk", cards("desk", "pen").replace("permit automaton on", "permit automaton(*) on"))
+        deal(mut a, "t1/pen", cards("pen", "desk"))
+        std.test.assert_eq("another tenant's", card_heard(mut a, "t1/pen", "t2/desk"), false)
+        deal(mut a, "t1/desk", cards("desk", "pen"))
+        std.test.assert_eq("its own tenant's", card_heard(mut a, "t1/pen", "t1/desk"), true)
+        // One of the system tenant hears those of its own by `automaton`, and those of every tenant by `automaton(*)`.
+        for (name, lets, hears) in [("shut", "automaton", false), ("open", "automaton(*)", true)] {
+            deal(mut a, "system/$name", sender_cards(name, name, lets).replace("ctx.sender_automaton()", "ctx.sender_tenant()"))
+            for tenant in ["t1", "t2"] {
+                let writer = "$tenant/to_$name"
+                deal(mut a, writer, cards("to_$name", "system/$name"))
+                std.test.assert_eq("$writer is heard", card_heard(mut a, writer, "system/$name"), hears)
+                if hears { std.test.assert_eq(writer, look(mut a, card_of("system/$name")).contains("\"from\":\"$tenant\""), true) }
+            }
+        }
+    }
+}
+
+test "a policy names an automaton of the system tenant, and not one of its own tenant that has the same name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        // Nothing a tenant deploys is taken for the system's `crier`.
+        for (from, lets, hears) in [("system/crier", "automaton(system/crier)", true), ("system/crier", "automaton(crier)", false), ("t1/crier", "automaton(system/crier)", false), ("t1/crier", "automaton(crier)", true)] {
+            let ctx = temper_ir.Ctx { principal: .App(card_of(from).app.said_in("t1")), ..(Caller {}).ctx(0, "") }
+            let .Ok(app) = temper_parse.parse_spec(cards("ear", "ear").replace("permit automaton on", "permit $lets on"), 1) else { std.test.fail_msg(lets); continue }
+            std.test.assert_eq("$from by $lets", app.statements.any({ s => s.who is .CallerAppNamed(_) && temper_policy.who_permits(s.who, ctx) }), hears)
+        }
+    }
+}
+
+test "what a system automaton takes can change though another tenant's sends it, and its author is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let source = cards("common", "common").replace("permit automaton on", "permit automaton(*) on")
+        deal(mut a, "system/common", source)
+        deal(mut a, "t1/pen", cards("pen", "system/common"))
+        let next = source.replace("pub fn hear(mut self, ctx", "pub fn hear(mut self, word: String, ctx").replace("\"hear\", {}", "\"hear\", { word: \"w\" }")
+        let came = a.evolve(card_of("system/common").app, 1, next, owner())
+        assert went(came) && member(came.body, "advisories").contains("t1/pen")
+        // One of its own tenant has a say.
+        deal(mut a, "system/near", cards("near", "common").replace("\"hear\", {}", "\"hear\", { word: \"w\" }"))
+        assert a.evolve(card_of("system/common").app, 2, source, owner()).status == 422
+        // And the pen is judged by what it sends to: the version there now takes a word.
+        assert a.evolve(card_of("t1/pen").app, 1, cards("pen", "system/common").replace("Another card says it.", "So."), owner()).status == 422
+    }
+}
+
+/// How many subscriptions the chores of a tenant hold, of whichever automaton.
+priv fn held_by_chores(mut e: Engine, tenant: str) -> u64 needs { Outside, std.test.Asserts } {
+    let app = addressed(tenant, "chores")
+    let i = e.load(app) catch { Turned { .. } => { std.test.fail_msg("no chores"); return 0 } }
+    let held = e.stores.subscribers(app, e.loaded[i].admitted.clone()) catch { _ => { std.test.fail_msg("the chores can't be asked"); return 0 } }
+    held.len()
+}
+
+test "an automaton hears the moves of its own tenant's, and nothing of another's of the same name" {
+    for chores_first in [true, false] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+            set_clock()
+            let a = engine("a")?
+            defer Engine.close(move a)
+            for i in 0..2 { for tenant in ["t1", "t2"] { assert went(a.admit(tenant, if (i == 0) == chores_first { CHORES } else { TALLY })) } }
+            // One that has chores alone has nobody who listens, though another tenant's tally names them.
+            assert went(a.admit("t3", CHORES)) && held_by_chores(mut a, "t3") == 0
+            for tenant in ["t1", "t3"] {
+                let c1 = Place { app: addressed(tenant, "chores"), ..chore("c1") }
+                assert went(make(mut a, c1, "add", "", "{\"title\":\"sweep\",\"note\":\"\"}")) && went(make(mut a, c1, "finish", "", "{}"))
+            }
+            pass(mut a, 6_000)
+            assert has(look(mut a, board()), ["\"done\":1"]) && held_by_chores(mut a, "t1") == 2
+            assert a.ask(Place { app: addressed("t2", "tally"), ..board() }, .Read { caller: owner() }).status == 404
+            assert a.take_troubles().is_empty()
+        }
+    }
+}
+
+// ---- Who asks
+
+/// A header with a token for `tenant`, and whatever else it says.
+priv fn token_for(tenant: str, more: str = "", sub: str = "rita") -> str {
+    "Authorization: Bearer ${token(HS256, "{\"sub\":\"$sub\",\"tenant\":\"$tenant\",\"exp\":4000000000$more}", "k")}"
+}
+
+priv const AS_OWNER: str = ",\"roles\":[\"owner\"]"
+
+priv fn status_of(mut e: Engine, gate: Gate, line: str, who: str, body: str = "") -> (u64, str) needs { Outside, std.test.Asserts } {
+    let answer = web(mut e, gate, sent(line, who, body))
+    (answer.status, member(answer.body, "code").replace("\"", ""))
+}
+
+test "a request without a tenant is refused, whichever way it could have said one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        deal(mut a, "t1/pen", cards("pen", "pen"))
+        let gate = Gate { jwt_secret: .Some("k") }
+        let nobodys: str = "Authorization: Bearer ${bare_token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":[\"owner\"]}", "k")}"
+        for path in ["/automatons/pen/Card/c", "/tenants/t1/automatons/pen/Card/c", "/status"] { std.test.assert_eq(path, status_of(mut a, gate, "GET $path", nobodys), (401, "no_tenant")) }
+        for odd in ["", "T1", "a/b", "*", "-x"] { std.test.assert_eq(odd, status_of(mut a, gate, "GET /automatons/pen/Card/c", token_for(odd)).0, 401) }
+        // Neither a caller who needs no token nor one without theirs.
+        for its in [Gate {}, gate.clone()] { std.test.assert_eq("no path", status_of(mut a, its, "GET /automatons/pen/sheet", ""), (400, "no_tenant")) }
+        // Where headers are believed, one of them says it.
+        assert web(mut a, Gate {}, sent("GET /automatons/pen/Card/c", "$OWNER\r\nX-Caller-Tenant: t1", "")).status == 200
+        std.test.assert_eq("another's", status_of(mut a, Gate {}, "GET /tenants/t1/automatons/pen/Card/c", "$OWNER\r\nX-Caller-Tenant: t2"), (403, "names_another_tenant"))
+        assert web(mut a, gate, sent("GET /automatons/pen/Card/c", token_for("t1", AS_OWNER), "")).status == 200
+        // Hooks have no token to say it, so their paths do.
+        std.test.assert_eq("a hook", status_of(mut a, gate, "POST /hooks/pen/in", "", "{}").0, 404)
+    }
+}
+
+test "a token reaches the automatons of its tenant and of the system's, and no other tenant's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { jwt_secret: .Some("k") }
+        for said in ["t1/pen", "t2/pen", "t2/theirs", "system/common"] { deal(mut a, said, cards(card_of(said).app.name, card_of(said).app.name)) }
+        let mine: str = token_for("t1", AS_OWNER)
+        for name in ["pen", "theirs", "none"] {
+            for (line, body) in [("GET /tenants/t2/automatons/$name/Card/c", ""), ("POST /tenants/t2/automatons/$name/Card/c/open", "{}"), ("GET /tenants/t2/apps/$name/versions", ""), ("POST /tenants/t2/automatons/$name/replicate", "{\"new_name\":\"x\"}"), ("POST /tenants/t2/automatons", cards("x", "x"))] {
+                std.test.assert_eq(line, status_of(mut a, gate, line, mine, body), (403, "names_another_tenant"))
+            }
+        }
+        // A name without a tenant is this one's, and the same name of another is not found by it.
+        for line in ["GET /automatons/pen/Card/c", "GET /tenants/t1/automatons/pen/Card/c"] { std.test.assert_eq(line, web(mut a, gate, sent(line, mine, "")).status, 200) }
+        for (app, status) in [("pen", 200u64), ("theirs", 404), ("t2/theirs", 400), ("system/common", 200)] {
+            std.test.assert_eq("may I of $app", web(mut a, gate, sent("POST /api/authorize", mine, "{\"app\":\"$app\",\"moves\":[]}")).status, status)
+        }
+        let listed = web(mut a, gate, sent("GET /status", mine, "")).body
+        assert has(listed, ["\"pen\"", "\"common\""]) && !listed.contains("theirs") && !listed.contains("t2")
+        // Someone who brings no token is told of none.
+        assert !web(mut a, gate, sent("GET /status", "", "")).body.contains("pen")
+        // One for the system tenant is no more than that if nobody says it looks after the install.
+        std.test.assert_eq("the system's", status_of(mut a, gate, "GET /tenants/t1/automatons/pen/Card/c", token_for("system", AS_OWNER)), (403, "names_another_tenant"))
+        // Two who read together are of one tenant.
+        std.test.assert_eq("both", status_of(mut a, gate, "GET /tenants/t1/automatons/pen/Card/c", "$mine\r\n$ALSO: ${token(HS256, "{\"sub\":\"kim\",\"tenant\":\"t2\",\"exp\":4000000000,\"roles\":[\"owner\"]}", "k")}"), (403, "names_another_tenant"))
+    }
+}
+
+test "the roles of a token count in its own tenant, and a system automaton gives callers of every tenant roles of its own" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-tenants")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("tenants")?)?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k"), installers: .Some([.HasRole("installer")]) }
+        deal(mut e, "system/common", cards("common", "common"))
+        deal(mut e, "t1/pen", cards("pen", "pen"))
+        let mine: str = token_for("t1", AS_OWNER)
+        assert web(mut e, gate, sent("GET /tenants/t1/automatons/pen/Card/c", mine, "")).status == 200
+        std.test.assert_eq("before", web(mut e, gate, sent("GET /tenants/system/automatons/common/Card/c", mine, "")).status, 403)
+        // Whoever looks after the install has what their token says everywhere.
+        let installer: str = token_for("system", ",\"roles\":[\"owner\",\"installer\"]", "ina")
+        for app in ["system/automatons/common", "t1/automatons/pen"] { std.test.assert_eq(app, web(mut e, gate, sent("GET /tenants/$app/Card/c", installer, "")).status, 200) }
+        assert web(mut e, gate, sent("POST /tenants/system/automatons/common/grants", installer, "{\"subject\":\"rita\",\"role\":\"owner\"}")).status == 200
+        std.test.assert_eq("given", web(mut e, gate, sent("GET /tenants/system/automatons/common/Card/c", mine, "")).status, 200)
+    }
+}
+
+test "automatons of the system tenant are made by whoever looks after the install, and by nobody else" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { creators: .Some([.HasRole("owner")]), installers: .Some([.HasRole("installer")]), jwt_secret: .Some("k") }
+        let both = ",\"roles\":[\"owner\",\"installer\"]"
+        let installer: str = token_for("system", both)
+        // A tenant's own token looks after nothing, whatever roles it has, nor does one for some moves or some automatons.
+        let others = [token_for("t1", both), token_for("system", AS_OWNER), token_for("system", "$both,\"only_automatons\":[\"pen\",\"copy\"]"), token_for("system", "$both,\"only_moves\":[\"pen/Card.*\"]")]
+        for who in others { std.test.assert_eq("a deploy", status_of(mut a, gate, "POST /tenants/system/automatons", who, cards("pen", "pen")).0, 403) }
+        assert went(web(mut a, gate, sent("POST /automatons", installer, cards("pen", "pen")))) && a.stores.standing(addressed("system", "pen"))?.is_some()
+        assert went(web(mut a, gate, sent("POST /tenants/t1/automatons", installer, cards("ours", "ours"))))
+        // A copy keeps its name in another tenant, and its source stays where it was.
+        for tenant in ["t1", "t2"] { assert went(web(mut a, gate, sent("POST /tenants/system/automatons/pen/replicate", installer, "{\"new_name\":\"pen\",\"tenant\":\"$tenant\"}"))) && a.stores.standing(addressed(tenant, "pen"))? is .Some(row) && row.version == 1 }
+        assert web(mut a, gate, sent("POST /tenants/system/automatons/pen/replicate", installer, "{\"new_name\":\"pen\",\"tenant\":\"t1\"}")).status == 409
+        // A tenant's own copies one within its tenant.
+        let mine: str = token_for("t1", AS_OWNER)
+        assert went(web(mut a, gate, sent("POST /automatons/ours/replicate", mine, "{\"new_name\":\"more\"}")))
+        for tenant in ["t2", "system"] { std.test.assert_eq(tenant, status_of(mut a, gate, "POST /automatons/ours/replicate", mine, "{\"new_name\":\"more\",\"tenant\":\"$tenant\"}").0, 403) }
+        // A node that names no installers has none.
+        std.test.assert_eq("no installers", status_of(mut a, Gate { creators: .Some([.HasRole("owner")]), jwt_secret: .Some("k") }, "POST /tenants/system/automatons", installer, cards("x", "x")).0, 403)
+    }
+}
+
+test "a record of a system automaton says who somebody is in every tenant, and one of another tenant in none" {
+    for (keeper, said) in [("system", "system/"), ("t1", "")] {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.with_prefix("temper-shared")?
+            defer std.r#test.TempDir.close(move dir)?
+            let e = node("a", .None, dir.join("shared")?)?
+            defer Engine.close(move e)
+            let gate = Gate { jwt_secret: .Some("k"), installers: .Some([.HasRole("installer")]) }
+            // Whoever gives a list reads it.
+            let giver: str = token_for(keeper, ",\"roles\":[\"owner\",\"keeper\",\"installer\"]")
+            let keeps: str = token_for(keeper, ",\"roles\":[\"owner\",\"keeper\"]")
+            for source in [fixture("roster")?, LEAVES] { std.test.assert_eq("deployed", e.admit(keeper, source).status, 200) }
+            // Another tenant has the same two, and what theirs say of rita counts for nothing here.
+            for source in [fixture("roster")?, LEAVES] { std.test.assert_eq("deployed", e.admit("t2", source).status, 200) }
+            for tenant in ["t1", "t2"] { std.test.assert_eq("notes", e.admit(tenant, scoped_source("leavenotes")?).status, 200) }
+            for tenant in [keeper.clone(), "t2"] {
+                let theirs: str = token_for(tenant, ",\"roles\":[\"owner\",\"keeper\"]")
+                assert went(web(mut e, gate, sent("POST /automatons/roster/Crew/c/muster", theirs, "{}")))
+                assert went(web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/give", theirs, "{}")))
+            }
+            for (list, status) in [("${said}roster/Crew/c.hands", 200u64), ("t2/roster/Crew/c.hands", 422)] {
+                let given = web(mut e, gate, sent("POST /tenants/t1/automatons/leavenotes/grants", giver, "{\"listed\":\"$list\"}"))
+                std.test.assert_eq("$list ${given.body}", given.status, status)
+            }
+            // An agent whose token stands on a record is taken for as long as the record says.
+            let under: str = token_for("t1", ",\"agent\":\"bot\",\"delegation\":\"d1\",\"delegation_in\":\"${said}leaves/Leave/d1.who\"")
+            std.test.assert_eq("the leave", web(mut e, gate, sent("GET /automatons/leavenotes/Note/n", under, "")).status != 401, true)
+            std.test.assert_eq("another's", web(mut e, gate, sent("GET /automatons/leavenotes/Note/n", token_for("t1", ",\"agent\":\"bot\",\"delegation\":\"d1\",\"delegation_in\":\"t2/leaves/Leave/d1.who\""), "")).status, 401)
+            assert went(web(mut e, gate, sent("POST /automatons/leaves/Leave/d1/end", keeps, "{}")))
+            std.test.assert_eq("ended", web(mut e, gate, sent("GET /automatons/leavenotes/Note/n", under, "")).status, 401)
+        }
+    }
+}

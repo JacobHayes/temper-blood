@@ -187,7 +187,7 @@ priv fn with_modules(dir: str, signer: Vec<u8> = bearer_guest(), checker: Vec<u8
 /// is asked again until it gets it, for at most ten seconds.
 priv struct Line { priv text: str, priv want: str = "" }
 
-priv fn read_order(id: str, want: str) -> Line { Line { text: sent("GET /apps/orders/Order/$id", OWNER, ""), want: want.clone() } }
+priv fn read_order(id: str, want: str) -> Line { Line { text: sent("GET /tenants/t1/apps/orders/Order/$id", OWNER, ""), want: want.clone() } }
 
 /// Run a node with its workers for one client, and give back each answer it gets. What went wrong on the
 /// node comes last.
@@ -240,8 +240,8 @@ test "a module's output is what its record goes on with" {
         let source = with_modules(dir.path())?
         let open = "{\"word\":\"seaweed\"}"
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", source) }
-            Line { text: sent("POST /apps/orders/Order/o1/open", OWNER, open) }
+            Line { text: sent("POST /tenants/t1/apps", "", source) }
+            Line { text: sent("POST /tenants/t1/apps/orders/Order/o1/open", OWNER, open) }
             read_order("o1", "\"stage\":\"Counted\"")
         ]
         let heard = converse(dir.join("one")?, Edges.none(), wasm_runner(dir.path()), lines)?
@@ -266,15 +266,15 @@ test "a hook is believed when its route's module says so" {
         let source = with_modules(dir.path())?
         let paid = "{\"id\":\"o1\",\"payer\":\"ada\"}"
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", source) }
-            Line { text: sent("POST /apps/orders/Order/o1/open", OWNER, "{\"word\":\"kelp\"}") }
+            Line { text: sent("POST /tenants/t1/apps", "", source) }
+            Line { text: sent("POST /tenants/t1/apps/orders/Order/o1/open", OWNER, "{\"word\":\"kelp\"}") }
             read_order("o1", "\"stage\":\"Counted\"")
-            Line { text: sent("POST /hooks/orders/bank", "X-Token: hk-bank-7782", paid) }
+            Line { text: sent("POST /tenants/t1/apps/orders/hooks/bank", "X-Token: hk-bank-7782", paid) }
             read_order("o1", "")
-            Line { text: sent("POST /hooks/orders/bank", "X-Token: $HOOK_KEY", paid) }
+            Line { text: sent("POST /tenants/t1/apps/orders/hooks/bank", "X-Token: $HOOK_KEY", paid) }
             read_order("o1", "")
             // This module fails on a request without the header.
-            Line { text: sent("POST /hooks/orders/bank", "", paid) }
+            Line { text: sent("POST /tenants/t1/apps/orders/hooks/bank", "", paid) }
         ]
         let edges = Edges.none()
         edges.vault.insert("hook_key", HOOK_KEY.clone())
@@ -343,12 +343,12 @@ test "an egress over TLS gets the request its module signed, and its answer goes
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
         defer std.sys.Net.close_quiet(move listener)
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", source) }
-            Line { text: sent("POST /apps/orders/Order/o1/open", OWNER, "{\"word\":\"kelp\"}") }
+            Line { text: sent("POST /tenants/t1/apps", "", source) }
+            Line { text: sent("POST /tenants/t1/apps/orders/Order/o1/open", OWNER, "{\"word\":\"kelp\"}") }
             read_order("o1", "\"stage\":\"Counted\"")
-            Line { text: sent("POST /apps/orders/Order/o1/place", OWNER, "") }
+            Line { text: sent("POST /tenants/t1/apps/orders/Order/o1/place", OWNER, "") }
             read_order("o1", "\"receipt\":\"r-17\"")
-            Line { text: sent("GET /apps/orders/Order/o1/events", OWNER, "") }
+            Line { text: sent("GET /tenants/t1/apps/orders/Order/o1/events", OWNER, "") }
         ]
         let port = std.sys.Net.local_port(listener)?
         let edges = Edges.none()

@@ -412,8 +412,12 @@ priv fn bs_parse_who(mut p: BsParser) -> temper_ir.Who fails { ParseError } {
         "agent" | "CallerAgent" => .CallerAgent,
         "automaton" | "CallerApp" => {
             if !p.eat_sign("(") { return .CallerApp }
+            if p.eat_sign("*") { p.expect_sign(")")?; return .CallerAppAnywhere }
+            let pos = p.peek().pos
             let name = if p.peek().kind == .Text { p.expect_text()? } else { p.expect_ident()? }
+            if p.eat_sign("/") { let of_system = p.expect_ident()?; name = "$name/$of_system" }
             p.expect_sign(")")?
+            check_app_name(name, pos)?
             .CallerAppNamed(name)
         },
         // What the automaton does by itself, whatever it is called: a copy of it means the copy.

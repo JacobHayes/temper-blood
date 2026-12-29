@@ -5,7 +5,7 @@ namespace temper_serve
 priv const GUEST: str = "X-Caller-Person: ann\r\nX-Caller-Group: guests"
 
 /// A photo's path.
-priv fn picture_of(id: str) -> str { "/apps/album/tdata/Photo('$id')/$$value" }
+priv fn picture_of(id: str) -> str { "/tenants/t1/apps/album/tdata/Photo('$id')/$$value" }
 
 /// A request whose body is these bytes.
 priv fn sending(line: str, headers: str, body: Vec<u8>) -> Vec<u8> {
@@ -51,7 +51,7 @@ test "a record's file goes in by one move, and comes out as it went in" {
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
-        let admitted = server.engine.admit(fixture("album")?)
+        let admitted = server.engine.admit("t1", fixture("album")?)
         std.test.assert_eq("${admitted.body}", admitted.status, 200)
 
         // Every byte there is, and more than one read of the socket brings.
@@ -60,7 +60,7 @@ test "a record's file goes in by one move, and comes out as it went in" {
         let at = picture_of("p/1".replace("/", "%2F"))
         assert has(swap(mut server, jobs, done, client, sending("GET $at", STAFF, []))?.0, ["HTTP/1.1 404 "])
         assert has(swap(mut server, jobs, done, client, sending("PUT $at", "$STAFF\r\nIdempotency-Key: k0", picture))?.0, ["HTTP/1.1 409 "])
-        assert has(swap(mut server, jobs, done, client, sending("POST /apps/album/tdata/Photo('p%2F1')/App.open", "$STAFF\r\nIdempotency-Key: k0", bytes("{\"title\":\"sea\"}")))?.0, ["HTTP/1.1 200 "])
+        assert has(swap(mut server, jobs, done, client, sending("POST /tenants/t1/apps/album/tdata/Photo('p%2F1')/App.open", "$STAFF\r\nIdempotency-Key: k0", bytes("{\"title\":\"sea\"}")))?.0, ["HTTP/1.1 200 "])
         assert has(swap(mut server, jobs, done, client, sending("GET $at", STAFF, []))?.0, ["HTTP/1.1 404 "])
 
         // What is not as it says, or comes from someone who may not send it, leaves nothing behind.
@@ -108,7 +108,7 @@ test "a record's file goes in by one move, and comes out as it went in" {
         assert swap(mut server, jobs, done, client, sending("GET $at", STAFF, []))?.1 == [0]
 
         // A record type without a file has no such path.
-        for verb in ["GET", "PUT"] { assert has(swap(mut server, jobs, done, client, sending("$verb /apps/album/tdata/Memo('m')/$$value", "$STAFF\r\nIdempotency-Key: k3", [1]))?.0, ["HTTP/1.1 404 "]) }
+        for verb in ["GET", "PUT"] { assert has(swap(mut server, jobs, done, client, sending("$verb /tenants/t1/apps/album/tdata/Memo('m')/$$value", "$STAFF\r\nIdempotency-Key: k3", [1]))?.0, ["HTTP/1.1 404 "]) }
         assert has(swap(mut server, jobs, done, client, sending("DELETE $at", STAFF, [1]))?.0, ["HTTP/1.1 405 "])
         assert server.take_troubles().is_empty()
     }
@@ -122,14 +122,14 @@ test "only a file's own path takes a file, and openapi.json says where that is" 
         defer Engine.close(move a)
         assert turned_back("PUT ${picture_of("p")} HTTP/1.1\r\nContent-Length: ${FILE_MAX}\r\n\r\n") == 0
         assert turned_back("PUT ${picture_of("p")} HTTP/1.1\r\nContent-Length: ${FILE_MAX + 1}\r\n\r\n") == 413
-        assert turned_back("POST /apps/album/Photo('p')/App.show HTTP/1.1\r\nContent-Length: $FILE_MAX\r\n\r\n") == 413
-        assert a.admit(source).status == 200
-        assert web(mut a, Gate {}, sent("POST /apps/album/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
+        assert turned_back("POST /tenants/t1/apps/album/Photo('p')/App.show HTTP/1.1\r\nContent-Length: $FILE_MAX\r\n\r\n") == 413
+        assert a.admit("t1", source).status == 200
+        assert web(mut a, Gate {}, sent("POST /tenants/t1/apps/album/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
         // Naming a file that another record has would show it to whoever may read this one.
-        let named = web(mut a, Gate {}, sent("POST /apps/album/Photo('p')/App.show", STAFF, "{\"picture\":\"${hex_sha256([1])}\"}"))
+        let named = web(mut a, Gate {}, sent("POST /tenants/t1/apps/album/Photo('p')/App.show", STAFF, "{\"picture\":\"${hex_sha256([1])}\"}"))
         assert named.status == 400 && has(named.body, ["Send its bytes with PUT"])
 
-        let api = web(mut a, Gate {}, sent("GET /apps/album/openapi.json", "", "")).body
+        let api = web(mut a, Gate {}, sent("GET /tenants/t1/apps/album/openapi.json", "", "")).body
         let paths = under(api, ["paths"])
         // Every path is there under the address of this app, and under that of the server.
         let of_file = paths.split("Photo('{id}')/$$value").len() - 1
@@ -140,7 +140,7 @@ test "only a file's own path takes a file, and openapi.json says where that is" 
 
 /// How many files the store has for the photo `p`.
 priv fn files_kept(mut e: Engine) -> u64 needs { Outside } {
-    let .Some(i) = e.place_of("album") else { return 99 }
+    let .Some(i) = e.place_of(t1("album")) else { return 99 }
     let .Some(rec) = e.loaded[i].admitted.app.find_record("Photo") else { return 99 }
     match (try e.sizes_of(i, rec.clone(), ["p"])) { .Ok(sizes) => sizes.len(), .Err(_) => 99 }
 }
@@ -154,17 +154,17 @@ test "a record keeps the bytes of the file it names, and of no other" {
         set_clock()
         let e = engine("a")?
         defer Engine.close(move e)
-        let admitted = e.admit(source)
+        let admitted = e.admit("t1", source)
         std.test.assert_eq(admitted.body, admitted.status, 200)
-        assert web(mut e, Gate {}, sent("POST /apps/album/tdata/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
+        assert web(mut e, Gate {}, sent("POST /tenants/t1/apps/album/tdata/Photo('p')/App.open", "$STAFF\r\nIdempotency-Key: o1", "{\"title\":\"sea\"}")).status == 200
         for (key, picture) in [("k1", "sunset"), ("k2", "dawn")] {
             assert web(mut e, Gate {}, sent("PUT ${picture_of("p")}", "$STAFF\r\nIdempotency-Key: $key", picture)).status == 200
             // The one before it is gone with the field's name for it.
             std.test.assert_eq("after $picture", files_kept(mut e), 1)
         }
-        assert has(web(mut e, Gate {}, sent("GET /apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"size\":4"])
-        assert web(mut e, Gate {}, sent("POST /apps/album/tdata/Photo('p')/App.bare", "$STAFF\r\nIdempotency-Key: o2", "{}")).status == 200
+        assert has(web(mut e, Gate {}, sent("GET /tenants/t1/apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"size\":4"])
+        assert web(mut e, Gate {}, sent("POST /tenants/t1/apps/album/tdata/Photo('p')/App.bare", "$STAFF\r\nIdempotency-Key: o2", "{}")).status == 200
         std.test.assert_eq("once the field is empty", files_kept(mut e), 0)
-        assert has(web(mut e, Gate {}, sent("GET /apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"picture\":null"])
+        assert has(web(mut e, Gate {}, sent("GET /tenants/t1/apps/album/tdata/Photo('p')", STAFF, "")).body, ["\"picture\":null"])
     }
 }

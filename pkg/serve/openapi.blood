@@ -1,7 +1,7 @@
 /// What an automaton looks like from outside, as OpenAPI 3.1: its records, its moves with their inputs, and
 /// the keys it reads. It is made from the types alone, so it says nothing of what one caller may do.
 ///
-/// Each record type has its paths twice. `/apps/<app>/<Record>` is what this server answers in full.
+/// Each record type has its paths twice. `/tenants/<tenant>/apps/<app>/<Record>` is what this server answers in full.
 /// `/tdata/<Record>`, under a server address of its own, is where UniKon looks for a record's fields and
 /// a move's inputs, and it reads them only when they are written in place.
 namespace temper_serve
@@ -9,12 +9,13 @@ namespace temper_serve
 priv fn quoted(text: str) -> str { std.json.encode(text) }
 
 /// The OpenAPI document of an automaton at the version that was deployed from the bundle `digest`.
-pub fn api_document(app: temper_ir.AppIr, digest: str) -> str {
+pub fn api_document(app: temper_ir.AppIr, at: temper_sqldb.Address, digest: str) -> str {
     let schemas = [(r.name.clone(), record_schema(r)) for r in app.records]
     let paths: Vec<(str, str)> = []
+    let its = "/tenants/${at.tenant}/apps/${at.name}"
     for r in app.records {
-        put_paths(mut paths, app, r, "/apps/${app.name}/${r.name}", "")
-        put_paths(mut paths, app, r, "/tdata/${r.name}", "/apps/${app.name}")
+        put_paths(mut paths, app, r, "$its/${r.name}", "")
+        put_paths(mut paths, app, r, "/tdata/${r.name}", its)
     }
     object([
         ("openapi", quoted("3.1.0")),

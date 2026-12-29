@@ -67,7 +67,7 @@ priv fn grant_in(body: Vec<u8>, caller: Caller, of_tenant: bool) -> Result<tempe
 }
 
 /// List an automaton's grants, give one or take one back, if its policy lets this caller.
-pub fn Engine.grants(mut e: Engine, app: str, caller: Caller, work: GrantWork) -> Answer needs { Outside } {
+pub fn Engine.grants(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: GrantWork) -> Answer needs { Outside } {
     for _ in 0..TURNS {
         return e.grants_once(app, caller, work) catch {
             Turned { answer } => answer,
@@ -75,14 +75,14 @@ pub fn Engine.grants(mut e: Engine, app: str, caller: Caller, work: GrantWork) -
             why => e.answer_new(app, why),
         }
     }
-    Answer.retry("the automaton $app is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
-priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.grants_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: GrantWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let first = e.load(app)?
     let now = e.now()
     if work is .Give { ask } && ask.kind is .Listed | .Members && !e.may_list(first, ask.value, caller, now)? {
-        return coded(422, "bad_grant", "`${ask.value}` is no field of a record that this caller reads, of an automaton beside $app", "listed")
+        return coded(422, "bad_grant", "`${ask.value}` is no field of a record that this caller reads, of an automaton that ${app.name} can name", "listed")
     }
     // Looking at the other automaton may have moved this one.
     let i = e.load(app)?
@@ -93,11 +93,11 @@ priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantW
             let grants = [ShownGrant {
                 id: g.id.clone(), subject: g.ask.subject.clone(), issuer: g.ask.issuer.clone(), kind: g.ask.kind.word(), value: g.ask.value.clone(),
                 expiry_ms: g.ask.expiry_ms, granted_by: g.granted_by.clone(), created_at: g.created_at,
-            } for g in e.stores.grants(its, ctx)?]
+            } for g in e.stores.grants(app, its, ctx)?]
             return Answer { status: 200, body: std.json.encode(GrantsNow { grants }) }
         },
-        .Give { ask } => (ask.clone(), e.stores.grant(its, ask, false, ctx)?),
-        .Take { ask } => (ask.clone(), e.stores.grant(its, ask, true, ctx)?),
+        .Give { ask } => (ask.clone(), e.stores.grant(app, its, ask, false, ctx)?),
+        .Take { ask } => (ask.clone(), e.stores.grant(app, its, ask, true, ctx)?),
     }
     let what = "the ${ask.kind.word()} `${ask.value}`"
     match done {
@@ -107,7 +107,7 @@ priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantW
             if ask.kind is .Listed | .Members && !e.relisted.contains(app) { e.relisted.push(app.clone()) }
             Answer { status: 200, body: std.json.encode(GrantNow { position }) }
         },
-        .NotDeclared => coded(422, "bad_grant", "$app has no such ${ask.kind.word()} as `${ask.value}`", ask.kind.word()),
+        .NotDeclared => coded(422, "bad_grant", "${app.name} has no such ${ask.kind.word()} as `${ask.value}`", ask.kind.word()),
         .OverAlready => coded(422, "bad_grant", "the grant would end before it begins", "expiry"),
         // A list is given to an automaton by whatever sets it up, which may do so again: it holds it, as was asked.
         .HeldAlready if ask.kind is .Listed | .Members => Answer { status: 200, body: object([("ok", "true"), ("held", "true")]) },
@@ -117,9 +117,9 @@ priv fn Engine.grants_once(mut e: Engine, app: str, caller: Caller, work: GrantW
 }
 
 /// As `answer_for`. The paths that came with grants say `not_allowed` to a caller whom the policy does not let.
-fn Engine.answer_new(mut e: Engine, name: str, why: temper_sqldb.StoreError) -> Answer {
+fn Engine.answer_new(mut e: Engine, app: temper_sqldb.Address, why: temper_sqldb.StoreError) -> Answer {
     if why is .Refused(r) && r.code is .PolicyDenied { return coded(403, "not_allowed", r.reason) }
-    e.answer_for(name, why)
+    e.answer_for(app, why)
 }
 
 // ---- Roles that another automaton's record names
@@ -128,24 +128,27 @@ fn Engine.answer_new(mut e: Engine, name: str, why: temper_sqldb.StoreError) -> 
 /// role that each record names for them which the automaton at `at` was granted the list of. So are those they read for.
 /// The records are read now, so whoever is taken off one holds nothing by it at their next request.
 pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+    let app = e.loaded[at].at.clone()
+    let came = caller.before(app)
+    // As they came, before anything that this automaton makes of them.
+    if caller.came_as.is_empty() && caller.person.is_some() && !caller.is_platform { came.came_as = std.json.encode(Caller { also: [], ..caller.clone() }) }
     let lists: Vec<str> = []
     let alone: Vec<str> = []
-    let out = e.stores.granted(e.loaded[at].admitted, caller, now, mut lists, mut alone)?
+    let out = e.stores.granted(app, e.loaded[at].admitted, came, now, mut lists, mut alone)?
     if lists.is_empty() { return out }
-    let name = e.loaded[at].admitted.app.name.clone()
     let roles = e.loaded[at].admitted.app.roles.clone()
-    let tenant = e.loaded[at].tenant.clone()
     // An automaton that is for the people on its lists alone has nobody else, whatever they hold and whoever they are,
     // until a list names them. A list that can't be read names nobody.
     if !alone.is_empty() { out = shut_out(out) }
     for said in lists {
         let .Some(list) = temper_sqldb.ListedIn.of(said) else { continue }
+        let .Some(lister) = temper_sqldb.meant_in(app.tenant, list.app) else { continue }
         // A change of the list is news for whoever watches this automaton.
-        if !e.listing.any({ pair => pair.0 == name && pair.1 == list.app }) { e.listing.push((name.clone(), list.app.clone())) }
-        // An automaton of another tenant, or one that is not there, names nobody.
-        let j = e.load_of(tenant, list.app) catch { Turned { .. } => continue }
+        if !e.listing.any({ pair => pair.0 == app && pair.1 == lister }) { e.listing.push((app.clone(), lister.clone())) }
+        // One that is not there names nobody.
+        let j = e.load(lister) catch { Turned { .. } => continue }
         // Whoever asked knows this automaton by where it was.
-        if e.place_of(name) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
+        if e.place_of(app) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
         out = e.named_in(j, list, out, roles, alone.contains(said))?
     }
     out
@@ -166,23 +169,24 @@ priv fn Engine.named_in(mut e: Engine, j: u64, list: temper_sqldb.ListedIn, c: C
     for other in c.also { out.also.push(e.named_in(j, list, other, roles, lets_in)?) }
     let user: Option<str> = if c.known_as.is_some() { c.known_as.clone() } else { c.person.clone() }
     let .Some(who) = user else { return out }
-    let place = Place { app: list.app.clone(), record: list.record.clone(), id: list.id.clone() }
+    let place = Place { app: e.loaded[j].at.clone(), record: list.record.clone(), id: list.id.clone() }
     let .Some(role) = e.stores.listed(e.loaded[j].admitted, place, list.field, who)? else { return out }
     if lets_in { out.outside = false }
     if roles.contains(role) && !out.roles.contains(role) { out.roles.push(role.clone()) }
     out
 }
 
-/// Give another automaton of the tenant a list of a record of `app`, or take it back, as a move of that record asked.
+/// Give another automaton, which `app` names as an import would, a list of a record of `app`, or take it back, as a move of that record asked.
 /// The other automaton's policy has to let `app` by its name: `permit automaton` there is for what it does by itself,
 /// and lets no other automaton say who its people are. Whatever comes of it, the record is told, as of a message.
-fn Engine.grant_to(mut e: Engine, app: str, x: temper_sqldb.Effect) needs { Outside } {
-    let .Some(from) = e.place_of(app) else { return }
-    let tenant = e.loaded[from].tenant.clone()
+fn Engine.grant_to(mut e: Engine, app: temper_sqldb.Address, x: temper_sqldb.Effect) needs { Outside } {
     let take = x.move_name == "take"
-    let came = e.grant_to_once(app, tenant, x, take) catch {
-        Turned { answer } => answer,
-        why => e.answer_new(x.target, why),
+    let came = match temper_sqldb.meant_in(app.tenant, x.target) {
+        .Some(target) => e.grant_to_once(app, target, x, take) catch {
+            Turned { answer } => answer,
+            why => e.answer_new(target, why),
+        },
+        .None => coded(404, "no_such", "there is no automaton `${x.target}`"),
     }
     // Nobody can say yet. The claim runs out, and then it is asked again.
     if came.status == 503 { return }
@@ -190,20 +194,21 @@ fn Engine.grant_to(mut e: Engine, app: str, x: temper_sqldb.Effect) needs { Outs
     e.settle(app, x, if came.status == 200 { .Applied } else { .Refused }, "{}")
 }
 
-priv fn Engine.grant_to_once(mut e: Engine, app: str, tenant: str, x: temper_sqldb.Effect, take: bool) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.grant_to_once(mut e: Engine, app: temper_sqldb.Address, target: temper_sqldb.Address, x: temper_sqldb.Effect, take: bool) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let .Some(kind) = temper_sqldb.GrantKind.of(x.target_record) else { return coded(422, "bad_grant", "`${x.target_record}` is no kind of list") }
-    let i = e.load_of(tenant, x.target)?
+    let i = e.load(target)?
     let its = e.loaded[i].admitted
+    let said = app.said_in(target.tenant)
     let change: temper_ir.AppChangeKind = if take { .AppTakeGrant } else { .AppGiveGrant }
-    let named = its.app.statements.any { s => s.decide is .Permit && s.what == .ChangesOfApp(change) && s.who == .CallerAppNamed(app.clone()) }
-    if !named { return coded(403, "not_allowed", "the policy of ${x.target} does not let the automaton $app ${x.move_name} it a list") }
+    let named = its.app.statements.any { s => s.decide is .Permit && s.what == .ChangesOfApp(change) && s.who == .CallerAppNamed(said.clone()) }
+    if !named { return coded(403, "not_allowed", "the policy of ${x.target} does not let the automaton $said ${x.move_name} it a list") }
     let now = e.now()
-    let ctx = temper_ir.Ctx { principal: .App(app.clone()), cause: .ByMessage, ..(Caller {}).ctx(now, "") }
-    let ask = temper_sqldb.GrantAsk { subject: "", issuer: "", kind, value: "$app/${x.record}/${x.id}.${x.target_id}", expiry_ms: .None }
-    match e.stores.grant(its, ask, take, ctx)? {
+    let ctx = temper_ir.Ctx { principal: .App(said.clone()), cause: .ByMessage, ..(Caller {}).ctx(now, "") }
+    let ask = temper_sqldb.GrantAsk { subject: "", issuer: "", kind, value: "$said/${x.record}/${x.id}.${x.target_id}", expiry_ms: .None }
+    match e.stores.grant(target, its, ask, take, ctx)? {
         .At { .. } => {
             e.has_moved(i)
-            if !e.relisted.contains(x.target) { e.relisted.push(x.target.clone()) }
+            if !e.relisted.contains(target) { e.relisted.push(target.clone()) }
         },
         // One that is held already, or not held, is as it should be.
         .HeldAlready | .NotHeld => {},
@@ -212,14 +217,14 @@ priv fn Engine.grant_to_once(mut e: Engine, app: str, tenant: str, x: temper_sql
     Answer { status: 200, body: "{}" }
 }
 
-/// Whether this caller may give the automaton at `i` the roles that a record names: it is a record of an automaton of
-/// the same tenant, and they read that field of it themselves. So nobody learns from a grant who is on a list.
+/// Whether this caller may give the automaton at `i` the roles that a record names: it is a record of an automaton
+/// that is there for it, and they read that field of it themselves. So nobody learns from a grant who is on a list.
 priv fn Engine.may_list(mut e: Engine, i: u64, said: str, caller: Caller, now: u64) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
     let .Some(list) = temper_sqldb.ListedIn.of(said) else { return false }
-    let tenant = e.loaded[i].tenant.clone()
-    let j = e.load_of(tenant, list.app) catch { Turned { .. } => return false }
+    let .Some(lister) = temper_sqldb.meant_in(e.loaded[i].at.tenant, list.app) else { return false }
+    let j = e.load(lister) catch { Turned { .. } => return false }
     let who = e.granted(j, caller, now)?
-    let place = Place { app: list.app.clone(), record: list.record.clone(), id: list.id.clone() }
+    let place = Place { app: lister, record: list.record.clone(), id: list.id.clone() }
     let seen = e.stores.read_record(e.loaded[j].admitted, place, who.ctx(now, list.id), []) catch { temper_sqldb.StoreError.Refused(_) => return false, why => fail why }
     seen.get(list.field).is_some()
 }

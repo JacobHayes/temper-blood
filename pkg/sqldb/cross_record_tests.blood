@@ -212,8 +212,8 @@ priv fn rv_get(v: RecordView, name: str) -> Option<temper_ir.Value> {
 test "unique keys emit DDL indexes, reject duplicates with UniqueConflict, and roll back atomic spawn cleanly" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
         let app = parsed(CROSS_DB_SQL_SPEC)
-        let lite = schema_ddl(app, .Sqlite)?
-        let pg = schema_ddl(app, .Postgres)?
+        let lite = schema_ddl(app, .Sqlite, "t1/${app.name}")?
+        let pg = schema_ddl(app, .Postgres, "t1/${app.name}")?
         assert lite.any({ q => q.contains("CREATE UNIQUE INDEX IF NOT EXISTS") && q.contains("\"Branch\"") && q.contains("\"db\", \"name\"") })
         assert pg.any({ q => q.contains("CREATE UNIQUE INDEX IF NOT EXISTS") && q.contains("\"Branch\"") && q.contains("\"db\", \"name\"") })
 
@@ -358,7 +358,7 @@ test "Postgres acquires cross-entity locks in canonical (record, id) order and e
             }
         }
         // Find the cross_step transaction (updates both Beta and Zebra)
-        let cross_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_lock_order\".\"Zebra\"") }) })
+        let cross_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_t1/lock_order\".\"Zebra\"") }) })
         assert cross_tx.is_some()
         let ct = cross_tx ?? []
         let lock_lines = [l.clone() for l in ct if l.contains(" FOR SHARE") || l.contains(" FOR UPDATE")]
@@ -372,7 +372,7 @@ test "Postgres acquires cross-entity locks in canonical (record, id) order and e
         assert notifies.any({ l => l.contains("lock_order:Beta:b1:") })
 
         // Find the touch_self transaction (updates Alpha): single deduplicated FOR UPDATE lock
-        let self_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_lock_order\".\"Alpha\"") }) })
+        let self_tx = txns.find({ t => t.any({ l => l.contains("UPDATE \"app_t1/lock_order\".\"Alpha\"") }) })
         assert self_tx.is_some()
         let st = self_tx ?? []
         let self_locks = [l.clone() for l in st if l.contains(" FOR SHARE") || l.contains(" FOR UPDATE")]

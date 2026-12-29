@@ -145,6 +145,7 @@ priv fn who_words(who: temper_ir.Who) -> str {
         .CallerAgent => "Any agent",
         .CallerAgentOfKind(kind) => "Any agent of kind $kind",
         .CallerApp => "Any automaton",
+        .CallerAppAnywhere => "Any automaton of any tenant",
         .CallerAppNamed(name) => "The automaton $name",
         .CallerPlatform => "The platform",
         .CallerHook => "Any hook",

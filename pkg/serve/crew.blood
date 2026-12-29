@@ -35,7 +35,7 @@ pub struct Order { pub job: Job, pub until_ms: u64 }
 
 pub enum Finished {
     /// What came of an effect, for `Engine.settle`.
-    Settled { app: str, effect: temper_sqldb.Effect, outcome: Outcome, answer: str, trouble: Option<str> },
+    Settled { app: temper_sqldb.Address, effect: temper_sqldb.Effect, outcome: Outcome, answer: str, trouble: Option<str> },
     Verified { id: u64, check: Check, verdict: Result<temper_modules.VerifyOutcome, temper_modules.ModuleError> },
     /// What came of a notice, for `Engine.told`.
     Told { telling: Telling, why: Option<str> },
@@ -468,7 +468,7 @@ priv fn Backlog.free(b: Backlog, share: Share) -> u64 {
 }
 
 /// Drop the jobs of an automaton that is retired. Those that a worker has go on, and nobody hears their end.
-pub fn Backlog.drop_app(mut b: Backlog, app: str) {
+pub fn Backlog.drop_app(mut b: Backlog, app: temper_sqldb.Address) {
     b.waiting.retain { o => match o.job {
         .Call { call } => call.app != app,
         .Run { run } => run.app != app,

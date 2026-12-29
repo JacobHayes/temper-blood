@@ -53,11 +53,11 @@ const now = () => Math.floor(Date.now() / 1000);
 
 /** A token with these claims, `iss`, `aud` and `exp` filled in, as UniKon's issueV2Credential signs one. */
 function es256(claims, key = privateKey) {
-  const signed = `${packed({ alg: "ES256", kid: "k1" })}.${packed({ iss: "https://unikon.dev", aud: AUDIENCE, iat: now(), exp: now() + 300, ...claims })}`;
+  const signed = `${packed({ alg: "ES256", kid: "k1" })}.${packed({ iss: "https://unikon.dev", aud: AUDIENCE, tenant: "lab", iat: now(), exp: now() + 300, ...claims })}`;
   return `${signed}.${crypto.sign("sha256", Buffer.from(signed), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
 }
 function hs256(claims, secret) {
-  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: AUDIENCE, exp: now() + 300, ...claims })}`;
+  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: AUDIENCE, tenant: "lab", exp: now() + 300, ...claims })}`;
   return `${signed}.${crypto.createHmac("sha256", secret).update(signed).digest("base64url")}`;
 }
 const OWNER = es256({ sub: "rita", roles: ["owner"] });
@@ -230,7 +230,7 @@ try {
     const raw = (await call("GET", `/apps/${APP}/tdata/Wave('w-1')/$history?$top=1`)).json;
     assert.deepEqual(Object.keys(raw.moves[0]), ["position", "action", "time", "via", "by", "for", "agent_type", "fields"]);
     assert.deepEqual([raw.moves.length, raw.moves[0].position, raw.moves[0].action, raw.moves[0].fields.phase], [1, 3, "ship", "Shipped"]);
-    assert.equal((await call("GET", `/apps/${APP}/tdata/Wave('w-1')/$history`, { token: "" })).status, 403);
+    assert.equal((await call("GET", `/tenants/lab/apps/${APP}/tdata/Wave('w-1')/$history`, { token: "" })).status, 403);
   });
 
   console.log("---- 4. Refusals, by v1Refusal");
@@ -253,7 +253,7 @@ try {
   });
 
   console.log("---- 5. x-temper-min-position");
-  const at = (id) => `/apps/${APP}/tdata/Wave('${id}')`;
+  const at = (id) => `/tenants/lab/apps/${APP}/tdata/Wave('${id}')`;
   const from = (position) => ({ "x-temper-min-position": String(position) });
   await check("a gateway's poll for the next position wakes on the move that reaches it", async () => {
     const last = (await call("GET", at("w-2"))).json.position;
@@ -309,7 +309,7 @@ try {
     raw[40] ^= 1;
     const as = {
       "a changed signature": `${head}.${body}.${raw.toString("base64url")}`,
-      "changed claims": `${head}.${packed({ sub: "eve", roles: ["owner"], aud: AUDIENCE, exp: now() + 300 })}.${sig}`,
+      "changed claims": `${head}.${packed({ sub: "eve", roles: ["owner"], aud: AUDIENCE, tenant: "lab", exp: now() + 300 })}.${sig}`,
       "no signature": `${head}.${body}.`,
       "a DER signature": `${head}.${body}.${crypto.sign("sha256", Buffer.from(`${head}.${body}`), privateKey).toString("base64url")}`,
       "another key": es256({ sub: "rita", roles: ["owner"] }, stranger),
@@ -335,8 +335,8 @@ try {
   });
   await check("the key as a point in hex is the same key, and a bad one keeps the node from starting", async () => {
     const node = await start("b", { TEMPER_JWT_ES256_PUBLIC_KEY: POINT });
-    assert.equal((await call("GET", "/apps/none/sheet", { node })).status, 404);
-    assert.equal((await call("GET", "/apps/none/sheet", { node, token: es256({ sub: "rita" }, stranger) })).status, 401);
+    assert.equal((await call("GET", "/tenants/lab/apps/none/sheet", { node })).status, 404);
+    assert.equal((await call("GET", "/tenants/lab/apps/none/sheet", { node, token: es256({ sub: "rita" }, stranger) })).status, 401);
     await assert.rejects(start("c", { TEMPER_JWT_ES256_PUBLIC_KEY: "04abcd" }), /TEMPER_JWT_ES256_PUBLIC_KEY should be/);
   });
 } catch (err) {

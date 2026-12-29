@@ -23,18 +23,18 @@ priv const VEILED_READER: str = "X-Caller-Person: lee\r\nX-Caller-Group: lefts"
 priv fn veiled_asks() -> Vec<(str, str)> {
     let evolve = std.json.encode(EvolveBody { base_version: 1, source: "x" })
     [
-        ("GET /automatons/@/sheet", ""), ("GET /apps/@/$$sheet", ""), ("GET /automatons/@/openapi.json", ""), ("GET /automatons/@/$$metadata", ""),
-        ("GET /automatons/@/surface", ""), ("POST /automatons/@/surface", "<p>"), ("GET /automatons/@/surfaces", ""),
-        ("GET /automatons/@/surfaces/about", ""), ("POST /automatons/@/surfaces/about", "<p>"), ("DELETE /automatons/@/surfaces/about", ""),
-        ("GET /automatons/@/versions", ""), ("POST /automatons/@/rewind", "{\"target_version\":1}"), ("POST /automatons/@/replicate", "{\"new_name\":\"copied\"}"),
-        ("POST /automatons/@/evolve", evolve), ("GET /automatons/@/grants", ""), ("POST /automatons/@/grants", "{\"subject\":\"mallory\",\"role\":\"owner\"}"),
-        ("GET /automatons/@/vault", ""), ("GET /automatons/@/webhooks", ""), ("GET /automatons/@/policies/temporal", ""),
-        ("GET /automatons/@/Note/n", ""), ("GET /automatons/@/Note/n/events", ""), ("POST /automatons/@/Note/n/write", "{\"title\":\"t\",\"mark\":1}"),
-        ("GET /automatons/@/Note", ""), ("GET /automatons/@/Note('n')", ""), ("POST /automatons/@/tdata/Note('n')/App.seal", "{}"),
-        ("GET /automatons/@/tdata/$$events?set=Note&timeout_ms=0", ""), ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}"), ("POST /hooks/@/any", "{}"),
-        ("GET /tenants/t1/automatons/@/sheet", ""), ("DELETE /automatons/@", ""),
+        ("GET /tenants/t1/automatons/@/sheet", ""), ("GET /tenants/t1/apps/@/$$sheet", ""), ("GET /tenants/t1/automatons/@/openapi.json", ""), ("GET /tenants/t1/automatons/@/$$metadata", ""),
+        ("GET /tenants/t1/automatons/@/surface", ""), ("POST /tenants/t1/automatons/@/surface", "<p>"), ("GET /tenants/t1/automatons/@/surfaces", ""),
+        ("GET /tenants/t1/automatons/@/surfaces/about", ""), ("POST /tenants/t1/automatons/@/surfaces/about", "<p>"), ("DELETE /tenants/t1/automatons/@/surfaces/about", ""),
+        ("GET /tenants/t1/automatons/@/versions", ""), ("POST /tenants/t1/automatons/@/rewind", "{\"target_version\":1}"), ("POST /tenants/t1/automatons/@/replicate", "{\"new_name\":\"copied\"}"),
+        ("POST /tenants/t1/automatons/@/evolve", evolve), ("GET /tenants/t1/automatons/@/grants", ""), ("POST /tenants/t1/automatons/@/grants", "{\"subject\":\"mallory\",\"role\":\"owner\"}"),
+        ("GET /tenants/t1/automatons/@/vault", ""), ("GET /tenants/t1/automatons/@/webhooks", ""), ("GET /tenants/t1/automatons/@/policies/temporal", ""),
+        ("GET /tenants/t1/automatons/@/Note/n", ""), ("GET /tenants/t1/automatons/@/Note/n/events", ""), ("POST /tenants/t1/automatons/@/Note/n/write", "{\"title\":\"t\",\"mark\":1}"),
+        ("GET /tenants/t1/automatons/@/Note", ""), ("GET /tenants/t1/automatons/@/Note('n')", ""), ("POST /tenants/t1/automatons/@/tdata/Note('n')/App.seal", "{}"),
+        ("GET /tenants/t1/automatons/@/tdata/$$events?set=Note&timeout_ms=0", ""), ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}"), ("POST /tenants/t1/apps/@/hooks/any", "{}"),
+        ("GET /tenants/t1/automatons/@/sheet", ""), ("DELETE /tenants/t1/automatons/@", ""),
         // What a path does not take is said before anyone looks for its automaton.
-        ("POST /automatons/@/sheet", ""), ("GET /automatons/@/evolve", ""), ("GET /automatons/@/nothing/at/all/here", ""),
+        ("POST /tenants/t1/automatons/@/sheet", ""), ("GET /tenants/t1/automatons/@/evolve", ""), ("GET /tenants/t1/automatons/@/nothing/at/all/here", ""),
     ]
 }
 
@@ -51,7 +51,7 @@ priv fn is_veiled(mut e: Engine, gate: Gate, name: str, headers: str) -> bool ne
 
 /// Whether `/health` and `/status` name the automaton to this caller.
 priv fn is_listed(mut e: Engine, name: str, headers: str) -> bool needs { Outside, std.test.Asserts } {
-    let health = web(mut e, Gate {}, sent("GET /health", headers, "")).body.contains("\"$name\"")
+    let health = web(mut e, Gate {}, sent("GET /health", headers, "")).body.contains("\"t1/$name\"")
     let status = web(mut e, Gate {}, sent("GET /status", headers, "")).body.contains("\"name\":\"$name\"")
     std.test.assert_eq("`$headers` in /health and in /status", health, status)
     health
@@ -75,9 +75,9 @@ test "a private automaton is not there for a caller its policy has no permit for
 
 priv fn veiled_holds(mut a: Engine, mut b: Engine) needs { Outside, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let hidden = veiled_source(VEILED, true)?
-    assert web(mut a, Gate {}, sent("POST /automatons", "", hidden)).status == 200
-    assert web(mut a, Gate {}, sent("POST /automatons", "", veiled_source(UNVEILED, false)?)).status == 200
-    for (line, body) in [("POST /automatons/$VEILED/surface", "<p>all</p>"), ("POST /automatons/$VEILED/surfaces/about", "<p>about</p>"), ("POST /automatons/$VEILED/Note/n/write", "{\"title\":\"t\",\"mark\":1}")] {
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons", "", hidden)).status == 200
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons", "", veiled_source(UNVEILED, false)?)).status == 200
+    for (line, body) in [("POST /tenants/t1/automatons/$VEILED/surface", "<p>all</p>"), ("POST /tenants/t1/automatons/$VEILED/surfaces/about", "<p>about</p>"), ("POST /tenants/t1/automatons/$VEILED/Note/n/write", "{\"title\":\"t\",\"mark\":1}")] {
         let done = web(mut a, Gate {}, sent(line, if line.ends_with("write") { VEILED_SCRIBE } else { OWNER }, body))
         std.test.assert_eq("$line: ${done.body}", done.status, 200)
     }
@@ -88,49 +88,49 @@ priv fn veiled_holds(mut a: Engine, mut b: Engine) needs { Outside, std.test.Ass
         assert !is_listed(mut b, VEILED, headers) && is_listed(mut b, UNVEILED, headers)
     }
     // One for everyone is what it was to them.
-    for line in ["GET /automatons/$UNVEILED/sheet", "GET /automatons/$UNVEILED/openapi.json", "GET /automatons/$UNVEILED/surfaces"] {
+    for line in ["GET /tenants/t1/automatons/$UNVEILED/sheet", "GET /tenants/t1/automatons/$UNVEILED/openapi.json", "GET /tenants/t1/automatons/$UNVEILED/surfaces"] {
         assert web(mut b, Gate {}, sent(line, "", "")).status == 200
     }
-    assert web(mut b, Gate {}, sent("GET /automatons/$UNVEILED/Note/n", "X-Caller-Person: mallory", "")).status is 403 | 404
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$UNVEILED/Note/n", "X-Caller-Person: mallory", "")).status is 403 | 404
 
     // A permit for a role or a group of theirs is enough, whatever it is for: they see what anyone saw before.
     for headers in [OWNER, VEILED_SCRIBE, VEILED_READER] {
-        for line in ["GET /automatons/$VEILED/sheet", "GET /automatons/$VEILED/openapi.json", "GET /automatons/$VEILED/surface", "GET /automatons/$VEILED/surfaces", "GET /automatons/$VEILED/surfaces/about"] {
+        for line in ["GET /tenants/t1/automatons/$VEILED/sheet", "GET /tenants/t1/automatons/$VEILED/openapi.json", "GET /tenants/t1/automatons/$VEILED/surface", "GET /tenants/t1/automatons/$VEILED/surfaces", "GET /tenants/t1/automatons/$VEILED/surfaces/about"] {
             let shown = web(mut b, Gate {}, sent(line, headers, ""))
             std.test.assert_eq("$line as `$headers`: ${shown.body}", shown.status, 200)
         }
         assert is_listed(mut b, VEILED, headers)
     }
-    assert has(web(mut b, Gate {}, sent("GET /automatons/$VEILED/Note", VEILED_READER, "")).body, ["\"id\":\"n\""])
-    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/versions", VEILED_READER, "")).status == 403
+    assert has(web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/Note", VEILED_READER, "")).body, ["\"id\":\"n\""])
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/versions", VEILED_READER, "")).status == 403
 
     // So is a grant, from the next request on and until it is taken back.
     let grant = "{\"subject\":\"mallory\",\"role\":\"judge\"}"
-    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/grants", OWNER, grant)).status == 200
-    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", VEILED_FROM[1], "")).status == 200 && is_listed(mut b, VEILED, VEILED_FROM[1])
-    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/grants/take", OWNER, grant)).status == 200
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/$VEILED/grants", OWNER, grant)).status == 200
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/sheet", VEILED_FROM[1], "")).status == 200 && is_listed(mut b, VEILED, VEILED_FROM[1])
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/$VEILED/grants/take", OWNER, grant)).status == 200
     assert is_veiled(mut b, Gate {}, VEILED, VEILED_FROM[1])
 
     // Its name is taken, and whoever asks for it is told so.
-    assert web(mut b, Gate {}, sent("POST /automatons", VEILED_FROM[1], veiled_source(VEILED, false)?)).status == 409
+    assert web(mut b, Gate {}, sent("POST /tenants/t1/automatons", VEILED_FROM[1], veiled_source(VEILED, false)?)).status == 409
 
     // A version that says nothing of it is for everyone, and the one after that for its own callers again.
     let open = std.json.encode(EvolveBody { base_version: 1, source: veiled_source(VEILED, false)? })
-    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/evolve", OWNER, open)).status == 200
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/$VEILED/evolve", OWNER, open)).status == 200
     for headers in VEILED_FROM {
-        assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", headers, "")).status == 200 && is_listed(mut b, VEILED, headers)
-        assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/surfaces/about", headers, "")).status == 200
+        assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/sheet", headers, "")).status == 200 && is_listed(mut b, VEILED, headers)
+        assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/surfaces/about", headers, "")).status == 200
     }
     let closed = std.json.encode(EvolveBody { base_version: 2, source: hidden })
-    assert web(mut a, Gate {}, sent("POST /automatons/$VEILED/evolve", OWNER, closed)).status == 200
+    assert web(mut a, Gate {}, sent("POST /tenants/t1/automatons/$VEILED/evolve", OWNER, closed)).status == 200
     for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, VEILED, headers) && !is_listed(mut b, VEILED, headers) }
-    assert web(mut b, Gate {}, sent("GET /automatons/$VEILED/sheet", VEILED_SCRIBE, "")).status == 200
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$VEILED/sheet", VEILED_SCRIBE, "")).status == 200
 
     // Retired, it is still nothing to them, while one for everyone is gone.
-    assert web(mut a, Gate {}, sent("DELETE /automatons/$VEILED", OWNER, "")).status == 200
-    assert web(mut a, Gate {}, sent("DELETE /automatons/$UNVEILED", OWNER, "")).status == 200
+    assert web(mut a, Gate {}, sent("DELETE /tenants/t1/automatons/$VEILED", OWNER, "")).status == 200
+    assert web(mut a, Gate {}, sent("DELETE /tenants/t1/automatons/$UNVEILED", OWNER, "")).status == 200
     for headers in VEILED_FROM { assert is_veiled(mut b, Gate {}, VEILED, headers) }
-    assert web(mut b, Gate {}, sent("GET /automatons/$UNVEILED/sheet", "", "")).status == 410
+    assert web(mut b, Gate {}, sent("GET /tenants/t1/automatons/$UNVEILED/sheet", "", "")).status == 410
 }
 
 /// What a real connection is told, head and body, with `name` written as the name that no automaton has.
@@ -155,8 +155,8 @@ test "a private automaton's pages, stream and socket are for its callers, and a 
         defer std.sync.Channel.release(move done)
         let hidden = veiled_source(VEILED, true)?
         let rita = Caller { person: .Some("rita"), roles: ["owner"] }
-        assert server.engine.admit(hidden).status == 200
-        assert server.engine.put_page(VEILED, temper_sqldb.PageNote { name: "about" }, bytes("<p>about</p>"), .None, rita).status == 200
+        assert server.engine.admit("t1", hidden).status == 200
+        assert server.engine.put_page(t1(VEILED), temper_sqldb.PageNote { name: "about" }, bytes("<p>about</p>"), .None, rita).status == 200
         let mallory = veiled_bearer("\"sub\":\"mallory\",\"roles\":[\"admin\"]")
         let lee = veiled_bearer("\"sub\":\"lee\",\"groups\":[\"lefts\"]")
 
@@ -164,8 +164,8 @@ test "a private automaton's pages, stream and socket are for its callers, and a 
         // without, a file, a hook, and a method that the path does not take. None names a bundle.
         let client = client_of(server)?
         defer std.sys.Net.close_quiet(move client)
-        let asks: Vec<(str, str)> = [("GET /automatons/@/surfaces/about", "X-A: b"), ("GET /automatons/@/ws", "$UPGRADE\r\n$mallory"), ("GET /automatons/@/ws", UPGRADE), ("GET /automatons/@/ws?token=x", UPGRADE), ("POST /hooks/@/any", "X-A: b")]
-        for line in ["GET /automatons/@/surfaces/about", "GET /automatons/@/surface", "GET /automatons/@/surfaces", "GET /automatons/@/stream", "GET /automatons/@/Note('n')/$$value", "POST /automatons/@/sheet", "GET /automatons/@/sheet"] {
+        let asks: Vec<(str, str)> = [("GET /tenants/t1/automatons/@/surfaces/about", "X-A: b"), ("GET /tenants/t1/automatons/@/ws", "$UPGRADE\r\n$mallory"), ("GET /tenants/t1/automatons/@/ws", UPGRADE), ("GET /tenants/t1/automatons/@/ws?token=x", UPGRADE), ("POST /tenants/t1/apps/@/hooks/any", "X-A: b")]
+        for line in ["GET /tenants/t1/automatons/@/surfaces/about", "GET /tenants/t1/automatons/@/surface", "GET /tenants/t1/automatons/@/surfaces", "GET /tenants/t1/automatons/@/stream", "GET /tenants/t1/automatons/@/Note('n')/$$value", "POST /tenants/t1/automatons/@/sheet", "GET /tenants/t1/automatons/@/sheet"] {
             asks.push((line.clone(), mallory.clone()))
         }
         for (line, headers) in asks {
@@ -175,24 +175,24 @@ test "a private automaton's pages, stream and socket are for its callers, and a 
         }
 
         // Its own callers get the page, and a socket.
-        let page = swap(mut server, jobs, done, client, sending("GET /automatons/$VEILED/surfaces/about", lee, []))?
+        let page = swap(mut server, jobs, done, client, sending("GET /tenants/t1/automatons/$VEILED/surfaces/about", lee, []))?
         assert has(page.0, ["HTTP/1.1 200 ", "x-temper-bundle: "]) && page.1 == bytes("<p>about</p>")
         let reader = client_of(server)?
         defer std.sys.Net.close_quiet(move reader)
-        send_text(reader, sent("GET /automatons/$VEILED/ws", "$UPGRADE\r\n$lee", ""))?
+        send_text(reader, sent("GET /tenants/t1/automatons/$VEILED/ws", "$UPGRADE\r\n$lee", ""))?
         assert has(hear_text(mut server, jobs, done, reader, "\"HELLO\"")?, ["HTTP/1.1 101 ", "\"app\":\"$VEILED\",\"version\":1,"])
 
         // A version for everyone shows the page to anyone, and the socket stays. The next one is private and has no
         // permit for lee's group: the page is gone for them, and so is the socket, as when a policy lets them read no more.
-        assert server.engine.evolve(VEILED, 1, veiled_source(VEILED, false)?, rita).status == 200
+        assert server.engine.evolve(t1(VEILED), 1, veiled_source(VEILED, false)?, rita).status == 200
         assert has(hear_text(mut server, jobs, done, reader, "\"EVOLVED\"")?, ["\"version\":2,"])
-        assert has(swap(mut server, jobs, done, client, sending("GET /automatons/$VEILED/surfaces/about", "X-A: b", []))?.0, ["HTTP/1.1 200 "])
+        assert has(swap(mut server, jobs, done, client, sending("GET /tenants/t1/automatons/$VEILED/surfaces/about", "X-A: b", []))?.0, ["HTTP/1.1 200 "])
         let narrow = hidden.replace("@temper.statement(\"permit group(lefts) on Note read [title, mark, left]\")\n", "")
-        assert narrow != hidden && server.engine.evolve(VEILED, 2, narrow, rita).status == 200
+        assert narrow != hidden && server.engine.evolve(t1(VEILED), 2, narrow, rita).status == 200
         assert has(hear_text(mut server, jobs, done, reader, "Not allowed any more")?, ["Not allowed any more"])
         for headers in [lee.clone(), mallory.clone(), "X-A: b"] {
-            let got = veiled_swap(mut server, jobs, done, client, "GET /automatons/@/surfaces/about", headers, VEILED)?
-            std.test.assert_eq("as `$headers`", got, veiled_swap(mut server, jobs, done, client, "GET /automatons/@/surfaces/about", headers, ABSENT)?)
+            let got = veiled_swap(mut server, jobs, done, client, "GET /tenants/t1/automatons/@/surfaces/about", headers, VEILED)?
+            std.test.assert_eq("as `$headers`", got, veiled_swap(mut server, jobs, done, client, "GET /tenants/t1/automatons/@/surfaces/about", headers, ABSENT)?)
         }
     }
 }
@@ -220,17 +220,17 @@ test "a private automaton of a tenant is not there for another tenant's token, n
             assert has(ask_run(mut a, 200, "", "GET /status", runners_word()).body, ["\"name\":\"$app\""])
             // Another tenant's token, and one of this tenant's that holds nothing in it, are told what they are told of
             // a name that no automaton has.
-            for word in [tenants_word(theirs, "eve"), tenants_word(ours, "bob")] {
+            for (word, is_ours) in [(tenants_word(theirs, "eve"), false), (tenants_word(ours, "bob"), true)] {
                 for (line, body) in [("GET /apps/@/openapi.json", ""), ("GET /apps/@/surfaces", ""), ("POST /apps/@/sheet", ""), ("GET /tenants/$us/apps/@/tdata/Memo('m')", ""), ("POST /api/authorize", "{\"app\":\"@\",\"moves\":[]}")] {
                     let got = web(mut a, run_gate(), sent(line.replace("@", app), word, body.replace("@", app)))
                     let none = web(mut a, run_gate(), sent(line.replace("@", "a${app[1..app.len()]}x"), word, body.replace("@", "a${app[1..app.len()]}x")))
                     std.test.assert_eq("$line: ${got.body}", (got.status, member(got.body, "code")), (none.status, member(none.body, "code")))
-                    assert got.status == 404
+                    std.test.assert_eq(line, got.status, if !is_ours && line.contains("/tenants/") { 403 } else { 404 })
                 }
             }
             // A grant in it is a permit's worth.
             let grant = "{\"subject\":\"bob\",\"group\":\"staff\",\"issuer\":\"https://$ours.example\"}"
-            let _ = ask_run(mut a, 200, "", "POST /apps/$app/grants", runners_word(), grant)
+            let _ = ask_run(mut a, 200, "", "POST /tenants/$us/apps/$app/grants", runners_word(), grant)
             let _ = ask_run(mut a, 200, "", "GET /apps/$app/openapi.json", tenants_word(ours, "bob"))
             forget(at, [app])?
         }

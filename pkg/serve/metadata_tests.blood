@@ -3,20 +3,20 @@ namespace temper_serve
 
 test "OData $metadata routes cleanly and renders EDMX/CSDL XML for a pure-Blood automaton" {
     let source = provide { std.sys.Host } { std.sys.Fs.read_text("fixtures/order.blood")? }
-    assert route(Request { method: "GET", path: "/automatons/shop/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: "shop" })
-    assert route(Request { method: "GET", path: "/apps/shop/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: "shop" })
-    assert route(Request { method: "GET", path: "/automatons/shop/tdata/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: "shop" })
-    assert route(Request { method: "POST", path: "/automatons/shop/$$metadata", headers: [], body: [], keep_alive: true }) is .Err(Answer { status: 405, .. })
+    assert route(Request { method: "GET", path: "/tenants/t1/automatons/shop/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: t1("shop") })
+    assert route(Request { method: "GET", path: "/tenants/t1/apps/shop/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: t1("shop") })
+    assert route(Request { method: "GET", path: "/tenants/t1/automatons/shop/tdata/$$metadata", headers: [], body: [], keep_alive: true }) == .Ok(.Metadata { app: t1("shop") })
+    assert route(Request { method: "POST", path: "/tenants/t1/automatons/shop/$$metadata", headers: [], body: [], keep_alive: true }) is .Err(Answer { status: 405, .. })
 
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
         let e = engine("meta")?
         defer Engine.close(move e)
 
-        let admitted = e.admit(source)
+        let admitted = e.admit("t1", source)
         assert admitted.status == 200
 
-        let meta = e.metadata("shop")
+        let meta = e.metadata(t1("shop"))
         assert meta.status == 200
         assert meta.xml
         assert !meta.bundle.is_empty()
@@ -40,9 +40,9 @@ test "OData $metadata routes cleanly and renders EDMX/CSDL XML for a pure-Blood 
         let alice = Caller { person: .Some("alice") }
         let bob = Caller { person: .Some("bob") }
         let admin = Caller { person: .Some("root"), roles: ["admin"] }
-        let o1 = Place { app: "shop", record: "Order", id: "o1" }
-        let o2 = Place { app: "shop", record: "Order", id: "o2" }
-        let o3 = Place { app: "shop", record: "Order", id: "o3" }
+        let o1 = Place { app: t1("shop"), record: "Order", id: "o1" }
+        let o2 = Place { app: t1("shop"), record: "Order", id: "o2" }
+        let o3 = Place { app: t1("shop"), record: "Order", id: "o3" }
         assert e.ask(o1, .Move { caller: alice.clone(), move_name: "create", req_id: .None, inputs: "{\"total_cents\":500,\"internal_margin\":50}" }).status == 200
         assert e.ask(o2, .Move { caller: bob, move_name: "create", req_id: .None, inputs: "{\"total_cents\":900,\"internal_margin\":90}" }).status == 200
         assert e.ask(o3, .Move { caller: alice.clone(), move_name: "create", req_id: .None, inputs: "{\"total_cents\":1200,\"internal_margin\":120}" }).status == 200
@@ -51,7 +51,7 @@ test "OData $metadata routes cleanly and renders EDMX/CSDL XML for a pure-Blood 
         let ask = ListAsk.parse("$$filter=not+(status+eq+'Expired')+and+total_cents+in+(500,1200)&$$select=status,total_cents")
         assert ask is .Ok(_)
         if ask is .Ok(q) {
-            let alice_page = e.list("shop", "Order", q, alice)
+            let alice_page = e.list(t1("shop"), "Order", q, alice)
             assert alice_page.status == 200
             assert alice_page.body.contains("\"count\":2")
             assert alice_page.body.contains("\"id\":\"o1\"")
@@ -59,7 +59,7 @@ test "OData $metadata routes cleanly and renders EDMX/CSDL XML for a pure-Blood 
             assert !alice_page.body.contains("\"id\":\"o2\"")
             assert !alice_page.body.contains("internal_margin")
 
-            let admin_page = e.list("shop", "Order", ListAsk { filter: "status in ('Draft', 'Submitted')" }, admin)
+            let admin_page = e.list(t1("shop"), "Order", ListAsk { filter: "status in ('Draft', 'Submitted')" }, admin)
             assert admin_page.status == 200
             assert admin_page.body.contains("\"count\":3")
             assert admin_page.body.contains("internal_margin")

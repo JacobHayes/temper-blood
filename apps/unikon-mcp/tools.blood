@@ -95,8 +95,14 @@ priv fn app_named(args: std.json.DocNode) -> str fails { Stop } {
 priv fn app_in(args: std.json.DocNode, argument: str) -> str fails { Stop } {
     let how = "Send $argument: its name as find_app gives it."
     let .Some(app) = said(args, argument)? else { fail bad_input("This call names no app.", how) }
-    if !is_name(app) { fail bad_input("That can't be an app's name.", how) }
+    if !is_app(app) { fail bad_input("That can't be an app's name.", how) }
     app
+}
+
+/// Whether a text is an app as find_app gives it: a name, or `<tenant>/<name>`.
+fn is_app(text: str) -> bool {
+    let (tenant, name) = sides_of(text)
+    is_name(name) && (!text.contains("/") || is_name(tenant.replace("-", "_")))
 }
 
 /// Whether a text is an identifier, as Temper's names of apps, record types and moves are.
@@ -109,9 +115,29 @@ priv fn escaped(text: str) -> str {
     out
 }
 
+/// Where Temper has an app: one of the caller's own tenant by its name, and one of another by `<tenant>/<name>`.
+fn at(app: str) -> str {
+    let (tenant, name) = sides_of(app)
+    if tenant.is_empty() { "/automatons/$name" } else { "/tenants/$tenant/automatons/$name" }
+}
+
+/// The tenant that an app is said with, or "" for one of the caller's own, and its name.
+fn sides_of(app: str) -> (str, str) {
+    let at = std.text.find(app, "/") catch { std.NotFound => return ("", app.clone()) }
+    (app[0..at].clone(), app[at + 1..app.len()].clone())
+}
+
+/// The tenant that an app is in: the one it is said with, or else that of the caller's token.
+fn tenant_of(token: str, app: str) -> str {
+    let (said, _) = sides_of(app)
+    if !said.is_empty() { return said }
+    let doc = std.json.Doc.parse(claims_of(token)) catch { std.json.Bad { .. } => return "" }
+    text_in(doc.root(), "tenant") ?? ""
+}
+
 /// Where a record is. Its id may hold anything, and none of it can end the quotes, because Temper takes an id up to
 /// the last one.
-priv fn record_path(app: str, thing: str, id: str) -> str { "/automatons/$app/tdata/$thing('${escaped(id)}')" }
+priv fn record_path(app: str, thing: str, id: str) -> str { "${at(app)}/tdata/$thing('${escaped(id)}')" }
 
 priv fn doc_of(body: str) -> std.json.Doc fails { Stop } { std.json.Doc.parse(body) catch { std.json.Bad { .. } => fail stop("unavailable", "Temper's answer is not JSON.", "Try again in a moment.") } }
 
@@ -139,7 +165,7 @@ priv fn claims_of(token: str) -> str {
     let told: Vec<(str, str)> = []
     let parts = token.split(".")
     if parts.len() == 3 && (try std.enc.base64_decode_vec(std.bytes.of_str(parts[1]).view_of(), .UrlNoPad)) is .Ok(raw) && (try std.json.Doc.parse_bytes(raw)) is .Ok(doc) {
-        for name in ["sub", "agent", "agent_kind", "roles", "groups", "allowed_roles", "hired_roles", "only_roles", "only_automatons", "only_moves", "delegation", "iss", "aud", "exp"] {
+        for name in ["sub", "tenant", "agent", "agent_kind", "roles", "groups", "allowed_roles", "hired_roles", "only_roles", "only_automatons", "only_moves", "delegation", "iss", "aud", "exp"] {
             if doc.root().get(name) is .Some(value) { told.push((name.clone(), value.encode())) }
         }
     }
@@ -158,10 +184,13 @@ priv fn find_app(t: Temper, links: Links, token: str, args: std.json.DocNode) ->
     let from: u64 = number(args, "cursor")? ?? 0
     let doc = doc_of(t.ask(Call { path: "/status", token: token.clone() })?.body)?
     let all: Vec<Listed> = []
+    let mine = tenant_of(token, "")
     if doc.root().get("automatons") is .Some(rows) {
         let each = rows.elems()
         while each.next(rows) is .Some(row) {
             let name = text_in(row, "name") ?? ""
+            // One of another tenant is said with it. There are those of the install here, which every tenant may ask.
+            if text_in(row, "tenant") is .Some(its) && its != mine { name = "$its/$name" }
             let score = words.filter({ w => std.text.ascii_lower_str(name).contains(w) || w.contains(std.text.ascii_lower_str(name)) }).len()
             all.push(Listed { name, version: count_in(row, "version"), surface_version: count_in(row, "surface_version"), admitted_at: count_in(row, "admitted_at"), score })
         }
@@ -169,7 +198,7 @@ priv fn find_app(t: Temper, links: Links, token: str, args: std.json.DocNode) ->
     // Those whose name the words are about come first, and then the newest.
     all.sort_by { a, b => if a.score != b.score { b.score.cmp(a.score) } else { b.admitted_at.cmp(a.admitted_at) } }
     let page = all.slice(std.num.min(from, all.len()), std.num.min(from + APPS_SHOWN, all.len()))
-    let documents = t.ask_all([Call { path: "/automatons/${a.name}/openapi.json", token: token.clone() } for a in page])
+    let documents = t.ask_all([Call { path: "${at(a.name)}/openapi.json", token: token.clone() } for a in page])
     let apps: Vec<str> = []
     for i in 0..page.len() {
         let a = page[i]
@@ -179,7 +208,7 @@ priv fn find_app(t: Temper, links: Links, token: str, args: std.json.DocNode) ->
             if !s.summary.is_empty() { members.push(("summary", quoted(s.summary))) }
             members.push(("things", array([quoted(thing.name) for thing in s.things])))
         }
-        if links.app_at(a.name) is .Some(url) { members.push(("url", quoted(url))) }
+        if links.app_at(token, a.name) is .Some(url) { members.push(("url", quoted(url))) }
         if a.score > 0 { members.push(("matches", "true")) }
         apps.push(object(members))
     }
@@ -211,7 +240,7 @@ priv fn inspect_app(t: Temper, links: Links, token: str, args: std.json.DocNode)
 
 /// The shape of an app, with its steps.
 priv fn shape_of(t: Temper, token: str, app: str) -> Shape needs { Reach, std.tasks.Tasks } fails { Stop } {
-    let answers = t.ask_all([Call { path: "/automatons/$app/openapi.json", token: token.clone() }, Call { path: "/automatons/$app/sheet", token: token.clone() }])
+    let answers = t.ask_all([Call { path: "${at(app)}/openapi.json", token: token.clone() }, Call { path: "${at(app)}/sheet", token: token.clone() }])
     let .Some(shape) = Shape.read(got(answers, 0)?.body) else { fail stop("unavailable", "Temper does not say what $app is made of.", "Try again in a moment.") }
     let sheet = got(answers, 1)?.body
     for thing in mut shape.things { thing.steps = steps_in(sheet, thing.name) }
@@ -228,7 +257,7 @@ priv fn read_app(t: Temper, links: Links, token: str, app: str) -> str needs { R
     let shape = shape_of(t, token, app)?
     let calls: Vec<Call> = []
     for thing in shape.things {
-        let list = "/automatons/$app/tdata/${thing.name}?$$top=1"
+        let list = "${at(app)}/tdata/${thing.name}?$$top=1"
         calls.push(Call { path: list.clone(), token: token.clone() })
         for place in thing.places { calls.push(Call { path: "$list&$$filter=${escaped("status eq ${in_quotes(place)}")}", token: token.clone() }) }
     }
@@ -242,7 +271,7 @@ priv fn read_app(t: Temper, links: Links, token: str, app: str) -> str needs { R
     }
     let members: Vec<(str, str)> = [("name", quoted(app)), ("version", quoted(shape.version))]
     if !shape.summary.is_empty() { members.push(("summary", quoted(shape.summary))) }
-    if links.app_at(app) is .Some(url) { members.push(("url", quoted(url))) }
+    if links.app_at(token, app) is .Some(url) { members.push(("url", quoted(url))) }
     object([
         ("app", object(members)),
         ("things", array(things)),
@@ -260,11 +289,11 @@ priv fn count_of(answer: std.Result<Reply, Stop>) -> Option<u64> {
 priv fn inspect_part(t: Temper, token: str, app: str, part: str) -> str needs { Reach, std.tasks.Tasks } fails { Stop } {
     match part {
         "sheet" => object([
-            ("sheet", quoted(t.ask(Call { path: "/automatons/$app/sheet", token: token.clone() })?.body)),
+            ("sheet", quoted(t.ask(Call { path: "${at(app)}/sheet", token: token.clone() })?.body)),
             ("next", quoted("What admission proved, what it only sampled, and who may do what. A rule that is NOT CHECKED was not proved.")),
         ]),
         "temper" => {
-            let doc = doc_of(t.ask(Call { path: "/automatons/$app/versions", token: token.clone() })?.body)?
+            let doc = doc_of(t.ask(Call { path: "${at(app)}/versions", token: token.clone() })?.body)?
             let (versions, source) = versions_in(doc.root())
             object([
                 ("base", member_of(doc.root(), "current_version")), ("spec", source), ("versions", array(versions)),
@@ -272,8 +301,8 @@ priv fn inspect_part(t: Temper, token: str, app: str, part: str) -> str needs { 
             ])
         },
         "surface" => {
-            let page = t.ask(Call { path: "/automatons/$app/surface", token: token.clone() })?
-            let named = doc_of(t.ask(Call { path: "/automatons/$app/surfaces", token: token.clone() })?.body)?
+            let page = t.ask(Call { path: "${at(app)}/surface", token: token.clone() })?
+            let named = doc_of(t.ask(Call { path: "${at(app)}/surfaces", token: token.clone() })?.body)?
             object([("interface", if is_name(page.surface_version) { page.surface_version } else { "null" }), ("page", quoted(page.body)), ("pages", member_of(named.root(), "pages")), ("next", quoted("Send a changed page whole with set_app_interface. pages are the named ones beside it."))])
         },
         "activity" => object([("activity", array(changes_in(t, token, shape_of(t, token, app)?)?)), ("next", quoted("Read a record with its thing and id."))]),
@@ -301,7 +330,7 @@ priv struct Recent { at: u64, thing: str, id: str, place: str }
 /// The ten records of these things that changed last, and the last move of each.
 priv fn changes_in(t: Temper, token: str, shape: Shape) -> Vec<str> needs { Reach, std.tasks.Tasks } fails { Stop } {
     let app = shape.app.clone()
-    let changes = t.ask_all([Call { path: "/automatons/$app/tdata/$$events?set=${thing.name}&$$top=10", token: token.clone() } for thing in shape.things])
+    let changes = t.ask_all([Call { path: "${at(app)}/tdata/$$events?set=${thing.name}&$$top=10", token: token.clone() } for thing in shape.things])
     let all: Vec<Recent> = []
     for i in 0..shape.things.len() {
         // A thing that this caller may not read adds nothing.
@@ -405,7 +434,7 @@ priv fn read_records(t: Temper, token: str, app: str, thing: Thing, args: std.js
     if said(args, "place")? is .Some(place) { tests.push("status eq ${in_quotes(place)}") }
     if said(args, "find")? is .Some(words) { tests.push(words_filter(thing, words)?) }
     if args.get("where") is .Some(given) && !given.is_null() { tests.push(where_filter(given)?) }
-    let path = "/automatons/$app/tdata/${thing.name}?$$top=$limit&$$orderby=updated%20desc"
+    let path = "${at(app)}/tdata/${thing.name}?$$top=$limit&$$orderby=updated%20desc"
     let filter = std.text.join([one.clone() for one in tests if !one.is_empty()], " and ")
     if !filter.is_empty() { path = "$path&$$filter=${escaped(filter)}" }
     if said(args, "cursor")? is .Some(cursor) { path = "$path&$$cursor=${escaped(cursor)}" }
@@ -611,11 +640,11 @@ priv fn source_of(temper: std.json.DocNode, how: str) -> Vec<(str, str)> fails {
 }
 
 /// Temper's answer to a deploy, whole, with what to do next.
-priv fn deployed(links: Links, reply: Reply, next: str) -> str fails { Stop } {
+priv fn deployed(links: Links, token: str, reply: Reply, next: str) -> str fails { Stop } {
     let doc = doc_of(reply.body)?
     let app = text_in(doc.root(), "app") ?? text_in(doc.root(), "automaton") ?? ""
     let members: Vec<(str, str)> = [("app", quoted(app)), ("version", member_of(doc.root(), "version"))]
-    if links.app_at(app) is .Some(url) { members.push(("url", quoted(url))) }
+    if links.app_at(token, app) is .Some(url) { members.push(("url", quoted(url))) }
     members.push(("proof", doc.root().encode()))
     members.push(("next", quoted(next)))
     object(members)
@@ -624,7 +653,7 @@ priv fn deployed(links: Links, reply: Reply, next: str) -> str fails { Stop } {
 priv fn construct_app(t: Temper, links: Links, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let body = object(source_in(args)?)
     let reply = t.ask(Call { method: "POST", path: "/automatons", token: token.clone(), headers: [("Content-Type", "application/json")], body, ms: CHANGE_MS })?
-    deployed(links, reply, "It is live, and proof is what was checked before it was let in. Add its first records with use_app, then give it a page with set_app_interface.")?
+    deployed(links, token, reply, "It is live, and proof is what was checked before it was let in. Add its first records with use_app, then give it a page with set_app_interface.")?
 }
 
 priv fn evolve_app(t: Temper, links: Links, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
@@ -632,14 +661,14 @@ priv fn evolve_app(t: Temper, links: Links, token: str, args: std.json.DocNode) 
     let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
     if number(args, "restore")? is .Some(version) {
         if args.get("temper") is .Some(v) && !v.is_null() { fail bad_input("`restore` brings a version back as it was, so it takes no temper.", "Send one of the two.") }
-        let reply = t.ask(Call { method: "POST", path: "/automatons/$app/rewind", token: token.clone(), headers, body: object([("target_version", "$version")]), ms: CHANGE_MS })?
-        return deployed(links, reply, "That version is live again, as a new one. Every record stays.")?
+        let reply = t.ask(Call { method: "POST", path: "${at(app)}/rewind", token: token.clone(), headers, body: object([("target_version", "$version")]), ms: CHANGE_MS })?
+        return deployed(links, token, reply, "That version is live again, as a new one. Every record stays.")?
     }
     let body = source_in(args)?
     let .Some(base) = number(args, "base")? else { fail bad_input("This call sends no base.", "Send base: the version your change was written on, as inspect_app gives it.") }
     body.push(("base_version", "$base"))
-    let reply = t.ask(Call { method: "POST", path: "/automatons/$app/evolve", token: token.clone(), headers, body: object(body), ms: CHANGE_MS })?
-    deployed(links, reply, "The new version is live and every record stays. Read the app again before the next change.")?
+    let reply = t.ask(Call { method: "POST", path: "${at(app)}/evolve", token: token.clone(), headers, body: object(body), ms: CHANGE_MS })?
+    deployed(links, token, reply, "The new version is live and every record stays. Read the app again before the next change.")?
 }
 
 // ---- set_app_interface
@@ -657,15 +686,15 @@ priv fn set_app_interface(t: Temper, links: Links, token: str, args: std.json.Do
     let headers: Vec<(str, str)> = [("Content-Type", "text/html; charset=utf-8")]
     if said(args, "page")? is .Some(name) {
         // Temper says what a page can be called and what kind it can be.
-        let path: str = "/automatons/$app/surfaces/${escaped(name)}?title=${escaped(said(args, "title")? ?? "")}&kind=${escaped(said(args, "kind")? ?? "page")}"
+        let path: str = "${at(app)}/surfaces/${escaped(name)}?title=${escaped(said(args, "title")? ?? "")}&kind=${escaped(said(args, "kind")? ?? "page")}"
         let doc = doc_of(t.ask(Call { method: "POST", path, token: token.clone(), headers, body: page, ms: CHANGE_MS })?.body)?
         return object([("app", quoted(app)), ("page", quoted(name)), ("interface", member_of(doc.root(), "version")), ("next", quoted("The named page is in use beside the app's own. inspect_app part surface lists them."))])
     }
     if said(args, "title")?.is_some() || said(args, "kind")?.is_some() { fail bad_input("`title` and `kind` are about a named page.", "Send page: its name, or leave them out.") }
-    let reply = t.ask(Call { method: "POST", path: "/automatons/$app/surface", token: token.clone(), headers, body: page, ms: CHANGE_MS })?
+    let reply = t.ask(Call { method: "POST", path: "${at(app)}/surface", token: token.clone(), headers, body: page, ms: CHANGE_MS })?
     let doc = doc_of(reply.body)?
     let members: Vec<(str, str)> = [("app", quoted(app)), ("interface", member_of(doc.root(), "surface_version"))]
-    if links.app_at(app) is .Some(url) { members.push(("url", quoted(url))) }
+    if links.app_at(token, app) is .Some(url) { members.push(("url", quoted(url))) }
     members.push(("next", quoted("The page is in use, and whoever has the app open sees it at once. Give the person the link.")))
     object(members)
 }
@@ -696,7 +725,7 @@ priv fn app_history(t: Temper, token: str, args: std.json.DocNode) -> str needs 
     let name = said(args, "thing")?
     if is_true(args, "versions") {
         if record.is_some() || name.is_some() { fail bad_input("`versions` is about the whole app.", "Leave record and thing out.") }
-        let doc = doc_of(t.ask(Call { path: "/automatons/$app/versions", token: token.clone() })?.body)?
+        let doc = doc_of(t.ask(Call { path: "${at(app)}/versions", token: token.clone() })?.body)?
         return object([
             ("app", quoted(app)), ("version", member_of(doc.root(), "current_version")), ("versions", array(versions_in(doc.root()).0)),
             ("next", quoted("evolve_app with restore and a version's number brings that version back. inspect_app part temper gives the source.")),
@@ -717,7 +746,7 @@ priv fn moves_of(t: Temper, token: str, shape: Shape, id: str, args: std.json.Do
     if limit == 0 || limit > RECORDS_MAX { fail bad_input("`limit` should be from 1 to $RECORDS_MAX.", "Send a smaller one, and cursor for the moves before.") }
     let before = number(args, "cursor")?
     // Nobody has to say which thing it is, unless two of them have a record with this id.
-    let answers = t.ask_all([Call { path: "/automatons/${shape.app}/${thing.name}/${escaped(id)}/events", token: token.clone() } for thing in shape.things])
+    let answers = t.ask_all([Call { path: "${at(shape.app)}/${thing.name}/${escaped(id)}/events", token: token.clone() } for thing in shape.things])
     let found = [i for i in 0..answers.len() if answers[i] is .Ok(_)]
     if found.len() > 1 { fail bad_input("${std.text.join([shape.things[i].name.clone() for i in found], " and ")} each have a record $id.", "Send thing with the one you mean.") }
     // With none found, a refusal says more than that a thing has no such record.
@@ -762,14 +791,14 @@ priv fn replicate_app(t: Temper, links: Links, token: str, args: std.json.DocNod
     let from = app_in(args, "from")?
     // Which names are free and well made is Temper's to say.
     let .Some(name) = said(args, "name")? else { fail bad_input("This call gives the copy no name.", "Send name: small letters, digits and _.") }
-    let reply = t.ask(Call { method: "POST", path: "/automatons/$from/replicate", token: token.clone(), headers: [("Content-Type", "application/json")], body: object([("new_name", quoted(name))]), ms: CHANGE_MS })?
-    deployed(links, reply, "The copy is live with no records and no keys. Add its first records with use_app, and change it with evolve_app.")?
+    let reply = t.ask(Call { method: "POST", path: "${at(from)}/replicate", token: token.clone(), headers: [("Content-Type", "application/json")], body: object([("new_name", quoted(name))]), ms: CHANGE_MS })?
+    deployed(links, token, reply, "The copy is live with no records and no keys. Add its first records with use_app, and change it with evolve_app.")?
 }
 
 priv fn delete_app(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let app = app_named(args)?
     if said(args, "name")? is .Some(name) && name != app { fail bad_input("`name` is $name and `app` is $app, so nothing was done.", "Ask the person which app they mean.") }
-    let doc = doc_of(t.ask(Call { method: "DELETE", path: "/automatons/$app", token: token.clone(), ms: CHANGE_MS })?.body)?
+    let doc = doc_of(t.ask(Call { method: "DELETE", path: "${at(app)}", token: token.clone(), ms: CHANGE_MS })?.body)?
     object([
         ("app", quoted(app)), ("retired", member_of(doc.root(), "retired")), ("version", member_of(doc.root(), "version")),
         ("next", quoted("The app is retired for good. What it held stays in Temper's database, where whoever runs it can reach it, so don't tell the person that the data is erased.")),
@@ -782,7 +811,7 @@ priv fn delete_app(t: Temper, token: str, args: std.json.DocNode) -> str needs {
 priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let app = app_named(args)?
     let .Some(hook) = said(args, "hook")? else { fail bad_input("This call names no hook.", "Send hook: the name of an ingress of the app.") }
-    let doc = doc_of(t.ask(Call { path: "/automatons/$app/openapi.json", token: token.clone() })?.body)?
+    let doc = doc_of(t.ask(Call { path: "${at(app)}/openapi.json", token: token.clone() })?.body)?
     let mine: Vec<str> = []
     let hooks: Vec<str> = []
     let others: Vec<(str, str)> = []
@@ -803,7 +832,7 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
     let shared = [o.1.clone() for o in others if o.0 == key]
     let given = said(args, "secret")?
     let secret = given ?? random_hex(32)?
-    let call = Call { method: "POST", path: "/automatons/$app/vault/$key", token: token.clone(), headers: [("Content-Type", "application/octet-stream"), (VAULT_VERSION, "0")], body: secret.clone(), ms: CHANGE_MS }
+    let call = Call { method: "POST", path: "${at(app)}/vault/$key", token: token.clone(), headers: [("Content-Type", "application/octet-stream"), (VAULT_VERSION, "0")], body: secret.clone(), ms: CHANGE_MS }
     let replaced = false
     let reply = t.ask(call) catch { why => {
         // Temper replaces a key only for someone who says which version of it they replace.
@@ -812,7 +841,7 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
         t.ask(Call { method: "POST", path: call.path.clone(), token: token.clone(), headers: [("Content-Type", "application/octet-stream"), (VAULT_VERSION, "$version")], body: secret.clone(), ms: CHANGE_MS })?
     } }
     let members: Vec<(str, str)> = [
-        ("app", quoted(app)), ("hook", quoted(hook)), ("path", quoted("/hooks/$app/$hook")), ("key", quoted(key)),
+        ("app", quoted(app)), ("hook", quoted(hook)), ("path", quoted("/tenants/${tenant_of(token, app)}/apps/${sides_of(app).1}/hooks/$hook")), ("key", quoted(key)),
         ("version", member_of(doc_of(reply.body)?.root(), "version")), ("replaced", "$replaced"),
     ]
     if !shared.is_empty() { members.push(("also_read_by", array([quoted(name) for name in shared]))) }

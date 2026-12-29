@@ -3,20 +3,6 @@
 /// the caller and the node to ask again.
 namespace temper_serve
 
-/// A field of a record of an automaton, as a token names it: `<automaton>/<Record>/<id>.<field>`.
-priv struct SaidIn { app: str, record: str, id: str, field: str }
-
-priv fn SaidIn.of(said: str) -> Option<SaidIn> {
-    let parts: Vec<str> = [part.clone() for part in said.split("/")]
-    if parts.len() != 3 { return .None }
-    let last: Vec<str> = [part.clone() for part in parts[2].split(".")]
-    if last.len() < 2 { return .None }
-    let field = last[last.len() - 1].clone()
-    let id: str = parts[2][0..parts[2].len() - field.len() - 1].clone()
-    if parts[0].is_empty() || parts[1].is_empty() || id.is_empty() || field.is_empty() { return .None }
-    .Some(SaidIn { app: parts[0].clone(), record: parts[1].clone(), id, field })
-}
-
 /// The people or names in a value: itself, what an option holds, each of a list or a set, and each key of a map.
 priv fn names_of(v: temper_ir.Value, mut all: Vec<str>) {
     match v {
@@ -28,52 +14,36 @@ priv fn names_of(v: temper_ir.Value, mut all: Vec<str>) {
     }
 }
 
-/// What the field that a token names holds now, in an automaton of `tenant`. A record or a field that is not there holds
-/// nothing. It is read as the node reads, so the record's policy need not let the caller read it.
+/// What the field that a token of `tenant` names holds now, said as a grant of a list says it. A record or a field that
+/// is not there holds nothing. It is read as the node reads, so the record's policy need not let the caller read it.
 priv fn Engine.named_now(mut e: Engine, tenant: str, said: str) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let all: Vec<str> = []
-    let .Some(at) = SaidIn.of(said) else { return all }
-    // An automaton of another tenant is not there for this one.
-    if e.not_of(tenant, at.app) is .Some(answer) { fail Turned { answer } }
-    let i = e.load(at.app)?
-    let place = Place { app: at.app.clone(), record: at.record.clone(), id: at.id.clone() }
+    let .Some(at) = temper_sqldb.ListedIn.of(said) else { return all }
+    let .Some(app) = temper_sqldb.meant_in(tenant, at.app) else { return all }
+    let i = e.load(app)?
+    let place = Place { app, record: at.record.clone(), id: at.id.clone() }
     if e.stores.field(e.loaded[i].admitted, place, at.field)? is .Some(held) { names_of(held, mut all) }
     all
 }
 
-/// Whether a watcher's token is still good by the record it names, if it names one. `app` is the automaton they watch.
-pub fn Engine.holds_still(mut e: Engine, app: str, caller: Caller) -> bool needs { Outside } {
+/// Whether a watcher's token is still good by the record it names, if it names one.
+pub fn Engine.holds_still(mut e: Engine, caller: Caller) -> bool needs { Outside } {
     if caller.held_in.is_none() { return true }
-    let .Ok(.Some(row)) = (try e.stores.standing(app)) else { return true }
-    let reach = Reach { tenant: row.tenant.clone() }
     // What can't be asked now is asked the next time.
-    match e.delegated(Admitted { caller: caller.clone(), reach: .Some(reach) }) { .Ok(_) => true, .Err(answer) => answer.status == 503 }
+    match e.delegated(caller) { .Ok(_) => true, .Err(answer) => answer.status == 503 }
 }
 
-/// The caller as their token's records have them now. `delegation_in` names a field that has to name the token's person
-/// still, or the token is good no more. `only_automatons_in` names one that holds the automatons the token is for, on top
-/// of what `only_automatons` says. A token with neither is as it came.
-pub fn Engine.delegated(mut e: Engine, who: Admitted) -> Result<Admitted, Answer> needs { Outside } {
-    let c = who.caller.clone()
-    if c.held_in.is_none() && c.automatons_in.is_none() { return .Ok(who.clone()) }
-    let tenant: str = if who.reach is .Some(reach) { reach.tenant.clone() } else { "" }
-    let ended = coded(401, "delegation_ended", "this token's delegation is good no more")
-    if c.held_in is .Some(said) {
-        let holders = e.named_now(tenant, said) catch {
-            Turned { answer } => { if answer.status == 503 { return .Err(answer) }; [] },
-            why => return .Err(e.answer_for("the delegation", why)),
-        }
-        let person: str = c.known_as ?? c.person ?? ""
-        if person.is_empty() || !holders.contains(person) && !holders.contains(c.person ?? "") { return .Err(ended) }
+/// The caller, while the field that their token names as `delegation_in` still names its person, or the token is good no
+/// more. A token that names none is as it came.
+pub fn Engine.delegated(mut e: Engine, who: Caller) -> Result<Caller, Answer> needs { Outside } {
+    let .Some(said) = who.held_in.clone() else { return .Ok(who.clone()) }
+    let holders = e.named_now(who.tenant, said) catch {
+        Turned { answer } => { if answer.status == 503 { return .Err(answer) }; [] },
+        why => return .Err(e.answer_about("the delegation", why)),
     }
-    if c.automatons_in is .Some(said) {
-        let named = e.named_now(tenant, said) catch {
-            Turned { answer } => { if answer.status == 503 { return .Err(answer) }; [] },
-            why => return .Err(e.answer_for("the delegation", why)),
-        }
-        c.only_automatons = .Some(if c.only_automatons is .Some(before) { [name.clone() for name in named if before.contains(name)] } else { named })
-    }
-    .Ok(Admitted { caller: c, ..who.clone() })
+    let person: str = who.known_as ?? who.person ?? ""
+    if person.is_empty() || !holders.contains(person) && !holders.contains(who.person ?? "") { return .Err(coded(401, "delegation_ended", "this token's delegation is good no more")) }
+    .Ok(who.clone())
 }
 
 /// What whoever armed a timer or asked for an effect of the automaton at `i` holds now. `said` is them as they came
@@ -90,10 +60,9 @@ pub fn Engine.stands_now(mut e: Engine, i: u64, said: str, now: u64) -> Option<t
 /// A caller of the automaton at `i` who came some time ago, as the records behind their token have them now, or
 /// `.None` if their delegation ended or their token is for other automatons now.
 pub fn Engine.still_let(mut e: Engine, i: u64, came: Caller) -> Option<Caller> needs { Outside } fails { Turned } {
-    let app = e.loaded[i].admitted.app.name.clone()
-    let reach = Reach { tenant: e.loaded[i].tenant.clone() }
-    let still = match e.delegated(Admitted { caller: came.clone(), reach: .Some(reach) }) {
-        .Ok(a) => a.caller.clone(),
+    let app = e.loaded[i].at.clone()
+    let still = match e.delegated(came) {
+        .Ok(c) => c.clone(),
         // What can't be asked now is asked the next time.
         .Err(answer) => { if answer.status == 503 { fail Turned { answer } }; return .None },
     }

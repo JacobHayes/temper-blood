@@ -279,7 +279,7 @@ priv bundle Dial = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.
 
 priv fn dial(config: pg.Config, app: temper_ir.AppIr, timeout_ms: u64 = PG_TIMEOUT_MS) -> PgAppStore needs { Dial } fails { StoreError } {
     let conn = pg.connect(config) catch { why => fail StoreError.Postgres(why) }
-    PgAppStore.open_app(move conn, app, timeout_ms)?
+    PgAppStore.open_app(move conn, app, "t1", timeout_ms)?
 }
 
 /// The statements after the last `BEGIN`.
@@ -318,30 +318,30 @@ test "a move locks its record, and keeps the row, the event and the answer in on
         assert log[0].starts_with("user temper database apps")
         assert log[1] == "SET statement_timeout = 5000"
         assert log[2] == "BEGIN"
-        assert log[3] == "CREATE SCHEMA IF NOT EXISTS \"app_blood_temper\""
+        assert log[3] == "CREATE SCHEMA IF NOT EXISTS \"app_t1/blood_temper\""
         // Every statement that makes the tables came, and all in one transaction.
-        for sql in schema_ddl(app, .Postgres)? { assert log.contains(sql) }
+        for sql in schema_ddl(app, .Postgres, "t1/${app.name}")? { assert log.contains(sql) }
         assert log.any({ line => line == "COMMIT" })
 
         let said = last_transaction(log)
         assert only_sql(said) == [
             "BEGIN",
-            "SELECT $WAVE FROM \"app_blood_temper\".\"Wave\" WHERE \"id\" = $$1 FOR UPDATE",
-            "SELECT m.\"key\", m.\"value\", i.\"asked\", i.\"receipt\" FROM \"app_blood_temper\".\"__meta\" m LEFT JOIN \"app_blood_temper\".\"__idempotency\" i ON i.\"record\" = $$1 AND i.\"record_id\" = $$2 AND i.\"key\" = $$3 WHERE m.\"key\" IN ('bundle', 'rules', 'subscribers', 'version')",
-            "INSERT INTO \"app_blood_temper\".\"Wave\" ($WAVE) VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12, $$13, $$14, $$15)",
-            "INSERT INTO \"app_blood_temper\".\"__events\" (\"record\", \"record_id\", \"seq\", \"prev_hash\", \"event_hash\", \"move_name\", \"from_status\", \"to_status\", \"principal\", \"cause\", \"now_ms\", \"row\") VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12)",
+            "SELECT $WAVE FROM \"app_t1/blood_temper\".\"Wave\" WHERE \"id\" = $$1 FOR UPDATE",
+            "SELECT m.\"key\", m.\"value\", i.\"asked\", i.\"receipt\" FROM \"app_t1/blood_temper\".\"__meta\" m LEFT JOIN \"app_t1/blood_temper\".\"__idempotency\" i ON i.\"record\" = $$1 AND i.\"record_id\" = $$2 AND i.\"key\" = $$3 WHERE m.\"key\" IN ('bundle', 'rules', 'subscribers', 'version')",
+            "INSERT INTO \"app_t1/blood_temper\".\"Wave\" ($WAVE) VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12, $$13, $$14, $$15)",
+            "INSERT INTO \"app_t1/blood_temper\".\"__events\" (\"record\", \"record_id\", \"seq\", \"prev_hash\", \"event_hash\", \"move_name\", \"from_status\", \"to_status\", \"principal\", \"cause\", \"now_ms\", \"row\") VALUES ($$1, $$2, $$3, $$4, $$5, $$6, $$7, $$8, $$9, $$10, $$11, $$12)",
             "SELECT pg_notify($$1, $$2)",
-            "SELECT \"id\", \"records\" FROM \"app_blood_temper\".\"__webhooks\" ORDER BY \"id\" ASC",
-            "INSERT INTO \"app_blood_temper\".\"__sets\" (\"record\", \"position\") VALUES ($$1, $$2) ON CONFLICT (\"record\") DO UPDATE SET \"position\" = \"__sets\".\"position\" + excluded.\"position\"",
-            "SELECT \"position\" FROM \"app_blood_temper\".\"__sets\" WHERE \"record\" = $$1",
-            "INSERT INTO \"app_blood_temper\".\"__changes\" (\"record\", \"record_id\", \"position\") VALUES ($$1, $$2, $$3) ON CONFLICT (\"record\", \"record_id\") DO UPDATE SET \"position\" = excluded.\"position\"",
-            "INSERT INTO \"app_blood_temper\".\"__idempotency\" (\"record\", \"record_id\", \"key\", \"asked\", \"receipt\", \"now_ms\") VALUES ($$1, $$2, $$3, $$4, $$5, $$6)",
+            "SELECT \"id\", \"records\" FROM \"app_t1/blood_temper\".\"__webhooks\" ORDER BY \"id\" ASC",
+            "INSERT INTO \"app_t1/blood_temper\".\"__sets\" (\"record\", \"position\") VALUES ($$1, $$2) ON CONFLICT (\"record\") DO UPDATE SET \"position\" = \"__sets\".\"position\" + excluded.\"position\"",
+            "SELECT \"position\" FROM \"app_t1/blood_temper\".\"__sets\" WHERE \"record\" = $$1",
+            "INSERT INTO \"app_t1/blood_temper\".\"__changes\" (\"record\", \"record_id\", \"position\") VALUES ($$1, $$2, $$3) ON CONFLICT (\"record\", \"record_id\") DO UPDATE SET \"position\" = excluded.\"position\"",
+            "INSERT INTO \"app_t1/blood_temper\".\"__idempotency\" (\"record\", \"record_id\", \"key\", \"asked\", \"receipt\", \"now_ms\") VALUES ($$1, $$2, $$3, $$4, $$5, $$6)",
             "COMMIT",
         ]
         assert said[1].ends_with(" <- w1")
         assert said[3].ends_with(" <- w1 | Queued | 1000 | 1000 | 1 | ${first.event_hash} | One | 1 | a runner | h of One |  |  | 0 | 0 | 0")
         assert said[4].split(" <- ")[1] == "Wave | w1 | 1 |  | ${first.event_hash} | plan | NULL | Queued | person:mira | request | 1000 | {\"headline\":\"h of One\",\"lines_of_blood\":0,\"owner_label\":\"a runner\",\"repo_ref\":\"\",\"states_proved\":0,\"summary\":\"\",\"tests_passed\":0,\"title\":\"One\",\"wave_order\":1}"
-        assert said[5].ends_with(" <- temper_events | blood_temper:Wave:w1:1")
+        assert said[5].ends_with(" <- temper_events | t1/blood_temper:Wave:w1:1")
     }
 }
 
@@ -372,11 +372,11 @@ test "a second move updates the row, and a refused one is rolled back before it 
             (got, std.tasks.Task.join_ok(move server))
         }
         assert got? == ["PlaceRefused begin", "GuardRefused ship", "PolicyDenied pause", "2"]
-        let locks = "SELECT $WAVE FROM \"app_blood_temper\".\"Wave\" WHERE \"id\" = $$1 FOR UPDATE <- w1"
+        let locks = "SELECT $WAVE FROM \"app_t1/blood_temper\".\"Wave\" WHERE \"id\" = $$1 FOR UPDATE <- w1"
         let moves = [i for i in 0..log.len() if log[i] == locks]
         assert moves.len() == 5
         let update = moves[1] + 2
-        assert only_sql(log)[update] == "UPDATE \"app_blood_temper\".\"Wave\" SET \"phase\" = $$1, \"created\" = $$2, \"updated\" = $$3, \"event_seq\" = $$4, \"event_hash\" = $$5, \"title\" = $$6, \"wave_order\" = $$7, \"owner_label\" = $$8, \"headline\" = $$9, \"summary\" = $$10, \"repo_ref\" = $$11, \"tests_passed\" = $$12, \"states_proved\" = $$13, \"lines_of_blood\" = $$14 WHERE \"id\" = $$15"
+        assert only_sql(log)[update] == "UPDATE \"app_t1/blood_temper\".\"Wave\" SET \"phase\" = $$1, \"created\" = $$2, \"updated\" = $$3, \"event_seq\" = $$4, \"event_hash\" = $$5, \"title\" = $$6, \"wave_order\" = $$7, \"owner_label\" = $$8, \"headline\" = $$9, \"summary\" = $$10, \"repo_ref\" = $$11, \"tests_passed\" = $$12, \"states_proved\" = $$13, \"lines_of_blood\" = $$14 WHERE \"id\" = $$15"
         assert log[update].contains(" <- Running | 1000 | 2000 | 2 | ")
         for i in 2..5 {
             assert log[moves[i] - 1] == "BEGIN"
@@ -412,8 +412,8 @@ priv fn probe_story(config: pg.Config, app: temper_ir.AppIr) -> Vec<str> needs {
     said.push(outcome(try s.apply_move("Probe", "p1", "remediate", [input("cost", .VInt(7))], owner(8_000), .None)))
     let _ = s.apply_move("Probe", "p1", "halt", [], owner(9_000), .None)?
     for filter in ["halted eq true and spent eq 4", "halted eq false", "halted ne false and phase eq 'Halted'"] { said.push("${s.list_records("Probe", filter, "", 5, .None, owner(9_000))?.count}") }
-    let timers = ask_server(mut s.conn, bare("SELECT \"name\" FROM \"app_watchloop\".\"__timers\""))?
-    let calls = ask_server(mut s.conn, bare("SELECT \"target\", \"state\" FROM \"app_watchloop\".\"__outbox\""))?
+    let timers = ask_server(mut s.conn, bare("SELECT \"name\" FROM \"app_t1/watchloop\".\"__timers\""))?
+    let calls = ask_server(mut s.conn, bare("SELECT \"target\", \"state\" FROM \"app_t1/watchloop\".\"__outbox\""))?
     said.push("${timers.len()} timers, ${calls.len()} calls to ${cell_text(calls[0], 0)?}, ${cell_text(calls[0], 1)?}")
     said
 }
@@ -435,7 +435,7 @@ test "a timer's move takes its timer, and over the budget all is rolled back" {
             (got, std.tasks.Task.join_ok(move server))
         }
         assert std.text.join(got?, "\n") == PROBE_TOLD
-        let taken = [line.clone() for line in log if line.starts_with("DELETE FROM \"app_watchloop\".\"__timers\" WHERE \"record\" = $$1 AND \"record_id\" = $$2 AND \"name\" = (SELECT")]
+        let taken = [line.clone() for line in log if line.starts_with("DELETE FROM \"app_t1/watchloop\".\"__timers\" WHERE \"record\" = $$1 AND \"record_id\" = $$2 AND \"name\" = (SELECT")]
         assert [line.split(" <- ")[1].clone() for line in taken] == ["Probe | p1 | Probe | p1 | tick_check | 6000"]
         assert [line.clone() for line in log if line == "ROLLBACK"].len() == 1
         assert log.any({ line => line.contains("\"halted\" BOOLEAN") })
@@ -463,11 +463,11 @@ test "a room and its lobby are locked and written in one transaction" {
         let begin = [i for i in 0..log.len() if log[i] == "BEGIN"]
         let opening = log[begin[1]..begin[2]].to_vec()
         assert [first_words(line, 3) for line in opening if !line.starts_with("SELECT")] == [
-            "BEGIN", "INSERT INTO \"app_castle_siege\".\"GameRoom\"", "INSERT INTO \"app_castle_siege\".\"__events\"", "INSERT INTO \"app_castle_siege\".\"__timers\"",
-            "INSERT INTO \"app_castle_siege\".\"Lobby\"", "INSERT INTO \"app_castle_siege\".\"__events\"", "INSERT INTO \"app_castle_siege\".\"__timers\"",
+            "BEGIN", "INSERT INTO \"app_t1/castle_siege\".\"GameRoom\"", "INSERT INTO \"app_t1/castle_siege\".\"__events\"", "INSERT INTO \"app_t1/castle_siege\".\"__timers\"",
+            "INSERT INTO \"app_t1/castle_siege\".\"Lobby\"", "INSERT INTO \"app_t1/castle_siege\".\"__events\"", "INSERT INTO \"app_t1/castle_siege\".\"__timers\"",
             // Every move takes its numbers last, and the types always in this order.
-            "INSERT INTO \"app_castle_siege\".\"__sets\"", "INSERT INTO \"app_castle_siege\".\"__changes\"",
-            "INSERT INTO \"app_castle_siege\".\"__sets\"", "INSERT INTO \"app_castle_siege\".\"__changes\"", "COMMIT",
+            "INSERT INTO \"app_t1/castle_siege\".\"__sets\"", "INSERT INTO \"app_t1/castle_siege\".\"__changes\"",
+            "INSERT INTO \"app_t1/castle_siege\".\"__sets\"", "INSERT INTO \"app_t1/castle_siege\".\"__changes\"", "COMMIT",
         ]
         assert [line.split(" <- ")[1].clone() for line in opening if line.contains(" FOR UPDATE")] == ["r1", "global"]
     }
@@ -498,9 +498,9 @@ priv fn plan_despite(faults: Vec<Fault>) -> (str, Vec<str>) needs { Dial, std.sy
 
 test "a transaction that lost to another one is done over from its start" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let insert: str = "INSERT INTO \"app_blood_temper\".\"Wave\""
+        let insert: str = "INSERT INTO \"app_t1/blood_temper\".\"Wave\""
         // Another store made the same record first, or a deadlock was broken by ending this one.
-        for (code, on) in [("23505", insert.clone()), ("40P01", insert.clone()), ("40001", "COMMIT"), ("40001", "INSERT INTO \"app_blood_temper\".\"__events\"")] {
+        for (code, on) in [("23505", insert.clone()), ("40P01", insert.clone()), ("40001", "COMMIT"), ("40001", "INSERT INTO \"app_t1/blood_temper\".\"__events\"")] {
             let (got, log) = plan_despite([Fault { on: on.clone(), code: code.clone() }])?
             assert got == "ok, closed false"
             let turns = [line.clone() for line in only_sql(log) if line == "BEGIN" || line == "ROLLBACK" || line == "COMMIT"]
@@ -529,7 +529,7 @@ test "a connection that breaks in a commit is an error, and the key settles it o
         let config = config_of(listener)?
         // The first `COMMIT` keeps the tables, so the fault waits for a move's.
         let (got, log) = scope {
-            let server = fork { be_postgres(listener, file, [Fault { on: "INSERT INTO \"app_blood_temper\".\"__idempotency\"", code: "" }], 2) }
+            let server = fork { be_postgres(listener, file, [Fault { on: "INSERT INTO \"app_t1/blood_temper\".\"__idempotency\"", code: "" }], 2) }
             let got = try {
                 let said: Vec<str> = []
                 {
@@ -562,7 +562,7 @@ test "a server that stops answering is given up on, and the store says so" {
         defer std.sys.Net.close_quiet(move listener)
         let config = config_of(listener)?
         // Silent in the middle of a move, at its commit, and while the tables are made.
-        for on in ["INSERT INTO \"app_blood_temper\".\"Wave\"", "SELECT pg_notify", "SELECT \"id\", \"phase\""] {
+        for on in ["INSERT INTO \"app_t1/blood_temper\".\"Wave\"", "SELECT pg_notify", "SELECT \"id\", \"phase\""] {
             let (got, took) = scope {
                 let server = fork { be_postgres(listener, file, [Fault { on: on.clone(), code: SILENCE }], 1) }
                 let clock = std.sys.Clock.now()
@@ -617,7 +617,7 @@ priv fn story(config: pg.Config, text: str) -> Vec<str> needs { Dial, std.test.A
     let next = parsed(with_risk(text), 2)
     let old = dial(config, parsed(text))?
     defer old.close()
-    s.evolve(next)?
+    s.evolve(next, "t1")?
     said.push(outcome(try old.apply_move("Wave", "b", "begin", [], me, .None)))
     said.push(ids(s.list_records("Wave", "risk eq 'it''s \\unknown' and checked eq null", "id asc", 9, .None, me)?))
     let _ = s.apply_move("Wave", "a", "ship", progress("done", "abc", 7), owner(6_000), .None)?
@@ -667,11 +667,11 @@ test "a store in Postgres lists, replays, upgrades and proves its history as one
         assert std.text.join(got, "\n") == std.text.join(story_told(), "\n")
         let altered = [line.clone() for line in log if line.starts_with("ALTER TABLE")]
         assert altered == [
-            "ALTER TABLE \"app_blood_temper\".\"__events\" ADD COLUMN IF NOT EXISTS \"place\" BIGINT GENERATED ALWAYS AS IDENTITY",
-            "ALTER TABLE \"app_blood_temper\".\"Wave\" ADD COLUMN \"risk\" TEXT COLLATE \"C\" DEFAULT E'it''s \\\\unknown'",
-            "ALTER TABLE \"app_blood_temper\".\"Wave\" ADD COLUMN \"checked\" JSONB",
+            "ALTER TABLE \"app_t1/blood_temper\".\"__events\" ADD COLUMN IF NOT EXISTS \"place\" BIGINT GENERATED ALWAYS AS IDENTITY",
+            "ALTER TABLE \"app_t1/blood_temper\".\"Wave\" ADD COLUMN \"risk\" TEXT COLLATE \"C\" DEFAULT E'it''s \\\\unknown'",
+            "ALTER TABLE \"app_t1/blood_temper\".\"Wave\" ADD COLUMN \"checked\" JSONB",
         ]
-        assert log.contains("CREATE INDEX IF NOT EXISTS \"Wave.risk\" ON \"app_blood_temper\".\"Wave\" USING hash (\"risk\")")
+        assert log.contains("CREATE INDEX IF NOT EXISTS \"Wave.risk\" ON \"app_t1/blood_temper\".\"Wave\" USING hash (\"risk\")")
         assert log.any({ line => line.contains("WHERE (\"wave_order\" >= $$1 AND ((\"wave_order\" > $$2) OR (\"wave_order\" = $$3 AND \"id\" > $$4)))") })
     }
 }
@@ -687,11 +687,11 @@ priv fn real_postgres() -> Option<pg.Config> needs { std.sys.Env, std.sys.Stdio,
     config
 }
 
-/// Drop an automaton's schema on the real server, if it is there.
+/// Drop the schema of an automaton of `t1` on the real server, if it is there.
 priv fn clear(config: pg.Config, app: str) needs { Dial } fails { pg.Error } {
     let conn = pg.connect(config)?
     defer conn.close()
-    let _ = conn.simple_query("DROP SCHEMA IF EXISTS ${schema_name(app)} CASCADE")?
+    let _ = conn.simple_query("DROP SCHEMA IF EXISTS ${schema_name("t1/$app")} CASCADE")?
 }
 
 test "a real Postgres tells the same story" {
@@ -735,8 +735,8 @@ test "a real Postgres takes every real automaton, and the next version of each" 
             {
                 let s = dial(config, app)?
                 defer s.close()
-                for sql in schema_ddl(app, .Postgres)? { let _ = ask_server(mut s.conn, bare(sql))? }
-                s.evolve(with_flag(app))?
+                for sql in schema_ddl(app, .Postgres, "t1/${app.name}")? { let _ = ask_server(mut s.conn, bare(sql))? }
+                s.evolve(with_flag(app), "t1")?
             }
             clear(config, app.name)?
         }
@@ -780,7 +780,7 @@ test "a real Postgres gives up a statement that waits too long, and the store go
             {
                 let other = pg.connect(config)?
                 defer other.close()
-                let _ = other.simple_query("BEGIN; SELECT 1 FROM \"app_slow_story\".\"Wave\" FOR UPDATE")?
+                let _ = other.simple_query("BEGIN; SELECT 1 FROM \"app_t1/slow_story\".\"Wave\" FOR UPDATE")?
                 let clock = std.sys.Clock.now()
                 let waited = try s.apply_move("Wave", "w1", "begin", [], owner(2_000), .None)
                 assert waited is .Err(why) && std.text.show(why).contains("57014")
@@ -794,7 +794,7 @@ test "a real Postgres gives up a statement that waits too long, and the store go
 }
 
 /// What is said of this automaton. Other tests may be at work on the same server.
-priv fn mine(words: Vec<Word>) -> Vec<Word> { [w.clone() for w in words if w.app == "heard_story"] }
+priv fn mine(words: Vec<Word>) -> Vec<Word> { [w.clone() for w in words if w.app == in_t1("heard_story")] }
 
 /// The first that is said of it within two seconds, whatever is said of others before.
 priv fn mine_next(mut ear: PgListener) -> Vec<Word> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { StoreError } {
@@ -819,7 +819,7 @@ test "a listener on a real Postgres hears of moves and of deploys once they are 
             assert mine(ear.hear(20)?).is_empty()
             // An id may have colons in it.
             let _ = s.apply_move("Wave", "w:1", "plan", plan("One", 1), owner(1_000), .None)?
-            assert mine_next(mut ear)? == [Word { app: "heard_story", evolved: false, by: s.backend_pid() }]
+            assert mine_next(mut ear)? == [Word { app: in_t1("heard_story"), evolved: false, by: s.backend_pid() }]
             assert (try s.apply_move("Wave", "w:1", "ship", progress("h", "", 1), owner(2_000), .None)).is_err()
             assert mine(ear.hear(20)?).is_empty()
             ear.check()?
@@ -832,10 +832,10 @@ test "a listener on a real Postgres hears of moves and of deploys once they are 
             defer tidy.close()
             let forget: str = "DELETE FROM \"public\".\"__temper_automatons\" WHERE \"name\" = 'heard_story'"
             let _ = tidy.simple_query(forget)?
-            assert book.put(Automaton { name: "heard_story", spec_source: "x", version: 1, bundle_hash: "b", admitted_at: 1 }, .None)?
-            assert mine_next(mut ear)? == [Word { app: "heard_story", evolved: true, by: book.backend_pid() }]
-            assert book.put_surface("heard_story", "<p>", "text/html", 2)? == .Some(1)
-            assert mine_next(mut ear)? == [Word { app: "heard_story", evolved: true, by: book.backend_pid() }]
+            assert book.put(Automaton { tenant: "t1", name: "heard_story", spec_source: "x", version: 1, bundle_hash: "b", admitted_at: 1 }, .None)?
+            assert mine_next(mut ear)? == [Word { app: in_t1("heard_story"), evolved: true, by: book.backend_pid() }]
+            assert book.put_surface(in_t1("heard_story"), "<p>", "text/html", 2)? == .Some(1)
+            assert mine_next(mut ear)? == [Word { app: in_t1("heard_story"), evolved: true, by: book.backend_pid() }]
             let _ = tidy.simple_query(forget)?
         }
         clear(config, "heard_story")?

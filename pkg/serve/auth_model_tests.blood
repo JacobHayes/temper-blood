@@ -29,7 +29,7 @@ priv enum For { Us, Other, Missing, UsAmong, NotAmong }
 priv enum When { Live, Ended, Endless, Early }
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Path { Own, Theirs, Nobodys, Bare }
+priv enum Path { Own, Theirs, Disguised, Bare }
 
 /// A request, and what the node that gets it asks of tokens.
 @derive(Copy, Eq, Hash, Show)
@@ -51,7 +51,7 @@ priv const SIGS: [Sig; 6] = [.Right, .OtherKey, .Bent, .Unsigned, .Crossed, .Abs
 priv const FROMS: [From; 3] = [.Ours, .Other, .Missing]
 priv const FORS: [For; 5] = [.Us, .Other, .Missing, .UsAmong, .NotAmong]
 priv const WHENS: [When; 4] = [.Live, .Ended, .Endless, .Early]
-priv const PATHS: [Path; 4] = [.Own, .Theirs, .Nobodys, .Bare]
+priv const PATHS: [Path; 4] = [.Own, .Theirs, .Disguised, .Bare]
 
 /// When each request comes, in seconds since 1970.
 priv const NOW_S: u64 = 1_000
@@ -77,7 +77,7 @@ priv fn claims_of(who: str, w: Sent) -> str {
         .Endless => "",
         .Early => ",\"exp\":${NOW_S + 60},\"nbf\":${NOW_S + 1}",
     }
-    "{\"sub\":\"$who\"$iss$aud$time}"
+    "{\"sub\":\"$who\",\"tenant\":\"t1\"$iss$aud$time}"
 }
 
 priv const ES256: str = "{\"alg\":\"ES256\",\"typ\":\"JWT\"}"
@@ -88,7 +88,7 @@ priv fn unpadded(raw: Vec<u8>) -> str { std.enc.base64_str(raw, .UrlNoPad) }
 
 /// A token as `token` makes them, but signed with a P-256 key.
 priv fn es_token(claims: str, key: [u8; 32], head: str = ES256) -> str {
-    let signed = "${unpadded(bytes(head))}.${unpadded(bytes(claims))}"
+    let signed = "${unpadded(bytes(head))}.${unpadded(bytes(of_t1(claims)))}"
     let der = tls.ecdsa_p256_sign(key, std.crypto.sha256(bytes(signed)))
     // Two numbers, each with its length before it, and with a zero in front or without those it starts with.
     let tag: Vec<u8> = []
@@ -116,9 +116,8 @@ priv enum Alg { Hs, Es }
 @derive(Copy, Eq)
 priv enum Slip { Sound, AnyIssuer, AnyAudience, ClockBehind, AnyTenant }
 
-/// `tokens` has the token of every kind of request, by `Sent.kind`. `rows` has the automaton `album` of the tenant t1, and
-/// one of no tenant. A walk is over the nodes that have an issuer to look for, or over those without.
-priv struct Gates { slip: Slip, alg: Alg, by_issuer: bool, point: Vec<u8>, tokens: Vec<str>, good: str, rows: Vec<temper_sqldb.Automaton> }
+/// `tokens` has the token of every kind of request, by `Sent.kind`, each for the tenant t1. A walk is over the nodes that have an issuer to look for, or over those without.
+priv struct Gates { slip: Slip, alg: Alg, by_issuer: bool, point: Vec<u8>, tokens: Vec<str>, good: str }
 
 /// The place of a request's token among all of them.
 priv fn Sent.kind(w: Sent) -> u64 {
@@ -156,8 +155,7 @@ priv const GOOD: Sent = Sent { by_issuer: true, by_audience: true, sig: .Right, 
 priv fn gates(slip: Slip, alg: Alg, by_issuer: bool) -> Gates {
     let tokens: Vec<str> = []
     for sig in SIGS { for iss in FROMS { for aud in FORS { for time in WHENS { tokens.push(a_token(alg, Sent { sig, iss, aud, time, ..GOOD }, "kim")) } } } }
-    let row = temper_sqldb.Automaton { name: "album", version: 1, bundle_hash: "", spec_source: "", admitted_at: 0, tenant: "t1" }
-    Gates { slip, alg, by_issuer, point: point_of(NODE_KEY), tokens, good: a_token(alg, GOOD, "rita"), rows: [row.clone(), temper_sqldb.Automaton { tenant: "", ..row }] }
+    Gates { slip, alg, by_issuer, point: point_of(NODE_KEY), tokens, good: a_token(alg, GOOD, "rita") }
 }
 
 /// What the node's own check says of this request.
@@ -185,16 +183,15 @@ priv fn path_of(p: Path) -> str {
     match p {
         .Own => "/tenants/t1/automatons/album/surface",
         .Theirs => "/tenants/t2/automatons/album/surface",
-        .Nobodys => "/%74enants/t2/apps/album/surface",
+        .Disguised => "/%74enants/t2/apps/album/surface",
         .Bare => "/automatons/album/surface",
     }
 }
 
-/// Whether the automaton is there for this path, as the server finds out before it does anything for a request.
+/// Whether this path is about the tenant of the token, as the server finds out before it does anything for a request.
 priv fn Gates.is_there(m: Gates, p: Path) -> bool {
     let named = named_in(path_of(p))
-    let .Some(tenant) = named.tenant else { return true }
-    m.slip is .AnyTenant || (named.app == .Some("album") && belongs(.Some(m.rows[if p is .Nobodys { 1u64 } else { 0 }].clone()), tenant))
+    named.app == .Some("album") && tenant_meant(named.tenant, Caller { tenant: "t1", everywhere: m.slip is .AnyTenant }) is .Ok(_)
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -233,7 +230,7 @@ impl verify.Model<Sent, Change> for Gates {
     fn check(m: Self, w: Sent, mut broken: Vec<verify.FailureId>) {
         // Another tenant's automaton is not there, whoever asks.
         if m.is_there(w.path) != (w.path is .Own | .Bare) { broken.push(verify.FailureId.invariant("path", .Custom("another tenant's"))) }
-        let kim = Caller { person: .Some("kim"), issuer: match w.iss { .Ours => .Some("https://id.example"), .Other => .Some("https://other.example"), .Missing => .None } }
+        let kim = Caller { person: .Some("kim"), tenant: "t1", issuer: match w.iss { .Ours => .Some("https://id.example"), .Other => .Some("https://other.example"), .Missing => .None } }
         match m.answer(w) {
             .Ok(a) => {
                 if w.sig is .Absent && !w.also {
@@ -241,7 +238,7 @@ impl verify.Model<Sent, Change> for Gates {
                     if a.caller != (Caller {}) { broken.push(verify.FailureId.invariant("no token", .Custom("is somebody"))) }
                 } else {
                     if !w.is_good() { broken.push(verify.FailureId.invariant("a wrong token", .Custom("gets in"))) }
-                    let who = if w.also { Caller { person: .Some("rita"), also: [kim], issuer: .Some("https://id.example") } } else { kim }
+                    let who = if w.also { Caller { person: .Some("rita"), tenant: "t1", also: [kim], issuer: .Some("https://id.example") } } else { kim }
                     if a.caller != who || (w.also && w.post) { broken.push(verify.FailureId.invariant("a token", .Custom("is another's"))) }
                 }
             },

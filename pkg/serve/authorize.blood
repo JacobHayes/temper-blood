@@ -10,13 +10,14 @@ priv const TRIALS_MAX: u64 = 64
 pub struct MoveAsk { pub record: str, pub id: str, pub action: str, pub inputs: str }
 
 @derive(Eq, Show)
-pub struct MovesAsk { pub app: str, pub moves: Vec<MoveAsk> }
+pub struct MovesAsk { pub app: temper_sqldb.Address, pub moves: Vec<MoveAsk> }
 
 @derive(std.Json)
 priv struct Verdicts { caller: Option<str>, @std.Json(raw) answers: str }
 
-/// Read `{"app", "moves": [{"set", "id", "action", "input"?}]}`.
-priv fn asked_in(body: Vec<u8>) -> Result<MovesAsk, Answer> {
+/// Read `{"app", "moves": [{"set", "id", "action", "input"?}]}`, from a caller of `tenant`: `app` is `<name>` for one of
+/// theirs, or `system/<name>`.
+priv fn asked_in(body: Vec<u8>, tenant: str) -> Result<MovesAsk, Answer> {
     let bad = coded(400, "malformed_body", "the body should be a JSON object with an app and its moves, each with a set, an id, an action and, if it takes any, its input")
     let text = std.Vec.to_str(body) catch { std.Malformed { .. } => return .Err(bad) }
     let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .Err(bad) }
@@ -45,7 +46,8 @@ priv fn asked_in(body: Vec<u8>) -> Result<MovesAsk, Answer> {
         }
     }
     let (.Some(name), .Some(all)) = (app, moves) else { return .Err(bad) }
-    .Ok(MovesAsk { app: name, moves: all })
+    let .Some(meant) = temper_sqldb.meant_in(tenant, name) else { return .Err(bad) }
+    .Ok(MovesAsk { app: meant, moves: all })
 }
 
 priv fn move_asked(n: std.json.DocNode) -> Option<MoveAsk> {
@@ -67,7 +69,7 @@ pub fn Engine.authorize(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answe
             why => e.answer_new(asked.app, why),
         }
     }
-    Answer.retry("the automaton ${asked.app} is being changed")
+    Answer.retry("the automaton ${asked.app.name} is being changed")
 }
 
 priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
@@ -88,7 +90,7 @@ priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) ->
         trials.push(temper_sqldb.Trial { record: m.record.clone(), id: m.id.clone(), move_name: m.action.clone(), inputs: if given is .Ok(all) { .Some(all.clone()) } else { .None } })
         wrong.push(if given is .Err(why) { .Some(why.answer()) } else { .None })
     }
-    let judged = e.stores.judge(its, trials, ctx)?
+    let judged = e.stores.judge(asked.app, its, trials, ctx)?
     let answers: Vec<str> = []
     for n in 0..asked.moves.len() {
         let m = asked.moves[n]

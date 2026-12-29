@@ -23,7 +23,7 @@ priv fn assert_kept(what: str, texts: Vec<str>) needs { std.test.Asserts } {
 /// The same of the files that a node left in `dir`, which are not empty.
 priv fn assert_files_kept(dir: str, app: str) needs { std.sys.Fs, std.test.Asserts } {
     let read: u64 = 0
-    for name in ["_registry.db", "$app.db", "_registry.db-wal", "$app.db-wal"] {
+    for name in ["_registry.db", "t1/$app.db", "_registry.db-wal", "t1/$app.db-wal"] {
         let got = std.sys.Fs.read("$dir/$name") catch { std.sys.IoError { .. } => continue }
         read += 1
         if gives_away(got) { std.test.fail_msg("$name gives the key away") }
@@ -64,11 +64,11 @@ priv fn keep_rogue(listener: std.os.Fd, all: Vec<Doing>) -> u64 needs { std.sys.
 priv fn ask_all(id: str) -> Vec<Line> {
     let lines: Vec<Line> = []
     for headers in [OWNER, "X-Caller-Person: eve", ""] {
-        for path in ["apps/orders/Order/$id", "apps/orders/Order/$id/events", "apps/orders/tdata/Order('$id')", "apps/orders/tdata/Order('$id')/$$history", "apps/orders/tdata/Order?$$filter=receipt%20ne%20''", "status", "health"] {
+        for path in ["tenants/t1/apps/orders/Order/$id", "tenants/t1/apps/orders/Order/$id/events", "tenants/t1/apps/orders/tdata/Order('$id')", "tenants/t1/apps/orders/tdata/Order('$id')/$$history", "tenants/t1/apps/orders/tdata/Order?$$filter=receipt%20ne%20''", "status", "health"] {
             lines.push(Line { text: sent("GET /$path", headers, "") })
         }
         // One move that is not for them, or not for now.
-        lines.push(Line { text: sent("POST /apps/orders/Order/$id/place", headers, "") })
+        lines.push(Line { text: sent("POST /tenants/t1/apps/orders/Order/$id/place", headers, "") })
     }
     lines
 }
@@ -83,9 +83,9 @@ priv fn canaries() -> Edges {
 /// Open an order and have it placed, and wait until the shop's egress is done with it.
 priv fn place_order(id: str, stage: str) -> Vec<Line> {
     [
-        Line { text: sent("POST /apps/orders/Order/$id/open", OWNER, "{\"word\":\"kelp\"}") },
+        Line { text: sent("POST /tenants/t1/apps/orders/Order/$id/open", OWNER, "{\"word\":\"kelp\"}") },
         read_order(id, "\"stage\":\"Counted\""),
-        Line { text: sent("POST /apps/orders/Order/$id/place", OWNER, "") },
+        Line { text: sent("POST /tenants/t1/apps/orders/Order/$id/place", OWNER, "") },
         read_order(id, "\"stage\":\"$stage\""),
     ]
 }
@@ -115,7 +115,7 @@ test "an egress that repeats its secret, breaks off, is slow or says no gives it
             (.HangsUp, "Broken")
             (.Waits, "Broken")
         ]
-        let lines: Vec<Line> = [Line { text: sent("POST /apps", "", source) }]
+        let lines: Vec<Line> = [Line { text: sent("POST /tenants/t1/apps", "", source) }]
         let doings: Vec<Doing> = []
         for i in 0..all.len() {
             lines.append_cloned(place_order("o$i", all[i].1))
@@ -162,10 +162,10 @@ test "a module that repeats its key, or fails with it, gives it to nobody" {
         for (name, signer, checker) in rogues {
             let its = dir.join(name)?
             std.sys.Fs.make_dir_all(its)?
-            let lines: Vec<Line> = [Line { text: sent("POST /apps", "", with_modules(its, signer, checker)?) }]
+            let lines: Vec<Line> = [Line { text: sent("POST /tenants/t1/apps", "", with_modules(its, signer, checker)?) }]
             lines.append_cloned(place_order("o1", "Broken"))
             // The key is right here, and it is wrong in the last.
-            for headers in ["X-Token: $CANARY", "X-Token: x", ""] { lines.push(Line { text: sent("POST /hooks/orders/bank", headers, paid) }) }
+            for headers in ["X-Token: $CANARY", "X-Token: x", ""] { lines.push(Line { text: sent("POST /tenants/t1/apps/orders/hooks/bank", headers, paid) }) }
             lines.append_cloned(ask_all("o1"))
             let edges = canaries()
             edges.overrides.insert("shop", Origin { scheme: "http", host: "127.0.0.1", port })
@@ -188,20 +188,20 @@ test "a request that proves nothing is told nothing of the keys it was checked w
         for name in ["probe_token", "spare"] { edges.vault.insert(name.clone(), CANARY.clone()) }
         let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, move edges)?
         defer Engine.close(move a)
-        assert a.admit(INBOX).status == 200
+        assert a.admit("t1", INBOX).status == 200
         file(mut a, "x", "one", 1)
         let gate = Gate { token: .Some(CANARY), jwt_secret: .Some(CANARY), issuer: .Some("https://id.example"), audience: .Some("inbox") }
         let claims: str = "{\"sub\":\"kim\",\"groups\":[\"staff\"],\"iss\":\"https://id.example\",\"aud\":\"inbox\",\"exp\":${START_S + 60}}"
         let good = "Authorization: Bearer ${token(HS256, claims, CANARY)}"
         let answers: Vec<str> = []
         // The right token is right, so the others fail for what is wrong with them.
-        assert has(web(mut a, gate, sent("GET /apps/inbox/Parcel('x')", good, "")).body, ["\"secret\":\"s-x\""])
+        assert has(web(mut a, gate, sent("GET /tenants/t1/apps/inbox/Parcel('x')", good, "")).body, ["\"secret\":\"s-x\""])
         for headers in [
             "", "${good}x", "Authorization: Bearer x", "Authorization: Bearer ${token("{\"alg\":\"none\"}", claims, CANARY)}", "Authorization: Bearer ${token(HS256, claims, "k")}",
             "Authorization: Bearer ${token(HS256, claims.replace("id.example", "other"), CANARY)}", "Authorization: Bearer ${token(HS256, claims.replace("\"inbox\"", "\"x\""), CANARY)}",
             "Authorization: Bearer ${token(HS256, "{\"exp\":1}", CANARY)}", "Authorization: Bearer ${token(HS256, "no JSON", CANARY)}", "$good\r\n$ALSO: x",
         ] {
-            for line in ["GET /apps/inbox/Parcel('x')", "GET /apps/inbox/Parcel", "GET /apps/inbox/Parcel('x')/$$history", "POST /apps", "POST /apps/inbox/Parcel('x')/App.release", "DELETE /apps/inbox", "GET /status"] {
+            for line in ["GET /tenants/t1/apps/inbox/Parcel('x')", "GET /tenants/t1/apps/inbox/Parcel", "GET /tenants/t1/apps/inbox/Parcel('x')/$$history", "POST /tenants/t1/apps", "POST /tenants/t1/apps/inbox/Parcel('x')/App.release", "DELETE /tenants/t1/apps/inbox", "GET /status"] {
                 answers.push(web(mut a, gate, sent(line, headers, "")).body.clone())
             }
         }
@@ -213,11 +213,11 @@ test "a request that proves nothing is told nothing of the keys it was checked w
             ("carrier", signed(CANARY, body), "$body ")
             ("keyless", signed("", body), body.clone())
         ] {
-            let refused = web(mut a, gate, sent("POST /hooks/inbox/$path", headers, given))
+            let refused = web(mut a, gate, sent("POST /tenants/t1/apps/inbox/hooks/$path", headers, given))
             assert refused.status == 401
             answers.push(refused.body.clone())
         }
-        for line in ["GET /apps/inbox/openapi.json", "GET /apps/inbox/sheet", "GET /apps/inbox/webhooks", "GET /apps/inbox/policies/temporal"] { answers.push(web(mut a, Gate {}, sent(line, "$OWNER\r\nX-Caller-Group: staff", "")).body.clone()) }
+        for line in ["GET /tenants/t1/apps/inbox/openapi.json", "GET /tenants/t1/apps/inbox/sheet", "GET /tenants/t1/apps/inbox/webhooks", "GET /tenants/t1/apps/inbox/policies/temporal"] { answers.push(web(mut a, Gate {}, sent(line, "$OWNER\r\nX-Caller-Group: staff", "")).body.clone()) }
         answers.push(std.json.encode(a.health()))
         answers.append_cloned(a.take_troubles())
         for text in answers { assert !text.is_empty() }
@@ -233,16 +233,16 @@ test "a stopped agent and one without a permit are told of the rule and not of a
         edges.vault.insert("probe_token", CANARY.clone())
         let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, move edges)?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200 && make(mut a, probe("p"), "create", "", CREATE).status == 200
+        assert a.admit("t1", source).status == 200 && make(mut a, probe("p"), "create", "", CREATE).status == 200
         let answers: Vec<str> = []
         for (path, headers, status) in [("Probe/p/halt", "", 403u64), ("Probe/p/halt", "X-Caller-Person: eve", 403), ("Probe/p/resume", OWNER, 409), ("Probe/p/nope", OWNER, 404)] {
-            let refused = web(mut a, Gate {}, sent("POST /apps/watchloop/$path", headers, "{}"))
+            let refused = web(mut a, Gate {}, sent("POST /tenants/t1/apps/watchloop/$path", headers, "{}"))
             std.test.assert_eq("$path: ${refused.body}", refused.status, status)
             answers.push(refused.body.clone())
         }
         for path in ["Probe/p", "Probe/p/events", "tdata/Probe('p')/$$history"] {
             for (headers, status) in [("", 403u64), (OWNER, 200)] {
-                let read = web(mut a, Gate {}, sent("GET /apps/watchloop/$path", headers, ""))
+                let read = web(mut a, Gate {}, sent("GET /tenants/t1/apps/watchloop/$path", headers, ""))
                 std.test.assert_eq("$path: ${read.body}", read.status, status)
                 answers.push(read.body.clone())
             }
@@ -254,14 +254,14 @@ test "a stopped agent and one without a permit are told of the rule and not of a
 
 /// Whether some row of the automaton's tables or of the tables that all share says `text`, in any column.
 priv fn is_on_server(config: pg.Config, app: str, text: str) -> bool needs { Outside } {
-    let all: str = "SELECT query_to_xml(format('SELECT * FROM %I.%I', schemaname, tablename), true, false, '')::text AS said FROM pg_tables WHERE schemaname = 'app_$app' OR (schemaname = 'public' AND tablename LIKE '\\_\\_%')"
+    let all: str = "SELECT query_to_xml(format('SELECT * FROM %I.%I', schemaname, tablename), true, false, '')::text AS said FROM pg_tables WHERE schemaname = 'app_t1/$app' OR (schemaname = 'public' AND tablename LIKE '\\_\\_%')"
     (try on_server(config, "SELECT 1 / (CASE WHEN count(*) = 0 THEN 1 ELSE 0 END) FROM ($all) x WHERE position('$text' IN said) > 0")).is_err()
 }
 
 /// Give a node keys by its paths, use them, get them wrong and take them away, and give back all it says meanwhile.
 priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std.test.Asserts } {
     let answers: Vec<str> = []
-    let under: str = "/apps/$app/vault"
+    let under: str = "/tenants/t1/apps/$app/vault"
     let owner_at: str = "$OWNER\r\nX-Temper-Vault-Version:"
     for (line, headers, key, status) in [
         ("POST $under/probe_token", "$owner_at 0", CANARY.clone(), 200u64)
@@ -275,7 +275,7 @@ priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std
         ("POST $under/probe_token", "$owner_at 1", "$CANARY\n$CANARY", 400)
         ("POST $under/no.name", "$owner_at 0", CANARY.clone(), 400)
         ("PUT $under/probe_token", "$owner_at 1", CANARY.clone(), 405)
-        ("POST /apps/nope/vault/probe_token", "$owner_at 0", CANARY.clone(), 404)
+        ("POST /tenants/t1/apps/nope/vault/probe_token", "$owner_at 0", CANARY.clone(), 404)
         ("GET $under", OWNER, "", 200)
         ("GET $under", STAFF, "", 403)
         ("GET $under/probe_token", OWNER, "", 405)
@@ -287,7 +287,7 @@ priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std
     // The key is the one that signs, and a wrong signature is told nothing of it.
     let body = "{\"id\":\"x\",\"by\":\"van\"}"
     for (key, status) in [("other", 401u64), (CANARY, 200)] {
-        let got = web(mut a, Gate {}, sent("POST /hooks/$app/carrier", signed(key, body), body))
+        let got = web(mut a, Gate {}, sent("POST /tenants/t1/apps/$app/hooks/carrier", signed(key, body), body))
         std.test.assert_eq("a hook: ${got.body}", got.status, status)
         answers.push(got.body.clone())
     }
@@ -295,7 +295,7 @@ priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std
     assert kept.status == 200
     answers.push(kept.body.clone())
     for line in ["openapi.json", "sheet", "vault", "versions", "grants", "webhooks", "policies/temporal", "tdata/$$metadata", "tdata/$$events?set=Parcel", "tdata/Parcel('x')", "tdata/Parcel('x')/$$history", "Parcel/x/events"] {
-        answers.push(web(mut a, Gate {}, sent("GET /apps/$app/$line", "$OWNER\r\nX-Caller-Group: staff", "")).body.clone())
+        answers.push(web(mut a, Gate {}, sent("GET /tenants/t1/apps/$app/$line", "$OWNER\r\nX-Caller-Group: staff", "")).body.clone())
     }
     answers.push(a.status().body.clone())
     answers.push(std.json.encode(a.health()))
@@ -314,8 +314,8 @@ test "a key that a node was given by its paths is in no answer, error, log or da
             let a = node("a", at, sql)?
             defer Engine.close(move a)
             forget(at, [app.clone()])?
-            assert a.admit(source).status == 200
-            assert web(mut a, Gate {}, sent("POST /apps/$app/Parcel('x')/App.file", STAFF, FILED)).status == 200
+            assert a.admit("t1", source).status == 200
+            assert web(mut a, Gate {}, sent("POST /tenants/t1/apps/$app/Parcel('x')/App.file", STAFF, FILED)).status == 200
             let answers = keep_given_key(mut a, app)
             for text in answers { assert !text.is_empty() }
             assert_kept("the node", answers)
@@ -323,8 +323,8 @@ test "a key that a node was given by its paths is in no answer, error, log or da
             match at {
                 .None => {
                     assert_files_kept(sql, app)
-                    let there = std.sys.Fs.read("$sql/$app.db")?
-                    let later = std.sys.Fs.read("$sql/$app.db-wal") catch { std.sys.IoError { .. } => [] }
+                    let there = std.sys.Fs.read("$sql/t1/$app.db")?
+                    let later = std.sys.Fs.read("$sql/t1/$app.db-wal") catch { std.sys.IoError { .. } => [] }
                     assert std.bytes.find(there, 0, there.len(), "probe_token") < there.len() || std.bytes.find(later, 0, later.len(), "probe_token") < later.len()
                 },
                 .Some(config) => {

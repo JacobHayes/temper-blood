@@ -8,7 +8,7 @@ priv fn listed_as(person: str, roles: str = "") -> str { "X-Caller-Person: $pers
 
 /// The status that `person` gets for writing the note `id`.
 priv fn listed_writes(mut e: Engine, person: str, id: str) -> u64 needs { Outside, std.test.Asserts } {
-    web(mut e, Gate {}, sent("POST /automatons/$LISTED_NOTES/Note/$id/write", listed_as(person), "{\"title\":\"t\",\"mark\":1}")).status
+    web(mut e, Gate {}, sent("POST /tenants/t1/automatons/$LISTED_NOTES/Note/$id/write", listed_as(person), "{\"title\":\"t\",\"mark\":1}")).status
 }
 
 test "an automaton that was granted a record's list gives each one on it the role it names, for as long as it does" {
@@ -21,12 +21,12 @@ test "an automaton that was granted a record's list gives each one on it the rol
             defer Engine.close(move e)
             let gate = Gate {}
             let notes = edited(fixture("notes")?, "name: \"notes\"", "name: \"$LISTED_NOTES\"")
-            for source in [fixture("roster")?, notes] { assert web(mut e, gate, sent("POST /automatons", listed_as("rita", "owner, keeper"), source)).status == 200 }
-            assert web(mut e, gate, sent("POST /automatons/roster/Crew/c/muster", listed_as("kim"), "{}")).status == 200
-            let enlist = "POST /automatons/roster/Crew/c/enlist"
+            for source in [fixture("roster")?, notes] { assert web(mut e, gate, sent("POST /tenants/t1/automatons", listed_as("rita", "owner, keeper"), source)).status == 200 }
+            assert web(mut e, gate, sent("POST /tenants/t1/automatons/roster/Crew/c/muster", listed_as("kim"), "{}")).status == 200
+            let enlist = "POST /tenants/t1/automatons/roster/Crew/c/enlist"
             assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"lee\",\"rank\":\"scribe\"}")).status == 200
             let list = "{\"listed\":\"roster/Crew/c.hands\"}"
-            let grants = "POST /automatons/$LISTED_NOTES/grants"
+            let grants = "POST /tenants/t1/automatons/$LISTED_NOTES/grants"
 
             // Nobody holds anything by a list that the automaton was not granted.
             std.test.assert_eq("before the grant", listed_writes(mut e, "lee", "n1"), 403)
@@ -38,7 +38,7 @@ test "an automaton that was granted a record's list gives each one on it the rol
                 std.test.assert_eq(other, web(mut e, gate, sent(grants, listed_as("rita", "owner, keeper"), "{\"listed\":\"$other\"}")).status >= 400, true)
             }
             std.test.assert_eq("the grant", web(mut e, gate, sent(grants, listed_as("rita", "owner, keeper"), list)).status, 200)
-            assert web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/grants", listed_as("rita", "owner"), "")).body.contains("roster/Crew/c.hands")
+            assert web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_NOTES/grants", listed_as("rita", "owner"), "")).body.contains("roster/Crew/c.hands")
 
             // Each one on the list holds the role it names, if the automaton has that role, and nobody else holds any.
             std.test.assert_eq("a scribe on the list", listed_writes(mut e, "lee", "n1"), 200)
@@ -49,13 +49,13 @@ test "an automaton that was granted a record's list gives each one on it the rol
             // A change of the list counts at the next request: another role, and none.
             assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"lee\",\"rank\":\"judge\"}")).status == 200
             std.test.assert_eq("a judge writes nothing", listed_writes(mut e, "lee", "n3"), 403)
-            std.test.assert_eq("and reads", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 200)
-            assert web(mut e, gate, sent("POST /automatons/roster/Crew/c/dismiss", listed_as("rita", "keeper"), "{\"who\":\"lee\"}")).status == 200
-            std.test.assert_eq("off the list", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 403)
+            std.test.assert_eq("and reads", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 200)
+            assert web(mut e, gate, sent("POST /tenants/t1/automatons/roster/Crew/c/dismiss", listed_as("rita", "keeper"), "{\"who\":\"lee\"}")).status == 200
+            std.test.assert_eq("off the list", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_NOTES/Note/n1", listed_as("lee"), "")).status, 403)
 
             // Taken back, the list gives nobody anything.
-            std.test.assert_eq("kim owns by the list", web(mut e, gate, sent("POST /automatons/$LISTED_NOTES/grants/take", listed_as("kim"), list)).status, 200)
-            std.test.assert_eq("and no more", web(mut e, gate, sent("GET /automatons/$LISTED_NOTES/grants", listed_as("kim"), "")).status, 403)
+            std.test.assert_eq("kim owns by the list", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_NOTES/grants/take", listed_as("kim"), list)).status, 200)
+            std.test.assert_eq("and no more", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_NOTES/grants", listed_as("kim"), "")).status, 403)
             forget(at, ["roster", LISTED_NOTES])?
         }
     }
@@ -73,7 +73,7 @@ priv fn listed_open(name: str, more: str = "") -> str needs { std.sys.Fs, std.te
 
 /// The status that a caller with these headers gets for writing the note `id` of the automaton that any person writes in.
 priv fn listed_open_writes(mut e: Engine, headers: str, id: str) -> u64 needs { Outside, std.test.Asserts } {
-    web(mut e, Gate {}, sent("POST /automatons/$LISTED_OPEN/Note/$id/write", headers, "{\"title\":\"t\",\"mark\":1}")).status
+    web(mut e, Gate {}, sent("POST /tenants/t1/automatons/$LISTED_OPEN/Note/$id/write", headers, "{\"title\":\"t\",\"mark\":1}")).status
 }
 
 test "an automaton that is for a list's people alone has nobody else, whatever they hold and whatever its policy lets a person do" {
@@ -87,38 +87,38 @@ test "an automaton that is for a list's people alone has nobody else, whatever t
             let gate = Gate {}
             let rita = listed_as("rita", "owner, keeper")
             let crew = edited(fixture("roster")?, "name: \"roster\"", "name: \"$LISTED_CREW\"")
-            for source in [crew, listed_open(LISTED_OPEN)?, listed_open(LISTED_SHUT, ", visibility: \"private\"")?] { assert web(mut e, gate, sent("POST /automatons", rita, source)).status == 200 }
-            assert web(mut e, gate, sent("POST /automatons/$LISTED_CREW/Crew/c/muster", listed_as("kim"), "{}")).status == 200
+            for source in [crew, listed_open(LISTED_OPEN)?, listed_open(LISTED_SHUT, ", visibility: \"private\"")?] { assert web(mut e, gate, sent("POST /tenants/t1/automatons", rita, source)).status == 200 }
+            assert web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_CREW/Crew/c/muster", listed_as("kim"), "{}")).status == 200
             let write = "{\"title\":\"t\",\"mark\":1}"
 
             // Any person writes, until the automaton is for the crew alone.
             std.test.assert_eq("anyone before", listed_open_writes(mut e, listed_as("max"), "n1"), 200)
             let alone = "{\"members\":\"$LISTED_CREW/Crew/c.hands\"}"
-            for name in [LISTED_OPEN, LISTED_SHUT] { std.test.assert_eq("the grant in $name", web(mut e, gate, sent("POST /automatons/$name/grants", rita, alone)).status, 200) }
+            for name in [LISTED_OPEN, LISTED_SHUT] { std.test.assert_eq("the grant in $name", web(mut e, gate, sent("POST /tenants/t1/automatons/$name/grants", rita, alone)).status, 200) }
 
             // Then nobody off the list does anything there: not a person, not their agent, not one whose token says a
             // role, and not somebody who says no name. One on the list does, and so does an agent of theirs.
             std.test.assert_eq("a person off the list", listed_open_writes(mut e, listed_as("max"), "n2"), 403)
             std.test.assert_eq("their agent", listed_open_writes(mut e, "X-Caller-Person: max\r\nX-Caller-Agent: bot", "n2"), 403)
-            std.test.assert_eq("an owner by their token", web(mut e, gate, sent("GET /automatons/$LISTED_OPEN/grants", rita, "")).status, 403)
-            std.test.assert_eq("nobody", web(mut e, gate, sent("GET /automatons/$LISTED_OPEN/Note/n1", "", "")).status, 403)
+            std.test.assert_eq("an owner by their token", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_OPEN/grants", rita, "")).status, 403)
+            std.test.assert_eq("nobody", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_OPEN/Note/n1", "", "")).status, 403)
             std.test.assert_eq("one on the list", listed_open_writes(mut e, listed_as("kim"), "n3"), 200)
-            std.test.assert_eq("an agent of theirs, by their role", web(mut e, gate, sent("GET /automatons/$LISTED_OPEN/grants", "X-Caller-Person: kim\r\nX-Caller-Agent: bot", "")).status, 200)
+            std.test.assert_eq("an agent of theirs, by their role", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_OPEN/grants", "X-Caller-Person: kim\r\nX-Caller-Agent: bot", "")).status, 200)
 
             // A private one is not there for them at all, and is for whoever is on the list.
-            std.test.assert_eq("hidden", web(mut e, gate, sent("POST /automatons/$LISTED_SHUT/Note/n1/write", listed_as("max"), write)).status, 404)
-            std.test.assert_eq("hidden from an owner by their token", web(mut e, gate, sent("GET /automatons/$LISTED_SHUT/sheet", rita, "")).status, 404)
-            std.test.assert_eq("there for the list", web(mut e, gate, sent("POST /automatons/$LISTED_SHUT/Note/n1/write", listed_as("kim"), write)).status, 200)
+            std.test.assert_eq("hidden", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_SHUT/Note/n1/write", listed_as("max"), write)).status, 404)
+            std.test.assert_eq("hidden from an owner by their token", web(mut e, gate, sent("GET /tenants/t1/automatons/$LISTED_SHUT/sheet", rita, "")).status, 404)
+            std.test.assert_eq("there for the list", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_SHUT/Note/n1/write", listed_as("kim"), write)).status, 200)
 
             // On the list, they are in at their next request, and off it they are out.
-            let enlist = "POST /automatons/$LISTED_CREW/Crew/c/enlist"
+            let enlist = "POST /tenants/t1/automatons/$LISTED_CREW/Crew/c/enlist"
             assert web(mut e, gate, sent(enlist, listed_as("rita", "keeper"), "{\"who\":\"max\",\"rank\":\"cook\"}")).status == 200
             std.test.assert_eq("on the list now", listed_open_writes(mut e, listed_as("max"), "n5"), 200)
-            assert web(mut e, gate, sent("POST /automatons/$LISTED_CREW/Crew/c/dismiss", listed_as("rita", "keeper"), "{\"who\":\"max\"}")).status == 200
+            assert web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_CREW/Crew/c/dismiss", listed_as("rita", "keeper"), "{\"who\":\"max\"}")).status == 200
             std.test.assert_eq("and off it", listed_open_writes(mut e, listed_as("max"), "n6"), 403)
 
             // Whoever owns by the list takes the grant back, and the automaton is as it was.
-            std.test.assert_eq("taken back", web(mut e, gate, sent("POST /automatons/$LISTED_OPEN/grants/take", listed_as("kim"), alone)).status, 200)
+            std.test.assert_eq("taken back", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_OPEN/grants/take", listed_as("kim"), alone)).status, 200)
             std.test.assert_eq("anyone again", listed_open_writes(mut e, listed_as("max"), "n7"), 200)
             forget(at, [LISTED_CREW, LISTED_OPEN, LISTED_SHUT])?
         }
@@ -164,7 +164,7 @@ priv const LISTED_WARY: str = "listedwary"
 /// The crew `c` of the automaton that gives its list away, as its keeper reads it, once the node has done what is due.
 priv fn listed_crew_now(mut e: Engine) -> str needs { Outside, std.test.Asserts } {
     for _ in 0..4 { e.tick(Room.all()) }
-    web(mut e, Gate {}, sent("GET /automatons/$LISTED_GIVER/Crew/c", listed_as("rita", "keeper"), "")).body
+    web(mut e, Gate {}, sent("GET /tenants/t1/automatons/$LISTED_GIVER/Crew/c", listed_as("rita", "keeper"), "")).body
 }
 
 test "a move gives another automaton the list of its record, if that automaton's policy lets it by name, and is told what came of it" {
@@ -182,28 +182,28 @@ test "a move gives another automaton the list of its record, if that automaton's
             let taker = edited(listed_open(LISTED_TAKER)?, "@temper.statement(\"permit role(owner) on automaton propose\")", lets)
             // Letting every automaton is for what this one does by itself, and is no word for another.
             let wary = edited(listed_open(LISTED_WARY)?, "@temper.statement(\"permit role(owner) on automaton propose\")", "@temper.statement(\"permit automaton on automaton give_grant\")\n@temper.statement(\"permit role(owner) on automaton propose\")")
-            for source in [crew, taker, wary] { std.test.assert_eq("deployed", web(mut e, gate, sent("POST /automatons", rita, source)).status, 200) }
-            assert web(mut e, gate, sent("POST /automatons/$LISTED_GIVER/Crew/c/muster", listed_as("kim"), "{}")).status == 200
+            for source in [crew, taker, wary] { std.test.assert_eq("deployed", web(mut e, gate, sent("POST /tenants/t1/automatons", rita, source)).status, 200) }
+            assert web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_GIVER/Crew/c/muster", listed_as("kim"), "{}")).status == 200
             let write = "{\"title\":\"t\",\"mark\":1}"
-            let admit = "POST /automatons/$LISTED_GIVER/Crew/c/admit"
-            std.test.assert_eq("anyone before", web(mut e, gate, sent("POST /automatons/$LISTED_TAKER/Note/n1/write", listed_as("max"), write)).status, 200)
+            let admit = "POST /tenants/t1/automatons/$LISTED_GIVER/Crew/c/admit"
+            std.test.assert_eq("anyone before", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_TAKER/Note/n1/write", listed_as("max"), write)).status, 200)
 
             // The move gives the list, and from then on the other automaton is for the crew alone.
             std.test.assert_eq("the move", web(mut e, gate, sent(admit, listed_as("rita", "keeper"), "{\"to\":\"$LISTED_TAKER\"}")).status, 200)
             std.test.assert_eq("told that it took", listed_crew_now(mut e).contains("\"took\":1"), true)
-            std.test.assert_eq("off the list", web(mut e, gate, sent("POST /automatons/$LISTED_TAKER/Note/n2/write", listed_as("max"), write)).status, 403)
-            std.test.assert_eq("on it", web(mut e, gate, sent("POST /automatons/$LISTED_TAKER/Note/n2/write", listed_as("kim"), write)).status, 200)
+            std.test.assert_eq("off the list", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_TAKER/Note/n2/write", listed_as("max"), write)).status, 403)
+            std.test.assert_eq("on it", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_TAKER/Note/n2/write", listed_as("kim"), write)).status, 200)
 
             // One that does not let it by name, and one that is not there, turn it away, and the record is told.
             for other in [LISTED_WARY, "listednowhere"] { std.test.assert_eq("to $other", web(mut e, gate, sent(admit, listed_as("rita", "keeper"), "{\"to\":\"$other\"}")).status, 200) }
             let after = listed_crew_now(mut e)
             std.test.assert_eq("told that two would not, and no more took it: $after", after.contains("\"turned\":2") && after.contains("\"took\":1"), true)
-            std.test.assert_eq("the wary one is as it was", web(mut e, gate, sent("POST /automatons/$LISTED_WARY/Note/n1/write", listed_as("max"), write)).status, 200)
+            std.test.assert_eq("the wary one is as it was", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_WARY/Note/n1/write", listed_as("max"), write)).status, 200)
 
             // Taken back by a move, the automaton is as it was.
-            std.test.assert_eq("barred", web(mut e, gate, sent("POST /automatons/$LISTED_GIVER/Crew/c/bar", listed_as("rita", "keeper"), "{\"to\":\"$LISTED_TAKER\"}")).status, 200)
+            std.test.assert_eq("barred", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_GIVER/Crew/c/bar", listed_as("rita", "keeper"), "{\"to\":\"$LISTED_TAKER\"}")).status, 200)
             let _ = listed_crew_now(mut e)
-            std.test.assert_eq("anyone again", web(mut e, gate, sent("POST /automatons/$LISTED_TAKER/Note/n3/write", listed_as("max"), write)).status, 200)
+            std.test.assert_eq("anyone again", web(mut e, gate, sent("POST /tenants/t1/automatons/$LISTED_TAKER/Note/n3/write", listed_as("max"), write)).status, 200)
             forget(at, [LISTED_GIVER, LISTED_TAKER, LISTED_WARY])?
         }
     }
@@ -233,33 +233,33 @@ test "whoever watches by a list is let go of once they are off it, on a stream a
         defer std.sync.Channel.release(move done)
         let rita = listed_as("rita", "owner, keeper")
         // Deployed by the node itself: nobody takes the job of proving a version here.
-        for source in [fixture("roster")?, listed_open(LISTED_WATCHED)?] { assert server.engine.admit(source).status == 200 }
-        assert listed_asks(mut server, jobs, done, "POST /automatons/roster/Crew/c/muster", listed_as("kim"), "{}")? == "HTTP/1.1 200"
-        let enlist = "POST /automatons/roster/Crew/c/enlist"
+        for source in [fixture("roster")?, listed_open(LISTED_WATCHED)?] { assert server.engine.admit("t1", source).status == 200 }
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/roster/Crew/c/muster", listed_as("kim"), "{}")? == "HTTP/1.1 200"
+        let enlist = "POST /tenants/t1/automatons/roster/Crew/c/enlist"
         for hand in ["lee", "max"] { assert listed_asks(mut server, jobs, done, enlist, rita, "{\"who\":\"$hand\",\"rank\":\"scribe\"}")? == "HTTP/1.1 200" }
-        assert listed_asks(mut server, jobs, done, "POST /automatons/$LISTED_WATCHED/grants", rita, "{\"members\":\"roster/Crew/c.hands\"}")? == "HTTP/1.1 200"
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/$LISTED_WATCHED/grants", rita, "{\"members\":\"roster/Crew/c.hands\"}")? == "HTTP/1.1 200"
 
         // The crew's scribes watch, on a stream and on sockets, and hear of a note.
         let stream = client_of(server)?
         defer std.sys.Net.close_quiet(move stream)
-        send_text(stream, sent("GET /apps/$LISTED_WATCHED/stream", listed_as("lee"), ""))?
+        send_text(stream, sent("GET /tenants/t1/apps/$LISTED_WATCHED/stream", listed_as("lee"), ""))?
         assert has(hear(mut server, jobs, done, stream, "\r\n\r\n")?, ["HTTP/1.1 200 "])
         let socket = client_of(server)?
         defer std.sys.Net.close_quiet(move socket)
-        send_text(socket, sent("GET /apps/$LISTED_WATCHED/ws", "$UPGRADE\r\n${listed_as("lee")}", ""))?
+        send_text(socket, sent("GET /tenants/t1/apps/$LISTED_WATCHED/ws", "$UPGRADE\r\n${listed_as("lee")}", ""))?
         assert has(hear_text(mut server, jobs, done, socket, "\"HELLO\"")?, ["101"])
         let kept = client_of(server)?
         defer std.sys.Net.close_quiet(move kept)
-        send_text(kept, sent("GET /apps/$LISTED_WATCHED/ws", "$UPGRADE\r\n${listed_as("max")}", ""))?
+        send_text(kept, sent("GET /tenants/t1/apps/$LISTED_WATCHED/ws", "$UPGRADE\r\n${listed_as("max")}", ""))?
         assert has(hear_text(mut server, jobs, done, kept, "\"HELLO\"")?, ["101"])
         let write = "{\"title\":\"t\",\"mark\":1}"
-        assert listed_asks(mut server, jobs, done, "POST /automatons/$LISTED_WATCHED/Note/n1/write", listed_as("kim"), write)? == "HTTP/1.1 200"
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/$LISTED_WATCHED/Note/n1/write", listed_as("kim"), write)? == "HTTP/1.1 200"
         assert has(hear(mut server, jobs, done, stream, "\n\n")?, ["\"id\":\"n1\""])
         assert has(hear_text(mut server, jobs, done, socket, "}}")?, ["\"id\":\"n1\""])
         assert has(hear_text(mut server, jobs, done, kept, "}}")?, ["\"id\":\"n1\""])
 
         // Off the list, the socket is closed and the stream ends, before anything else moves there. Who stays on it goes on hearing.
-        assert listed_asks(mut server, jobs, done, "POST /automatons/roster/Crew/c/dismiss", rita, "{\"who\":\"lee\"}")? == "HTTP/1.1 200"
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/roster/Crew/c/dismiss", rita, "{\"who\":\"lee\"}")? == "HTTP/1.1 200"
         assert has(hear_text(mut server, jobs, done, socket, "Not allowed any more")?, ["Not allowed any more"])
         let until = elapsed_ms() + 5_000
         let ended = false
@@ -269,7 +269,7 @@ test "whoever watches by a list is let go of once they are off it, on a stream a
             ended = (std.sys.Net.recv_upto(stream, mut more, 4_096) catch { e => { if would_block(e) { continue } else { fail e } } }) == 0
         }
         std.test.assert_eq("the stream ended", ended, true)
-        assert listed_asks(mut server, jobs, done, "POST /automatons/$LISTED_WATCHED/Note/n2/write", listed_as("kim"), write)? == "HTTP/1.1 200"
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/$LISTED_WATCHED/Note/n2/write", listed_as("kim"), write)? == "HTTP/1.1 200"
         assert has(hear_text(mut server, jobs, done, kept, "}}")?, ["\"id\":\"n2\""])
     }
 }

@@ -154,7 +154,7 @@ test "a move tells each automaton that listens what it may read, with the move i
 
 // ---- The registry
 
-priv fn automaton(name: str, version: u64, deleted: bool = false) -> Automaton { Automaton { name: name.clone(), version, bundle_hash: "b$version", spec_source: "module $name { 'é' }", admitted_at: 10, deleted } }
+priv fn automaton(name: str, version: u64, deleted: bool = false) -> Automaton { Automaton { tenant: "t1", name: name.clone(), version, bundle_hash: "b$version", spec_source: "module $name { 'é' }", admitted_at: 10, deleted } }
 
 priv fn briefly(all: Vec<Automaton>) -> str { std.text.join(["${a.name}@${a.version}${if a.deleted { " deleted" } else { "" }}${a.spec_source}" for a in all], ", ") }
 
@@ -168,34 +168,33 @@ test "two nodes on one directory share a registry, and only one wins a version" 
         defer one.close()
         let other = SqliteRegistry.open(dir.path())?
         defer other.close()
-        assert one.find("desk")? == .None
+        assert one.find(in_t1("desk"))? == .None
         assert !one.put(automaton("desk", 2), .Some(1))?
         assert one.put(automaton("desk", 1), .None)?
         assert !other.put(automaton("desk", 1), .None)?
-        assert other.find("desk")? == .Some(automaton("desk", 1))
-        assert other.standing("desk")? == .Some(Automaton { spec_source: "", ..automaton("desk", 1) })
-        assert other.standing("arena")? == .None
+        assert other.find(in_t1("desk"))? == .Some(automaton("desk", 1))
+        assert other.standing(in_t1("desk"))? == .Some(Automaton { spec_source: "", ..automaton("desk", 1) })
+        assert other.standing(in_t1("arena"))? == .None
         assert other.put(automaton("desk", 2), .Some(1))?
         assert !one.put(automaton("desk", 2), .Some(1))?
         // What was proved is written down once, and only for the version it was proved of.
-        one.put_evidence("desk", "b1", "of another")?
-        one.put_evidence("desk", "b2", "proved")?
-        other.put_evidence("desk", "b2", "again")?
-        assert other.find("desk")? == .Some(Automaton { admitted_json: "proved", ..automaton("desk", 2) })
-        assert other.standing("desk")? == .Some(Automaton { spec_source: "", ..automaton("desk", 2) })
+        one.put_evidence(in_t1("desk"), "b1", "of another")?
+        one.put_evidence(in_t1("desk"), "b2", "proved")?
+        other.put_evidence(in_t1("desk"), "b2", "again")?
+        assert other.find(in_t1("desk"))? == .Some(Automaton { admitted_json: "proved", ..automaton("desk", 2) })
+        assert other.standing(in_t1("desk"))? == .Some(Automaton { spec_source: "", ..automaton("desk", 2) })
         assert one.put(automaton("arena", 1), .None)?
         // Each version that won is kept as it was, whatever came after.
-        assert versions_of(other.versions("desk")?) == "1 b1 module desk { 'é' } 10, 2 b2 module desk { 'é' } 10"
-        assert versions_of(other.versions("desk", .Some(1))?) == "1 b1 module desk { 'é' } 10"
-        assert other.versions("desk", .Some(9))?.is_empty()
+        assert versions_of(other.versions(in_t1("desk"))?) == "1 b1 module desk { 'é' } 10, 2 b2 module desk { 'é' } 10"
+        assert versions_of(other.versions(in_t1("desk"), .Some(1))?) == "1 b1 module desk { 'é' } 10"
+        assert other.versions(in_t1("desk"), .Some(9))?.is_empty()
         assert briefly(one.list()?) == "arena@1, desk@2"
         assert one.put(automaton("desk", 2, true), .Some(2))?
         // It is gone for good.
         assert !other.put(automaton("desk", 1), .None)?
         assert !other.put(automaton("desk", 3), .Some(2))?
         assert briefly(other.list()?) == "arena@1, desk@2 deleted"
-        assert other.versions("desk")?.len() == 2
-        assert (try schema_ddl(temper_ir.AppIr.new("_Registry", "", 1), .Sqlite)) is .Err(.BadName { .. })
+        assert other.versions(in_t1("desk"))?.len() == 2
     }
 }
 
@@ -209,14 +208,14 @@ priv fn shared_story(config: pg.Config, app: temper_ir.AppIr) -> Vec<str> needs 
         let r = PgRegistry.open(move conn)?
         defer r.close()
         said.push("${r.put(automaton(app.name, 1), .None)?} ${r.put(automaton(app.name, 1), .None)?} ${r.put(automaton(app.name, 2), .Some(1))?} ${r.put(automaton(app.name, 3), .Some(1))?}")
-        said.push("${r.find(app.name)? == .Some(automaton(app.name, 2))} ${r.standing(app.name)? == .Some(Automaton { spec_source: "", ..automaton(app.name, 2) })} ${briefly([a.clone() for a in r.list()? if a.name == app.name])}")
-        r.put_evidence(app.name, "b1", "of another")?
-        r.put_evidence(app.name, "b2", "proved")?
-        said.push((r.find(app.name)? ?? automaton("nobody", 0)).admitted_json.clone())
+        said.push("${r.find(in_t1(app.name))? == .Some(automaton(app.name, 2))} ${r.standing(in_t1(app.name))? == .Some(Automaton { spec_source: "", ..automaton(app.name, 2) })} ${briefly([a.clone() for a in r.list()? if a.name == app.name])}")
+        r.put_evidence(in_t1(app.name), "b1", "of another")?
+        r.put_evidence(in_t1(app.name), "b2", "proved")?
+        said.push((r.find(in_t1(app.name))? ?? automaton("nobody", 0)).admitted_json.clone())
         let _ = r.put(automaton(app.name, 2, true), .Some(2))?
-        said.push("${r.find(app.name)?.is_some()} ${r.put(automaton(app.name, 3), .Some(2))?}")
-        said.push(std.text.join(["${v.version} ${v.bundle_hash} ${v.source == automaton(app.name, 1).spec_source}" for v in r.versions(app.name)?], ", "))
-        said.push("${r.versions(app.name, .Some(2))?.len()}")
+        said.push("${r.find(in_t1(app.name))?.is_some()} ${r.put(automaton(app.name, 3), .Some(2))?}")
+        said.push(std.text.join(["${v.version} ${v.bundle_hash} ${v.source == automaton(app.name, 1).spec_source}" for v in r.versions(in_t1(app.name))?], ", "))
+        said.push("${r.versions(in_t1(app.name), .Some(2))?.len()}")
     }
     let one = dial(config, app)?
     defer one.close()

@@ -3,7 +3,7 @@ namespace temper_serve
 
 priv fn dispatch_queue() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/dispatch_queue.blood")? }
 
-priv fn queue(id: str) -> Place { Place { app: "dispatch_queue", record: "Queue", id: id.clone() } }
+priv fn queue(id: str) -> Place { Place { app: t1("dispatch_queue"), record: "Queue", id: id.clone() } }
 
 /// A worker acting for Rita.
 priv fn worker() -> Caller { Caller { person: .Some("rita"), agent: .Some("w1"), agent_kind: .Some("worker") } }
@@ -59,7 +59,7 @@ test "a queue keeps its list, set and map on disk, and another node goes on with
         defer Engine.close(move a)
         let b = engine("b")?
         defer Engine.close(move b)
-        let admitted = a.admit(source)
+        let admitted = a.admit("t1", source)
         assert admitted.status == 200 && has(admitted.body, ["\"app\":\"dispatch_queue\"", "\"advisories\":[]"])
         let opened = make(mut a, queue("q"), "open", "", "{\"title\":\"builds\",\"capacity\":3}")
         assert has(opened.body, ["\"status\":\"Open\"", "\"owner\":\"rita\"", "\"opened_by\":\"rita\"", "\"pending\":[]", "\"workers\":[]", "\"load\":{}"])
@@ -88,7 +88,7 @@ test "a queue shows a worker its own fields, and is closed by its owner alone" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert make(mut a, queue("q"), "open", "", "{\"title\":\"builds\",\"capacity\":3}").status == 200
         let seen = a.ask(queue("q"), .Read { caller: worker() })
         assert seen.status == 200 && has(seen.body, ["\"pending\":[]", "\"load\":{}"]) && !seen.body.contains("builds")
@@ -104,7 +104,7 @@ test "a move that needs a person says so to an agent that acts for none" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         let stray = Caller { agent: .Some("a1"), roles: ["owner"] }
         let answer = a.ask(queue("q"), .Move { caller: stray, move_name: "open", req_id: .None, inputs: "{\"title\":\"t\",\"capacity\":1}" })
         assert answer.status == 422 && has(answer.body, ["`open` needs a person behind the call"])
@@ -118,7 +118,7 @@ test "an automaton whose types are wrong is answered with every one of them" {
         let a = engine("a")?
         defer Engine.close(move a)
         let once = edited(source, "self.queued = self.queued + 1", "self.queued = self.title + 1")
-        let answer = a.admit(edited(once, "self.pending.append(job)", "self.pending.append(1)"))
+        let answer = a.admit("t1", edited(once, "self.pending.append(job)", "self.pending.append(1)"))
         assert answer.status == 422 && has(answer.body, [
             "\"code\":\"TypeErrors\"", "\"code\":\"TypeError\"", "Queue, `enqueue`: `append` takes str here, and gets `1` (int)",
             "Queue, `enqueue`: `+` takes two ints",

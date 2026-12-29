@@ -71,7 +71,7 @@ const tokens = [];
 function mint(claims, { key = privateKey, seconds = 3_600 } = {}) {
   const packed = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
-  const signed = `${packed({ alg: "ES256", typ: "JWT" })}.${packed({ iss: "unikon-check", aud: "temper", iat: now, exp: now + seconds, ...claims })}`;
+  const signed = `${packed({ alg: "ES256", typ: "JWT" })}.${packed({ iss: "unikon-check", aud: "temper", tenant: "lab", iat: now, exp: now + seconds, ...claims })}`;
   const token = `${signed}.${crypto.sign("sha256", Buffer.from(signed), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
   tokens.push(token);
   return token;
@@ -286,11 +286,11 @@ const guide = (file) => {
   return { text, code: Object.fromEntries([...text.matchAll(/^```\w+ (\S+)\n([\s\S]*?)^```$/gm)].map(([, name, code]) => [name, code])) };
 };
 const MANUAL = guide("app");
-const SKILLS = { games: guide("games"), "blood-wasm": guide("blood_wasm"), multiplayer: guide("multiplayer"), "katagami-look": guide("katagami_look") };
+const SKILLS = { games: guide("games"), "blood-wasm": guide("blood_wasm"), multiplayer: guide("multiplayer"), "between-apps": guide("between_apps"), "katagami-look": guide("katagami_look") };
 /** What is told in a guide, and so in no list. */
-const GUIDE_WORDS = /blender|\bbob\b|\.glb|\bPBR\b|playwright|pointer lock|three\.js|tone mapping|--k-page|EPHEMERAL|lean 4/i;
+const GUIDE_WORDS = /blender|\bbob\b|\.glb|\bPBR\b|playwright|pointer lock|three\.js|tone mapping|--k-page|EPHEMERAL|lean 4|send_app/i;
 
-const mcpArgs = ["serve", "--temper", NODE, "--listen", `127.0.0.1:${portMcp}`, "--app-url", `${NODE}/automatons/{app}/surface`, "--resource", MCP, "--auth-server", "https://id.example"];
+const mcpArgs = ["serve", "--temper", NODE, "--listen", `127.0.0.1:${portMcp}`, "--app-url", `${NODE}/tenants/{tenant}/automatons/{app}/surface`, "--resource", MCP, "--auth-server", "https://id.example"];
 const order = (args) => ({ app: "shop", thing: "Order", ...args });
 const nodeWasm = path.join(DIR, "wasm");
 
@@ -329,7 +329,7 @@ try {
     for (const { text } of Object.values(SKILLS)) assert.match(text, GUIDE_WORDS);
     return `initialize ${Buffer.byteLength(opening)} bytes, tools/list ${Buffer.byteLength(tools)} bytes`;
   });
-  await check("resources/list is one short line for each of the four guides", async () => {
+  await check("resources/list is one short line for each of the guides", async () => {
     const { text, json } = await rpc("resources/list");
     const { resources } = json.result;
     assert.deepEqual(resources.map((r) => [r.uri, r.name, r.mimeType]), Object.keys(SKILLS).map((topic) => [`unikon://skills/${topic}`, topic, "text/markdown"]));
@@ -359,7 +359,7 @@ try {
     assert.equal(said.manual, MANUAL.text);
     assert.deepEqual(said.topics.map((t) => t.topic), Object.keys(SKILLS));
     for (const [topic, { text }] of Object.entries(SKILLS)) assert.equal((await does("construction_manual", { topic })).manual, text);
-    assert.match((await refuses("bad_input", "construction_manual", { topic: "knitting" })).would_pass, /games, blood-wasm, multiplayer, katagami-look/);
+    assert.match((await refuses("bad_input", "construction_manual", { topic: "knitting" })).would_pass, /games, blood-wasm, multiplayer, between-apps, katagami-look/);
   });
   await check("with --about it speaks for whoever runs it, and has their guides before its own", async () => {
     const about = { name: "barn", title: "The Barn", instructions: "The barn keeps apps.", guides: [{ uri: "barn://guide", topic: "barn", about: "How the barn does it.", text: "# The barn\n\nMind the \"cow\".\n" }] };
@@ -438,7 +438,7 @@ try {
   // ---- Who is calling
   await check("a missing, forged, expired or changed token is a 401 for every tool, and does nothing", async () => {
     const [head, , signature] = KIM.split(".");
-    const raised = `${head}.${Buffer.from(JSON.stringify({ iss: "unikon-check", aud: "temper", exp: 9_999_999_999, sub: "kim", roles: ["owner", "admin"] })).toString("base64url")}.${signature}`;
+    const raised = `${head}.${Buffer.from(JSON.stringify({ iss: "unikon-check", aud: "temper", tenant: "lab", exp: 9_999_999_999, sub: "kim", roles: ["owner", "admin"] })).toString("base64url")}.${signature}`;
     tokens.push(raised);
     const { automatons } = (await direct("/status")).json;
     for (const [what, token] of [["missing", ""], ["forged", FORGED], ["expired", EXPIRED], ["changed", raised], ["nonsense", "x"]]) {
@@ -541,7 +541,7 @@ try {
     assert.deepEqual(now.pages.map((p) => [p.name, p.title, p.kind, p.version]), [["clock", "Wall clöck & more", "widget", clock.interface], ["settings", "", "page", settings.interface]]);
     assert.equal(now.page, own.page);
     assert.equal(now.interface, own.interface);
-    assert.equal(await (await fetch(`${NODE}/automatons/shop/surfaces/clock`)).text(), "<b>tick</b>");
+    assert.equal(await (await fetch(`${NODE}/tenants/lab/automatons/shop/surfaces/clock`)).text(), "<b>tick</b>");
     await refuses("bad_input", "set_app_interface", { app: "shop", title: "No page", files: { "index.html": "<p>" } });
     await refuses("bad_input", "set_app_interface", { app: "shop", page: "clock", kind: "dialog", files: { "index.html": "<p>" } });
   });
@@ -692,7 +692,7 @@ try {
       let hook = await does("set_app_hook", { app: "inbox", hook: "orders" });
       const made = hook.secret;
       assert.match(made, /^[0-9a-f]{64}$/);
-      assert.deepEqual([hook.key, hook.replaced, hook.path], ["signing_key", false, "/hooks/inbox/orders"]);
+      assert.deepEqual([hook.key, hook.replaced, hook.path], ["signing_key", false, "/tenants/lab/apps/inbox/hooks/orders"]);
       assert.equal(await knock(made, "first"), 200);
       assert.equal(await knock("guess", "no"), 401);
       const given = `whsec_${crypto.randomBytes(12).toString("hex")}`;

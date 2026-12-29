@@ -32,7 +32,7 @@ priv fn prove_by_real_runs(
     let known = Real {
         messages: Map.new(),
         wanted: carried_far(app),
-        open: app.statements.any { s => s.decide is .Permit && s.who is .CallerApp },
+        open: app.statements.any { s => s.decide is .Permit && s.who is .CallerApp | .CallerAppAnywhere },
     }
     let involved = senders_to(app, [c.record_name.clone() for c in broken])
     let again = involved.clone()

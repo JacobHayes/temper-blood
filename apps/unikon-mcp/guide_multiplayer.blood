@@ -11,16 +11,16 @@ A move is one transaction. With Postgres each node hears of it through `LISTEN/N
 
 ## The socket
 
-`temper-blood-gateway` serves the page at `/apps/<app>/ui/` and the socket beside it. Someone who is not signed in gets a guest's token. That is a person without roles, so `permit person` is what guests may do. Keep the token in `localStorage` and pass it as `token`, or a guest who reloads is someone new.
+`temper-blood-gateway` serves the page at `/tenants/<tenant>/apps/<app>/ui/` and the socket beside it. Someone who is not signed in gets a guest's token. That is a person without roles, so `permit person` is what guests may do. Keep the token in `localStorage` and pass it as `token`, or a guest who reloads is someone new.
 
 ```js live.mjs
-export async function follow(app, record, id, { origin = location.origin, token, onRecord, onSignal, onVersion, onRefusal }) {
-  if (!token) token = (await (await fetch(`${origin}/apps/${app}/auth/guest`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json()).token;
+export async function follow(tenant, app, record, id, { origin = location.origin, token, onRecord, onSignal, onVersion, onRefusal }) {
+  if (!token) token = (await (await fetch(`${origin}/tenants/${tenant}/apps/${app}/auth/guest`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json()).token;
   let socket, position = 0, closed = false, wait = 250;
   const waiting = new Map();
   const send = (message) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
   const open = () => {
-    socket = new WebSocket(`${origin.replace(/^http/, "ws")}/apps/${app}/ws/${record}/${encodeURIComponent(id)}?token=${token}`);
+    socket = new WebSocket(`${origin.replace(/^http/, "ws")}/tenants/${tenant}/apps/${app}/ws/${record}/${encodeURIComponent(id)}?token=${token}`);
     socket.onopen = () => { wait = 250; for (const message of waiting.values()) send(message); };
     socket.onmessage = ({ data }) => {
       const m = JSON.parse(data);

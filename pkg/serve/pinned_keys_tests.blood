@@ -2,7 +2,7 @@
 namespace temper_serve
 
 priv fn pinned_key(mut e: Engine, status: u64, app: str, version: u64, key: str, pin: str, by: str = OWNER) -> str needs { Outside, std.test.Asserts } {
-    ask_plain(mut e, status, "POST /apps/$app/vault/probe_token", "$by\r\nX-Temper-Vault-Version: $version\r\nX-Temper-Vault-For: $pin", key)
+    ask_plain(mut e, status, "POST /tenants/t1/apps/$app/vault/probe_token", "$by\r\nX-Temper-Vault-Version: $version\r\nX-Temper-Vault-For: $pin", key)
 }
 
 /// How many calls a new probe of `watchloop` sends out.
@@ -18,7 +18,7 @@ test "a key that is pinned is used for what it was pinned to alone, whatever a l
         set_clock()
         let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?
         defer Engine.close(move a)
-        assert a.admit(INBOX).status == 200 && a.admit(source).status == 200
+        assert a.admit("t1", INBOX).status == 200 && a.admit("t1", source).status == 200
         for id in ["x", "y", "z"] { file(mut a, id, "one", 1) }
 
         // A pin names a place to send to, a route with the module that checks it, or the webhooks.
@@ -30,19 +30,19 @@ test "a key that is pinned is used for what it was pinned to alone, whatever a l
 
         let _ = pinned_key(mut a, 200, "inbox", 0, "first", "ingress:carrier#dd44")
         assert knock(mut a, "first", "x") == 200
-        let listed = ask_plain(mut a, 200, "GET /automatons/inbox/vault", OWNER)
+        let listed = ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/vault", OWNER)
         assert has(listed, ["\"for\":\"ingress:carrier#dd44\""]) && !listed.contains("first")
 
         // A version that would take it by another route, or check it by another module, is not admitted.
         let moved = edited(INBOX, "secrets: [\"spare\"]", "secrets: [\"probe_token\"]")
-        assert a.evolve("inbox", 1, moved, owner()).status == 422
-        assert a.evolve("inbox", 1, edited(INBOX, "source_hash: \"dd44\"", "source_hash: \"dd45\""), owner()).status == 422
+        assert a.evolve(t1("inbox"), 1, moved, owner()).status == 422
+        assert a.evolve(t1("inbox"), 1, edited(INBOX, "source_hash: \"dd44\"", "source_hash: \"dd45\""), owner()).status == 422
         // One that is pinned to something else is as good as not there, and whoever sets it again says what for.
         let _ = pinned_key(mut a, 200, "inbox", 1, "first", "ingress:keyless#dd44")
         assert knock(mut a, "first", "y") == 401
         let _ = pinned_key(mut a, 200, "inbox", 2, "first", "ingress:carrier#dd44, ingress:keyless#dd44")
         assert knock(mut a, "first", "y") == 200
-        assert a.evolve("inbox", 1, moved, owner()).status == 200
+        assert a.evolve(t1("inbox"), 1, moved, owner()).status == 200
 
         // An egress gets it if that is where it was pinned to go, by the automaton's own word for the place.
         let _ = pinned_key(mut a, 200, "watchloop", 0, "one", "https://other.example.com")

@@ -102,7 +102,7 @@ priv fn tenants_hold(mut a: Engine, mut b: Engine, source: str) -> str needs { O
     assert is_hex_id(app) && member(ask_run(mut b, 200, "", "POST /apps", with_key(ada, "make"), "{\"readable_name\":\"Album\"}").body, "app") == app
     let _ = ask_run(mut b, 409, "name_taken", "POST /apps", with_key(ada, "again"), "{\"readable_name\":\"Album\"}")
     let _ = ask_run(mut b, 404, "no_bundle", "GET /apps/$app/openapi.json", ada)
-    assert has(ask_run(mut b, 200, "", "GET /status/$app", runners_word()).body, ["\"state\":\"not_ready\"", "\"tenant\":\"$us\"", "\"readable_name\":\"Album\"", "\"bundle\":null"])
+    assert has(ask_run(mut b, 200, "", "GET /tenants/$us/status/$app", runners_word()).body, ["\"state\":\"not_ready\"", "\"tenant\":\"$us\"", "\"readable_name\":\"Album\"", "\"bundle\":null"])
 
     // ---- Its versions come as bundles.
     let digest = bundle_digest(bytes(source))
@@ -132,9 +132,9 @@ priv fn tenants_hold(mut a: Engine, mut b: Engine, source: str) -> str needs { O
     let _ = ask_run(mut a, 200, "", memo, with_key(ada, "m"), "{\"text\":\"x\"}")
     let read = ask_run(mut b, 200, "", "GET /apps/$app/tdata/Memo('m')", ada)
     assert has(read.body, ["\"position\":0,", "\"first_event_via\":\"request\"", "\"first_event_by\":\"${temper_sqldb.person_hash("https://$ours.example", "ada")}\""])
-    let _ = ask_run(mut b, 403, "names_another_tenant", "GET /apps/$app/tdata/Memo('m')", tenants_word(theirs, "ada"))
-    let _ = ask_run(mut b, 403, "names_another_tenant", "POST /api/authorize", tenants_word(theirs, "ada"), "{\"app\":\"$app\",\"moves\":[]}")
-    let _ = ask_run(mut b, 404, "", "GET /tenants/$them/apps/$app/tdata/Memo('m')", ada)
+    let _ = ask_run(mut b, 403, "names_another_tenant", "GET /tenants/$us/apps/$app/tdata/Memo('m')", tenants_word(theirs, "ada"))
+    let _ = ask_run(mut b, 404, "no_such", "POST /api/authorize", tenants_word(theirs, "ada"), "{\"app\":\"$app\",\"moves\":[]}")
+    let _ = ask_run(mut b, 403, "names_another_tenant", "GET /tenants/$them/apps/$app/tdata/Memo('m')", ada)
     let _ = ask_run(mut b, 200, "", "GET /tenants/$us/apps/$app/tdata/Memo('m')", ada)
     let other = member(ask_run(mut a, 200, "", "POST /apps", with_key(ada, "other"), "{\"readable_name\":\"Other\"}").body, "app")
     let _ = ask_run(mut a, 200, "", "POST /tenants/$us/issuers", runners_word(), bind_body("one$run", ",\"app\":\"$app\""))
@@ -147,10 +147,10 @@ priv fn tenants_hold(mut a: Engine, mut b: Engine, source: str) -> str needs { O
     // ---- It is stopped, served again, and gone.
     let _ = ask_run(mut a, 403, "not_allowed", "POST /tenants/$us/apps/$app/hold", ada, "{}")
     assert has(ask_run(mut a, 200, "", "POST /tenants/$us/apps/$app/hold", runners_word(), "{}").body, ["\"position\":"])
-    assert has(ask_run(mut b, 200, "", "GET /status/$app", runners_word()).body, ["\"state\":\"ready\"", "\"held\":true"])
+    assert has(ask_run(mut b, 200, "", "GET /tenants/$us/status/$app", runners_word()).body, ["\"state\":\"ready\"", "\"held\":true"])
     let _ = ask_run(mut b, 200, "", "GET /apps/$app/tdata/Memo('m')", ada)
     let _ = ask_run(mut b, 200, "", "POST /tenants/$us/apps/$app/serve", runners_word(), "{}")
-    assert has(ask_run(mut a, 200, "", "GET /status/$app", runners_word()).body, ["\"held\":false"])
+    assert has(ask_run(mut a, 200, "", "GET /tenants/$us/status/$app", runners_word()).body, ["\"held\":false"])
     assert has(ask_run(mut a, 200, "", "DELETE /tenants/$us/apps/$app", ada).body, ["\"position\":", "\"chain_head\":\""])
     for line in ["GET /apps/$app/openapi.json", "GET /apps/$app/tdata/Memo('m')", "DELETE /tenants/$us/apps/$app"] { let _ = ask_run(mut b, 410, "gone", line, ada) }
     app
@@ -249,9 +249,9 @@ test "an address takes one file of one record for five minutes, from the page it
         set_clock()
         let e = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?
         defer Engine.close(move e)
-        let admitted = e.admit(source)
+        let admitted = e.admit("t1", source)
         std.test.assert_eq("${admitted.body}", admitted.status, 200)
-        for id in ["p", "q"] { assert web(mut e, Gate {}, sent("POST /apps/album/Photo('$id')/App.open", STAFF, "{\"title\":\"sea\"}")).status == 200 }
+        for id in ["p", "q"] { assert web(mut e, Gate {}, sent("POST /tenants/t1/apps/album/Photo('$id')/App.open", STAFF, "{\"title\":\"sea\"}")).status == 200 }
 
         let page = "https://page.example"
         let given = web(mut e, Gate {}, sent("POST ${picture_of("p")}", STAFF, "{\"origin\":\"$page\"}"))
@@ -262,8 +262,8 @@ test "an address takes one file of one record for five minutes, from the page it
 
         // It is for this file and nothing else.
         for (line, with) in [
-            ("PUT ${picture_of("q")}", pass.clone()), ("GET ${picture_of("p")}", pass.clone()), ("GET /apps/album/tdata/Photo('p')", pass.clone()),
-            ("PUT ${picture_of("p")}", "Authorization: $bearer\r\nIdempotency-Key: other"), ("POST /apps/album/tdata/Photo('p')/App.shut", pass.clone()),
+            ("PUT ${picture_of("q")}", pass.clone()), ("GET ${picture_of("p")}", pass.clone()), ("GET /tenants/t1/apps/album/tdata/Photo('p')", pass.clone()),
+            ("PUT ${picture_of("p")}", "Authorization: $bearer\r\nIdempotency-Key: other"), ("POST /tenants/t1/apps/album/tdata/Photo('p')/App.shut", pass.clone()),
         ] {
             let got = web(mut e, Gate {}, sent(line, with, "{}"))
             std.test.assert_eq("${got.body} to $line", got.status, 403)
@@ -288,7 +288,7 @@ test "an address takes one file of one record for five minutes, from the page it
         assert changed.status == 409 && has(changed.body, ["\"code\":\"key_conflict\""])
 
         // Nobody gets one for what holds no file, or with an input that is the file. The move is judged when the file comes.
-        let memo = web(mut e, Gate {}, sent("POST /apps/album/tdata/Memo('m')/$$value", STAFF, "{}"))
+        let memo = web(mut e, Gate {}, sent("POST /tenants/t1/apps/album/tdata/Memo('m')/$$value", STAFF, "{}"))
         assert memo.status == 404 && has(memo.body, ["\"code\":\"no_upload_route\""])
         for odd in ["[]", "{\"origin\":\"page\"}", "{\"origin\":\"https://page.example/\"}", "{\"input\":[]}", "{\"input\":{\"picture\":\"x\"}}"] {
             let got = web(mut e, Gate {}, sent("POST ${picture_of("p")}", STAFF, odd))
@@ -313,22 +313,22 @@ test "a search of every field finds nothing in one that its reader may not read"
             let e = node("a", at, dir.join("sql")?)?
             defer Engine.close(move e)
             forget(at, ["inbox"])?
-            let admitted = e.admit(INBOX)
+            let admitted = e.admit("t1", INBOX)
             std.test.assert_eq("${admitted.body}", admitted.status, 200)
             for (id, label) in [("a", "Red Kite"), ("b", "blue")] {
-                assert web(mut e, Gate {}, sent("POST /apps/inbox/Parcel('$id')/App.file", STAFF, "{\"label\":\"$label\",\"weight\":1,\"tags\":[],\"secret\":\"s-$id\"}")).status == 200
+                assert web(mut e, Gate {}, sent("POST /tenants/t1/apps/inbox/Parcel('$id')/App.file", STAFF, "{\"label\":\"$label\",\"weight\":1,\"tags\":[],\"secret\":\"s-$id\"}")).status == 200
             }
             let person = "X-Caller-Person: ann"
             for (who, text, found) in [(STAFF.clone(), "S-B", "b"), (person.clone(), "S-B", ""), (person.clone(), "red k", "a"), (STAFF.clone(), "E", "a b"), (person.clone(), "%", "")] {
                 let query = "$$filter=contains(*,'${text.replace("%", "%25").replace(" ", "%20")}')&$$orderby=label%20desc"
-                let got = web(mut e, Gate {}, sent("GET /apps/inbox/tdata/Parcel?$query", who, ""))
+                let got = web(mut e, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel?$query", who, ""))
                 std.test.assert_eq("${got.body}", got.status, 200)
                 let ids = [id.clone() for id in ["a", "b"] if got.body.contains("\"id\":\"$id\"")]
                 std.test.assert_eq("$text for $who", std.text.join(ids, " "), found)
             }
             // One field is searched whatever its case too, and to someone who may not read it no search says anything of it.
-            assert has(web(mut e, Gate {}, sent("GET /apps/inbox/tdata/Parcel?$$filter=contains(label,'KITE')", person, "")).body, ["\"id\":\"a\""])
-            assert has(web(mut e, Gate {}, sent("GET /apps/inbox/tdata/Parcel?$$filter=contains(secret,'s-')", person, "")).body, ["\"count\":0", "\"rows\":[]"])
+            assert has(web(mut e, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel?$$filter=contains(label,'KITE')", person, "")).body, ["\"id\":\"a\""])
+            assert has(web(mut e, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel?$$filter=contains(secret,'s-')", person, "")).body, ["\"count\":0", "\"rows\":[]"])
             forget(at, ["inbox"])?
         }
     }

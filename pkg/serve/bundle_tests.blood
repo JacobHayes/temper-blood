@@ -27,19 +27,19 @@ test "an automaton that comes with a module's source is deployed once that is bu
         let runner: temper_modules.RunnerConfig = .Process { cmd: ["node", RUNNER], wasm_dir: at.clone(), timeout_ms: MODULE_MS, max_output_bytes: BODY_MAX, compiler: .Some(compiler.clone()) }
         let edges = Edges { wasm_dir: at.clone(), compiler: .Some(compiler.clone()), ..Edges.none() }
 
-        let open = Line { text: sent("POST /apps/orders/Order/o1/open", OWNER, "{\"word\":\"seaweed\"}") }
-        let evolve = sent("POST /apps/orders/evolve", OWNER, std.json.encode(EvolveBody { base_version: 1, source: source.replace("An order needs a word.", "An order wants a word.") }))
+        let open = Line { text: sent("POST /tenants/t1/apps/orders/Order/o1/open", OWNER, "{\"word\":\"seaweed\"}") }
+        let evolve = sent("POST /tenants/t1/apps/orders/evolve", OWNER, std.json.encode(EvolveBody { base_version: 1, source: source.replace("An order needs a word.", "An order wants a word.") }))
         let heard = converse(dir.join("one")?, move edges, runner, [
-            Line { text: sent("POST /apps", OWNER, source) }
-            deploying("/apps", source, "letters.blood", "broken")
-            deploying("/apps", source, "letters.blood", "namespace module")
+            Line { text: sent("POST /tenants/t1/apps", OWNER, source) }
+            deploying("/tenants/t1/apps", source, "letters.blood", "broken")
+            deploying("/tenants/t1/apps", source, "letters.blood", "namespace module")
             open
             read_order("o1", "\"stage\":\"Counted\"")
             // The next version keeps the source it does not send again.
             Line { text: evolve }
-            Line { text: sent("POST /apps/orders/Order/o2/open", OWNER, "{\"word\":\"kelp\"}") }
+            Line { text: sent("POST /tenants/t1/apps/orders/Order/o2/open", OWNER, "{\"word\":\"kelp\"}") }
             read_order("o2", "\"stage\":\"Counted\"")
-            deploying("/apps/orders/evolve", source, "letters.blood", "broken")
+            deploying("/tenants/t1/apps/orders/evolve", source, "letters.blood", "broken")
         ])?
         assert has(heard[0], ["HTTP/1.1 422 ", "did not come with the automaton"])
         assert has(heard[1], ["HTTP/1.1 422 ", "module.blood:1: nonsense"])

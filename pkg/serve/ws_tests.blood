@@ -75,10 +75,10 @@ priv fn read_bearer(line: str, headers: str) -> str {
 }
 
 test "the query's token counts on a socket's path alone, and after a header" {
-    assert read_bearer("GET /apps/w/ws?x=1&token=a%2Eb", "") == "Bearer a.b"
-    assert read_bearer("GET /tenants/t/automatons/w/ws?token=a", "") == "Bearer a"
-    assert read_bearer("GET /apps/w/ws?token=a", "Authorization: Bearer b") == "Bearer b"
-    for line in ["GET /apps/w/ws", "GET /apps/w/stream?token=a", "GET /apps/w/Probe/ws?token=a", "POST /apps/w/Probe/p/ws?token=a", "GET /ws?token=a"] { assert read_bearer(line, "") == "none" }
+    assert read_bearer("GET /tenants/t1/apps/w/ws?x=1&token=a%2Eb", "") == "Bearer a.b"
+    assert read_bearer("GET /tenants/t1/automatons/w/ws?token=a", "") == "Bearer a"
+    assert read_bearer("GET /tenants/t1/apps/w/ws?token=a", "Authorization: Bearer b") == "Bearer b"
+    for line in ["GET /tenants/t1/apps/w/ws", "GET /tenants/t1/apps/w/stream?token=a", "GET /tenants/t1/apps/w/Probe/ws?token=a", "POST /tenants/t1/apps/w/Probe/p/ws?token=a", "GET /ws?token=a"] { assert read_bearer(line, "") == "none" }
 }
 
 // ---- On a real connection
@@ -90,7 +90,7 @@ priv fn upgrade_by(claims: str, secret: str) -> str { "$UPGRADE\r\nAuthorization
 
 /// Send a request to the socket's path of `inbox`, and give back the connection and what came of it.
 priv fn knock_for(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, headers: str, want: str) -> str needs { Outside } fails { std.sys.IoError } {
-    send_text(client, sent("GET /apps/inbox/ws", headers, ""))?
+    send_text(client, sent("GET /tenants/t1/apps/inbox/ws", headers, ""))?
     hear_text(mut s, jobs, done, client, want)?
 }
 
@@ -121,7 +121,7 @@ test "a socket is for those who may read, hears of moves and versions, and is le
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        assert server.engine.admit(INBOX).status == 200
+        assert server.engine.admit("t1", INBOX).status == 200
         let staff = "\"sub\":\"kim\",\"groups\":[\"staff\"]"
 
         // One connection asks for all of these, so none of them was upgraded.
@@ -147,17 +147,17 @@ test "a socket is for those who may read, hears of moves and versions, and is le
         // A named page that is put there or taken away is told with the versions of them all, and the automaton's is the same.
         let rita = Caller { person: .Some("rita"), roles: ["owner"] }
         assert has(opened, ["\"surface_version\":0,\"pages\":[]}"])
-        assert server.engine.put_page("inbox", temper_sqldb.PageNote { name: "clock", kind: .Widget }, bytes("<p>"), .None, rita).status == 200
+        assert server.engine.put_page(t1("inbox"), temper_sqldb.PageNote { name: "clock", kind: .Widget }, bytes("<p>"), .None, rita).status == 200
         assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["{\"type\":\"EVOLVED\",\"app\":\"inbox\",\"version\":1,", "\"surface_version\":0,\"pages\":[{\"name\":\"clock\",\"version\":1}]}"])
-        assert server.engine.put_page("inbox", temper_sqldb.PageNote { name: "about" }, bytes("<p>"), .None, rita).status == 200
+        assert server.engine.put_page(t1("inbox"), temper_sqldb.PageNote { name: "about" }, bytes("<p>"), .None, rita).status == 200
         assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["\"pages\":[{\"name\":\"about\",\"version\":2},{\"name\":\"clock\",\"version\":1}]}"])
-        assert server.engine.drop_page("inbox", "clock", rita).status == 200
+        assert server.engine.drop_page(t1("inbox"), "clock", rita).status == 200
         assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["\"pages\":[{\"name\":\"about\",\"version\":2}]}"])
         let _ = hear_text(mut server, jobs, done, other, "\"version\":2}]}")?
 
         // A version that lets only staff read parcels: they hear of it, and lee's socket is closed.
         let v2 = edited(INBOX, "permit person on Parcel read", "permit role(owner) on Parcel read")
-        assert server.engine.evolve("inbox", 1, v2, Caller { person: .Some("rita"), roles: ["owner"] }).status == 200
+        assert server.engine.evolve(t1("inbox"), 1, v2, Caller { person: .Some("rita"), roles: ["owner"] }).status == 200
         assert has(hear_text(mut server, jobs, done, client, "\"EVOLVED\"")?, ["{\"type\":\"EVOLVED\""])
         assert has(hear_text(mut server, jobs, done, other, "Not allowed any more")?, ["Not allowed any more"])
 

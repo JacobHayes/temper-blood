@@ -2,12 +2,15 @@
 /// does is decided in `temper_sqldb`.
 namespace temper_serve
 
-/// A record of an automaton. Its name is `<app>:<record>:<id>`. An automaton and a record type are named by
+/// A record of an automaton. Its name is `<tenant>/<app>:<record>:<id>`. An automaton and a record type are named by
 /// identifiers, so only the id can hold a colon.
 @derive(Eq, Show)
-pub struct Place { pub app: str, pub record: str, pub id: str }
+pub struct Place { pub app: temper_sqldb.Address, pub record: str, pub id: str }
 
-pub fn Place.name(p: Place) -> str { "${p.app}:${p.record}:${p.id}" }
+pub fn Place.name(p: Place) -> str { "${p.app.text()}:${p.record}:${p.id}" }
+
+/// The automaton of `tenant` that is called this there.
+fn addressed(tenant: str, name: str) -> temper_sqldb.Address { temper_sqldb.Address { tenant: tenant.clone(), name: name.clone() } }
 
 /// Postgres takes no index entry over 2,704 bytes, and an id shares its entries with other names.
 priv const ID_MAX: u64 = 1_024
@@ -30,12 +33,16 @@ pub struct Caller {
     pub only_roles: Option<Vec<str>> = .None,
     /// The automatons their token holds them to, if it names them. No other is theirs to ask about.
     pub only_automatons: Option<Vec<str>> = .None,
+    /// The tenant that their token is of, or "" for somebody who brings none. They ask about its automatons and about those
+    /// of the system tenant, which are there for everyone.
+    pub tenant: str = "",
+    /// Whether they look after the whole install: every tenant's automatons are theirs to ask about, and the roles that
+    /// their token gives them count in each.
+    pub everywhere: bool = false,
     /// The moves their token holds them to, if it names them. They ask for no other, and change no automaton itself.
     pub only_moves: Option<Vec<str>> = .None,
     /// The field of a record that has to name them for their token to be good, if it names one.
     pub held_in: Option<str> = .None,
-    /// The field of a record that holds the automatons their token is for, if it names one.
-    pub automatons_in: Option<str> = .None,
     /// Whether the automaton they ask is for the people on a list alone, and they are not on it.
     pub outside: bool = false,
     /// Who else has to be allowed what this caller is shown. Only a read has any.
@@ -50,9 +57,39 @@ pub struct Caller {
     pub came_as: str = "",
 }
 
-/// Whether the caller's token lets them ask about this automaton, and that of everyone they read for.
-pub fn Caller.reaches(c: Caller, app: str) -> bool {
-    (if c.only_automatons is .Some(names) { names.contains(app) } else { true }) && c.also.all { other => other.reaches(app) }
+/// Whether the caller's token lets them ask about this automaton, and that of everyone they read for. It names each as an
+/// automaton of its tenant would: `lunch`, or `system/lunch`.
+pub fn Caller.reaches(c: Caller, app: temper_sqldb.Address) -> bool {
+    (if c.only_automatons is .Some(names) { names.any({ said => c.means(said, app) }) } else { true }) && c.also.all { other => other.reaches(app) }
+}
+
+/// Whether `said` in the caller's token is this automaton.
+priv fn Caller.means(c: Caller, said: str, app: temper_sqldb.Address) -> bool {
+    temper_sqldb.meant_in(if c.tenant.is_empty() { app.tenant } else { c.tenant }, said) == .Some(app.clone())
+}
+
+/// Whether the caller's token lets them ask about the automatons of `tenant`, and that of everyone they read for. Those of
+/// the system tenant are there for all of them, and their policies say what for.
+pub fn Caller.is_let_into(c: Caller, tenant: str) -> bool {
+    (c.is_platform || c.everywhere || c.tenant.is_empty() || c.tenant == tenant || tenant == temper_sqldb.SYSTEM) && c.also.all { other => other.is_let_into(tenant) }
+}
+
+/// The caller as this automaton takes them. What a token says of roles and groups it says for the automatons of its own
+/// tenant: in one of the system tenant a caller of another holds what they are granted there, and nothing else.
+pub fn Caller.before(c: Caller, app: temper_sqldb.Address) -> Caller {
+    let out = c.clone()
+    if !c.everywhere && !c.tenant.is_empty() && c.tenant != app.tenant { out.roles = []; out.groups = [] }
+    if c.only_moves is .Some(named) {
+        let here: Vec<str> = []
+        for one in named {
+            let parts = one.split("/")
+            let last = parts.len() - 1
+            if c.means(std.text.join(parts.slice(0, last), "/"), app) { here.push("${app.name}/${parts[last]}") }
+        }
+        out.only_moves = .Some(here)
+    }
+    out.also = [other.before(app) for other in c.also]
+    out
 }
 
 /// Those this caller reads for besides themselves.
@@ -93,7 +130,7 @@ pub enum Command {
     Hook { route: str, move_name: str, req_id: Option<str>, inputs: str },
     /// Make the move that record `sender` of the automaton `from_app` asks for, or is heard to have made. `key` is
     /// the message's own, `hops` is through how many subscriptions it came about, and `origin` who began what led to it.
-    Arrive { from_app: str, sender: str, key: str, move_name: str, inputs: str, hops: u64 = 0, origin: temper_ir.Origin = temper_ir.Origin {} },
+    Arrive { from_app: temper_sqldb.Address, sender: str, key: str, move_name: str, inputs: str, hops: u64 = 0, origin: temper_ir.Origin = temper_ir.Origin {} },
     /// With `brief`, what the record waits for is left out.
     Read { caller: Caller, brief: bool = false },
     /// The whole log, oldest first.

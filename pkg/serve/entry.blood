@@ -3,11 +3,11 @@ namespace temper_serve
 
 /// A request that goes on. `app` is the automaton it is about, if it is about one, and `until_ms` when the token it came
 /// with ends.
-pub struct Entry { pub call: Call, pub app: str, pub until_ms: Option<u64> }
+pub struct Entry { pub call: Call, pub app: Option<temper_sqldb.Address>, pub until_ms: Option<u64> }
 
 /// The answer to a request that does not.
 @derive(Eq, Show)
-pub struct NoEntry { pub answer: Answer, pub app: str = "" }
+pub struct NoEntry { pub answer: Answer, pub app: Option<temper_sqldb.Address> = .None }
 
 /// Let a request in, or say why not. Nothing is done for it yet.
 pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: u64) -> Entry needs { Outside } fails { NoEntry } {
@@ -26,38 +26,49 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
         who = match gate.check(r, now_ms, known) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
     }
     // A token that a record stands behind is as good as that record says now.
-    who = match e.delegated(who) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+    who.caller = match e.delegated(who.caller) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+    who.caller.everywhere = who.may_install(gate, now_ms)
     let named = named_in(r.path)
-    let app: str = named.app.clone() ?? ""
+    let app: Option<temper_sqldb.Address> = .None
     let row: Option<temper_sqldb.Automaton> = .None
-    if named.app.is_some() { row = match e.out_of_reach(who, named, app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } } }
+    if named.tenant.is_some() || named.app.is_some() {
+        let tenant = match tenant_meant(named.tenant, who.caller) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+        if named.app is .Some(name) {
+            let its = addressed(tenant, name)
+            row = match e.out_of_reach(who, its) { .Ok(found) => found.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+            app = .Some(its)
+        }
+    }
     // A private automaton is not there for a caller it has no permit for. They get the answer that is given where there
     // is none of the name, at the place where that would be found out, and no answer names its bundle. One whose token
     // reaches a tenant's automatons alone was told so above. A hook's sender is known by its signature alone.
     let is_asked = who.reach.is_none() && !named.is_hook
     let hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
-    let call = match route_as(r, query, who.caller, who.reach) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app: if hidden { "" } else { app } } }
+    let call = match route_as(r, query, who.caller, who.reach) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app: if hidden { .None } else { app } } }
     if call is .Authorize { asked, .. } {
         // This path names no automaton. The body does.
-        app = asked.app.clone()
-        row = match e.out_of_reach(who, Named {}, app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
+        app = .Some(asked.app.clone())
+        row = match e.out_of_reach(who, asked.app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
         hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
     }
     // A socket that brings no token is turned away before anyone looks for its automaton.
     let is_turned_away = call is .Socket { has_token, .. } && !has_token && gate.takes_tokens()
-    if hidden && !is_turned_away { fail NoEntry { answer: no_automaton(app) } }
+    if hidden && !is_turned_away && app is .Some(its) { fail NoEntry { answer: no_automaton(its) } }
     // Nor does an answer to a private automaton's hook, whose sender may be anyone. Retired, it has no hooks to say so of.
     if named.is_hook && row is .Some(its) && its.is_private {
-        if its.deleted { fail NoEntry { answer: no_automaton(app) } }
-        app = ""
+        if its.deleted { fail NoEntry { answer: no_automaton(its.at()) } }
+        app = .None
     }
-    if hidden { app = "" }
+    if hidden { app = .None }
     // They tell of every tenant's automatons.
     if gate.platform.is_some() && !who.caller.is_platform && call is .Health { .. } | .Status { .. } { fail NoEntry { answer: only_platform() } }
     if pass is .Some(its) { call = match only_upload(its, call) { .Ok(only) => only.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app } } }
-    if gate.creators is .Some(creators) && e.makes_new(call, app)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
-    // A new automaton has no name in the path. A token that is for some automatons alone makes one of those, and no other.
-    if who.caller.only_automatons.is_some() && made_by(call) is .Some(name) && !who.caller.reaches(name) { fail NoEntry { answer: held_elsewhere(), app } }
+    if gate.creators is .Some(creators) && e.makes_new(call)? && !who.may_make(creators, now_ms) { fail NoEntry { answer: coded(403, "not_allowed", "this caller deploys no new automatons here"), app } }
+    if made_by(call) is .Some(made) {
+        if !who.caller.may_make_in(made.tenant) { fail NoEntry { answer: if made.tenant == temper_sqldb.SYSTEM { coded(403, "not_allowed", "only whoever looks after this install makes an automaton of the system tenant") } else { coded(403, "names_another_tenant", "this token is for another tenant's automatons") }, app } }
+        // A new automaton has no name in the path. A token that is for some automatons alone makes one of those, and no other.
+        if !who.caller.reaches(made) { fail NoEntry { answer: held_elsewhere(), app } }
+    }
     // One that is for some moves alone makes none at all.
     if who.caller.only_moves.is_some() && made_by(call).is_some() { fail NoEntry { answer: coded(403, "not_allowed", "this token is for some moves alone, and deploys no automaton"), app } }
     Entry { call, app, until_ms: who.until_ms }
@@ -65,11 +76,11 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
 
 /// Whether a request would make an automaton that is not there yet, by whichever path. One that was made with no
 /// version is not there until its first bundle is.
-priv fn Engine.makes_new(mut e: Engine, call: Call, app: str) -> bool needs { Outside } fails { NoEntry } {
+priv fn Engine.makes_new(mut e: Engine, call: Call) -> bool needs { Outside } fails { NoEntry } {
     match call {
         .Admit { .. } | .Replicate { .. } | .Platform { work: .Make { .. }, .. } => true,
-        .Bundle { .. } => {
-            let row = e.stores.standing(app) catch { why => fail NoEntry { answer: e.answer_for(app, why), app: app.clone() } }
+        .Bundle { app, .. } => {
+            let row = e.stores.standing(app) catch { why => fail NoEntry { answer: e.answer_for(app, why), app: .Some(app.clone()) } }
             row is .Some(its) && its.version == 0
         },
         _ => false,
@@ -85,13 +96,13 @@ priv fn Admitted.may_make(who: Admitted, creators: Vec<temper_ir.Who>, now_ms: u
     creators.any { named => temper_policy.who_permits(named, ctx) }
 }
 
-/// The name of the automaton that a request would make, if it would make one. A source that can't be read makes none, and
-/// one that is made for a tenant has a name that nobody chose.
-priv fn made_by(call: Call) -> Option<str> {
+/// The automaton that a request would make, if it would make one. A source that can't be read makes none, and one that is
+/// made for a tenant has a name that nobody chose.
+priv fn made_by(call: Call) -> Option<temper_sqldb.Address> {
     match call {
-        .Admit { source, .. } => .Some(temper_parse.parse_spec(source, 1).ok()?.name),
-        .Replicate { new_name, .. } => .Some(new_name.clone()),
-        .Platform { work: .Make { .. }, .. } => .Some(""),
+        .Admit { source, tenant, .. } => .Some(addressed(tenant, temper_parse.parse_spec(source, 1).ok()?.name)),
+        .Replicate { app, new_name, tenant, .. } => .Some(addressed(tenant ?? app.tenant, new_name)),
+        .Platform { work: .Make { tenant, .. }, .. } => .Some(addressed(tenant, "")),
         _ => .None,
     }
 }

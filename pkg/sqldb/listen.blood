@@ -5,10 +5,10 @@
 /// now and then.
 namespace temper_sqldb
 
-/// `<automaton>:<record>:<id>:<seq>`, for each record that a transaction moved.
+/// `<tenant>/<automaton>:<record>:<id>:<seq>`, for each record that a transaction moved.
 priv const MOVED: str = "temper_events"
 
-/// `<automaton>:<version>:<surface version>`, for each automaton that was deployed, changed, retired or given a page, or had a named page put there or taken away.
+/// `<tenant>/<automaton>:<version>:<surface version>`, for each automaton that was deployed, changed, retired or given a page, or had a named page put there or taken away.
 priv const EVOLVED: str = "temper_evolved"
 
 /// Tell the listeners of `channel`, if the transaction commits. An id has at most 1,024 bytes and Postgres takes 8,000.
@@ -24,7 +24,7 @@ priv fn announce(channel: str, word: str) -> SqlQuery {
 
 /// Something that another connection did. `by` is the number the server gives that connection.
 @derive(Eq, Show)
-pub struct Word { pub app: str, pub evolved: bool, pub by: u32 }
+pub struct Word { pub app: Address, pub evolved: bool, pub by: u32 }
 
 /// A connection that only listens.
 pub linear struct PgListener { priv conn: pg.Conn }
@@ -54,8 +54,9 @@ pub fn PgListener.hear(mut l: PgListener, wait_ms: u64) -> Vec<Word> needs { std
     loop {
         let next = l.conn.poll_notification() catch { why => fail StoreError.Postgres(why) }
         if next is .Some(n) {
-            // An automaton's name has no colon in it.
-            let word = Word { app: n.payload.split(":")[0].clone(), evolved: n.channel == EVOLVED, by: n.pid }
+            // An address has no colon in it.
+            let .Some(app) = Address.read(n.payload.split(":")[0]) else { continue }
+            let word = Word { app, evolved: n.channel == EVOLVED, by: n.pid }
             if !words.contains(word) { words.push(word) }
             continue
         }

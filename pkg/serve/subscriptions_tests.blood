@@ -118,11 +118,11 @@ impl Card {
 }
 "#
 
-priv fn chore(id: str) -> Place { Place { app: "chores", record: "Chore", id: id.clone() } }
+priv fn chore(id: str) -> Place { Place { app: t1("chores"), record: "Chore", id: id.clone() } }
 
-priv fn board() -> Place { Place { app: "tally", record: "Board", id: "all" } }
+priv fn board() -> Place { Place { app: t1("tally"), record: "Board", id: "all" } }
 
-priv fn card(id: str) -> Place { Place { app: "tally", record: "Card", id: id.clone() } }
+priv fn card(id: str) -> Place { Place { app: t1("tally"), record: "Card", id: id.clone() } }
 
 /// The codes of what a version that was not admitted is told.
 priv fn issue_codes(answer: Answer) -> Vec<str> {
@@ -155,8 +155,8 @@ test "an automaton hears of another's moves once each and in their order, and ma
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert went(a.admit(CHORES))
-        assert went(a.admit(TALLY))
+        assert went(a.admit("t1", CHORES))
+        assert went(a.admit("t1", TALLY))
         assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"private\"}").status == 200
         assert make(mut a, chore("c2"), "add", "", "{\"title\":\"dust\",\"note\":\"private\"}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
@@ -186,10 +186,10 @@ test "a subscription is checked against the automaton it listens to, where that 
         let a = engine("a")?
         defer Engine.close(move a)
         // Nobody is there to ask yet, so it is admitted. What it says of itself is checked all the same.
-        assert turned_down(a.admit(tally_with("to: \"Board.count\"", "to: \"Board.sum\"")), ["UnknownMove"])
-        assert turned_down(a.admit(tally_with("from_seq: i64", "from_seq: String")), ["EventInput"])
-        assert turned_down(a.admit(tally_with("automaton: \"chores\", record: \"Chore\", to", "automaton: \"tally\", record: \"Card\", to")), ["SubscribesToItself"])
-        assert went(a.admit(CHORES))
+        assert turned_down(a.admit("t1", tally_with("to: \"Board.count\"", "to: \"Board.sum\"")), ["UnknownMove"])
+        assert turned_down(a.admit("t1", tally_with("from_seq: i64", "from_seq: String")), ["EventInput"])
+        assert turned_down(a.admit("t1", tally_with("automaton: \"chores\", record: \"Chore\", to", "automaton: \"tally\", record: \"Card\", to")), ["SubscribesToItself"])
+        assert went(a.admit("t1", CHORES))
 
         let cases: Vec<(str, str, str)> = [
             ("record: \"Chore\", moves", "record: \"Task\", moves", "UnknownSourceRecord"),
@@ -200,20 +200,20 @@ test "a subscription is checked against the automaton it listens to, where that 
             ("from_id: String, title: String", "from_id: String, title: String, note: String", "NotLetListen"),
         ]
         for (from, to, code) in cases {
-            let refused = a.admit(tally_with(from, to))
+            let refused = a.admit("t1", tally_with(from, to))
             assert turned_down(refused, [code.clone()])
         }
         // Without the statement that lets an automaton read a chore, nobody may listen to one.
         let b = engine("b")?
         defer Engine.close(move b)
         let closed = edited(CHORES, "@temper.statement(\"permit automaton on Chore read [phase, title]\")\n", "").replace("\"chores\"", "\"shut\"")
-        assert b.admit(closed).status == 200
-        let deaf = b.admit(TALLY.replace("automaton: \"chores\"", "automaton: \"shut\""))
+        assert b.admit("t1", closed).status == 200
+        let deaf = b.admit("t1", TALLY.replace("automaton: \"chores\"", "automaton: \"shut\""))
         assert turned_down(deaf, ["NotLetListen", "NotLetListen"])
         assert has(b.status().body, ["\"name\":\"shut\""]) && !b.status().body.contains("\"name\":\"tally\"")
 
-        assert went(a.admit(TALLY))
-        assert has(a.sheet("tally").body, ["Listens to other automatons", "automaton chores, Chore"])
+        assert went(a.admit("t1", TALLY))
+        assert has(a.sheet(t1("tally")).body, ["Listens to other automatons", "automaton chores, Chore"])
     }
 }
 
@@ -224,12 +224,13 @@ test "who listens to an automaton that its tenant does not have is told so, and 
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        let early = a.admit(TALLY)
+        let early = a.admit("t1", TALLY)
         assert went(early) && warns_of_chores(early)
-        assert went(a.admit(edited(CHORES, "on automaton deploy\")", "on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")")))
-        assert !warns_of_chores(a.admit(TALLY.replace("\"tally\"", "\"tally2\"")))
-        assert a.retire("chores", owner()).status == 200
-        let late = a.admit(TALLY.replace("\"tally\"", "\"tally3\""))
+        // One of the same name in another tenant is none that it hears.
+        assert went(a.admit("t2", CHORES)) && went(a.admit("t1", edited(CHORES, "on automaton deploy\")", "on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton delete\")")))
+        assert !warns_of_chores(a.admit("t1", TALLY.replace("\"tally\"", "\"tally2\"")))
+        assert a.retire(t1("chores"), owner()).status == 200
+        let late = a.admit("t1", TALLY.replace("\"tally\"", "\"tally3\""))
         assert went(late) && warns_of_chores(late)
     }
 }
@@ -241,18 +242,18 @@ test "a move is heard once though it is told twice, by a node that takes over fr
         defer Engine.close(move a)
         let b = engine("b")?
         defer Engine.close(move b)
-        assert went(a.admit(CHORES)) && went(a.admit(TALLY))
+        assert went(a.admit("t1", CHORES)) && went(a.admit("t1", TALLY))
         assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"\"}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         // `a` takes what is to be told, tells the first of it, and dies before it can say so.
-        let i = a.load("chores") catch { Turned { .. } => { std.test.fail_msg("no chores"); return } }
+        let i = a.load(t1("chores")) catch { Turned { .. } => { std.test.fail_msg("no chores"); return } }
         let its = a.loaded[i].admitted.clone()
         let now = a.now()
-        let taken = a.stores.claim(its, [.TellApp], 16, now.to_i64(), SEND_HOLD_MS)?
+        let taken = a.stores.claim(t1("chores"), its, [.TellApp], 16, now.to_i64(), SEND_HOLD_MS)?
         // The card hears of `add` first, and of nothing else of that chore until it has.
         assert taken.len() == 1 && taken[0].kind is .TellApp && taken[0].target == "tally" && taken[0].seq == 1
         let x = taken[0]
-        let first = a.ask(card("c1"), .Arrive { from_app: "chores", sender: x.id.clone(), key: "sent/${effect_name("chores", x)}", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: 1 })
+        let first = a.ask(card("c1"), .Arrive { from_app: t1("chores"), sender: x.id.clone(), key: "sent/${effect_name(t1("chores"), x)}", move_name: x.move_name.clone(), inputs: x.inputs.clone(), hops: 1 })
         assert first.status == 200 && has(first.body, ["\"duplicate\":false"])
 
         pass(mut b, 12_000)
@@ -270,14 +271,14 @@ test "an automaton starts and stops listening while the other goes on, which is 
         defer Engine.close(move a)
         let b = engine("b")?
         defer Engine.close(move b)
-        assert went(a.admit(CHORES))
+        assert went(a.admit("t1", CHORES))
         let version = member(a.status().body, "bundle_hash")
         assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"\"}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         pass(mut a, 2_000)
 
         // Deployed on another node than the one that makes the moves. What was done before it listened is not told.
-        assert went(b.admit(TALLY))
+        assert went(b.admit("t1", TALLY))
         assert make(mut a, chore("c1"), "reopen", "", "{}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         pass(mut a, 2_000)
@@ -285,14 +286,14 @@ test "an automaton starts and stops listening while the other goes on, which is 
 
         // Its next version listens for the board only.
         let less = edited(TALLY, "@temper.subscribe(automaton: \"chores\", record: \"Chore\", to: \"Card.hear\")\n", "")
-        assert b.evolve("tally", 1, less, owner()).status == 200
+        assert b.evolve(t1("tally"), 1, less, owner()).status == 200
         assert make(mut a, chore("c1"), "reopen", "", "{}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         pass(mut a, 2_000)
         assert has(look(mut a, board()), ["\"done\":2"]) && has(look(mut a, card("c1")), ["\"heard\":2", "\"at\":4"])
 
         // Retired, it is told nothing, and the chores go on as they did.
-        assert b.retire("tally", owner()).status == 200
+        assert b.retire(t1("tally"), owner()).status == 200
         assert make(mut a, chore("c1"), "reopen", "", "{}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         pass(mut a, 2_000)
@@ -307,8 +308,8 @@ test "an automaton that is deployed before the one it listens to hears of it onc
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert went(a.admit(TALLY))
-        assert went(a.admit(CHORES))
+        assert went(a.admit("t1", TALLY))
+        assert went(a.admit("t1", CHORES))
         assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"\"}").status == 200
         assert make(mut a, chore("c1"), "finish", "", "{}").status == 200
         pass(mut a, 2_000)
@@ -360,9 +361,9 @@ test "automatons that listen to each other come to rest" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert went(a.admit(court("east", "west"))) && went(a.admit(court("west", "east")))
-        let east = Place { app: "east", record: "Ball", id: "b" }
-        let west = Place { app: "west", record: "Ball", id: "b" }
+        assert went(a.admit("t1", court("east", "west"))) && went(a.admit("t1", court("west", "east")))
+        let east = Place { app: t1("east"), record: "Ball", id: "b" }
+        let west = Place { app: t1("west"), record: "Ball", id: "b" }
         assert make(mut a, east, "hit", "", "{}").status == 200
         pass(mut a, 20_000)
         // The hit is told, and so are the moves it leads to, as far as a line of subscriptions goes.
@@ -385,14 +386,14 @@ test "automatons that listen to each other through many subscriptions come to re
         let line = "@temper.subscribe(automaton: \"@OTHER@\", record: \"Ball\", moves: [\"hit\", \"back\"], to: \"Ball.back\")"
         let many = std.text.join([line.replace("to: \"Ball.back\"", "to: \"Ball.back\", id: \"b$n\"") for n in 0..8], "\n")
         let wide = edited(COURT, line, many)
-        assert went(a.admit(wide.replace("@NAME@", "east").replace("@OTHER@", "west"))) && went(a.admit(wide.replace("@NAME@", "west").replace("@OTHER@", "east")))
-        assert make(mut a, Place { app: "east", record: "Ball", id: "b0" }, "hit", "", "{}").status == 200
+        assert went(a.admit("t1", wide.replace("@NAME@", "east").replace("@OTHER@", "west"))) && went(a.admit("t1", wide.replace("@NAME@", "west").replace("@OTHER@", "east")))
+        assert make(mut a, Place { app: t1("east"), record: "Ball", id: "b0" }, "hit", "", "{}").status == 200
         pass(mut a, 60_000)
         // Eight at each of eight steps would be sixteen million moves.
         let moves: u64 = 0
         for app in ["east", "west"] {
             for n in 0..8 {
-                let ball = look(mut a, Place { app: app.clone(), record: "Ball", id: "b$n" })
+                let ball = look(mut a, Place { app: t1(app), record: "Ball", id: "b$n" })
                 std.test.assert_eq("$app b$n waits for nothing", ball.contains("\"pending_effects\":0"), true)
                 moves += std.num.parse_u64(member(ball, "event_seq")) ?? 0
             }
@@ -409,9 +410,9 @@ priv fn tally_reachable(reachable: bool) needs { std.sys.Fs } fails { bsqlite.Er
 
 /// What the subscriptions of `listener` to the chores have missed, as "<move that hears> <how many> <first id>#<first seq>".
 priv fn missed_of(mut e: Engine, listener: str) -> Vec<str> needs { Outside, std.test.Asserts } {
-    let i = e.load("chores") catch { Turned { .. } => { std.test.fail_msg("no chores"); return [] } }
+    let i = e.load(t1("chores")) catch { Turned { .. } => { std.test.fail_msg("no chores"); return [] } }
     let its = e.loaded[i].admitted.clone()
-    let all = e.stores.missed(its) catch { _ => { std.test.fail_msg("the chores can't be asked"); return [] } }
+    let all = e.stores.missed(t1("chores"), its) catch { _ => { std.test.fail_msg("the chores can't be asked"); return [] } }
     let out = ["${m.to_move} ${m.count} ${m.since_id}#${m.since_seq}" for m in all if m.app == listener]
     out.sort()
     out
@@ -422,13 +423,13 @@ test "a listener that can't be reached for a day is not told, and the moves afte
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert went(a.admit(CHORES)) && went(a.admit(TALLY)) && went(a.admit(TALLY.replace("\"tally\"", "\"ledger\"")))
-        let ledger_board = Place { app: "ledger", record: "Board", id: "all" }
-        let ledger_card = Place { app: "ledger", record: "Card", id: "c1" }
+        assert went(a.admit("t1", CHORES)) && went(a.admit("t1", TALLY)) && went(a.admit("t1", TALLY.replace("\"tally\"", "\"ledger\"")))
+        let ledger_board = Place { app: t1("ledger"), record: "Board", id: "all" }
+        let ledger_card = Place { app: t1("ledger"), record: "Card", id: "c1" }
         assert make(mut a, chore("c1"), "add", "", "{\"title\":\"sweep\",\"note\":\"\"}").status == 200
         pass(mut a, 2_000)
         assert has(look(mut a, card("c1")), ["\"heard\":1"]) && has(look(mut a, ledger_card), ["\"heard\":1"])
-        let sheet = a.sheet("tally").body
+        let sheet = a.sheet(t1("tally")).body
 
         // A node that can't say what `tally` is can't tell it anything, and goes on trying.
         tally_reachable(false)?
@@ -456,8 +457,8 @@ test "a listener that can't be reached for a day is not told, and the moves afte
         assert has(look(mut b, chore("c1")), ["\"pending_effects\":1"]) && has(look(mut b, chore("c2")), ["\"pending_effects\":0"])
         assert !b.take_troubles().is_empty()
         // Its sheet says so, where it can be asked, and the other listener's says nothing of the kind.
-        assert a.sheet("tally").body != sheet && a.sheet("tally").body.starts_with(sheet)
-        assert a.sheet("ledger").body == a.sheet("ledger").body.replace("missed", "")
+        assert a.sheet(t1("tally")).body != sheet && a.sheet(t1("tally")).body.starts_with(sheet)
+        assert a.sheet(t1("ledger")).body == a.sheet(t1("ledger")).body.replace("missed", "")
 
         // A node that can reach it tells it of what was not given up, in its order, and of what comes after.
         tally_reachable(true)?
@@ -472,7 +473,7 @@ test "a listener that can't be reached for a day is not told, and the moves afte
 
         // What a subscription missed goes with the subscription.
         let less = edited(TALLY, "@temper.subscribe(automaton: \"chores\", record: \"Chore\", to: \"Card.hear\")\n", "")
-        assert c.evolve("tally", 1, less, owner()).status == 200
+        assert c.evolve(t1("tally"), 1, less, owner()).status == 200
         pass(mut c, 2_000)
         assert missed_of(mut c, "tally") == ["count 1 c1#2"]
     }
@@ -483,7 +484,7 @@ test "a listener that is retired while it can't be reached is told no more, and 
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert went(a.admit(CHORES)) && went(a.admit(TALLY))
+        assert went(a.admit("t1", CHORES)) && went(a.admit("t1", TALLY))
         tally_reachable(false)?
         let b = engine("b")?
         defer Engine.close(move b)
@@ -491,7 +492,7 @@ test "a listener that is retired while it can't be reached is told no more, and 
         assert make(mut b, chore("c1"), "finish", "", "{}").status == 200
         pass(mut b, 12_000)
         assert has(look(mut b, chore("c1")), ["\"pending_effects\":3"])
-        assert a.retire("tally", owner()).status == 200
+        assert a.retire(t1("tally"), owner()).status == 200
         pass(mut b, 12_000)
         assert make(mut b, chore("c1"), "reopen", "", "{}").status == 200
         pass(mut b, 2_000)

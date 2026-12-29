@@ -7,8 +7,8 @@
 /// idempotency key. An egress that may be called at most once is never called again: its outcome is unknown.
 namespace temper_serve
 
-/// The one name of an effect, the same however often it is sent.
-priv fn effect_name(app: str, e: temper_sqldb.Effect) -> str { "$app:${e.record}:${e.id}#${e.seq}.${e.n}" }
+/// The one name of an effect, the same however often it is sent, and no other automaton's of any tenant.
+priv fn effect_name(app: temper_sqldb.Address, e: temper_sqldb.Effect) -> str { "${app.text()}:${e.record}:${e.id}#${e.seq}.${e.n}" }
 
 @derive(Copy, Eq, Show)
 pub enum Outcome {
@@ -126,7 +126,7 @@ priv fn find_egress(app: temper_ir.AppIr, name: str) -> Option<EgressTarget> {
 
 /// A request to make. It may hold keys, so it has no `Show`.
 pub struct Outbound {
-    pub app: str,
+    pub app: temper_sqldb.Address,
     pub effect: temper_sqldb.Effect,
     /// Where it goes: a scheme, a host and a port.
     pub site: str,
@@ -146,7 +146,7 @@ pub struct Signer { pub decl: temper_ir.ModuleDecl, pub params: Map<str, str> }
 
 /// A module to run for an effect of the automaton `app`.
 pub struct ModuleRun {
-    pub app: str,
+    pub app: temper_sqldb.Address,
     pub effect: temper_sqldb.Effect,
     pub decl: temper_ir.ModuleDecl,
     /// The egresses it may ask for, which are those its declaration names, each as this node can call it. The keys in them
@@ -170,7 +170,7 @@ pub struct CannotCall { pub why: str }
 
 /// An egress of an automaton as this node calls it, with the secrets it may have. So it has no `Show`.
 pub struct Way {
-    priv app: str,
+    priv app: temper_sqldb.Address,
     priv effect: temper_sqldb.Effect,
     priv origin: Origin,
     priv prefix: str,
@@ -183,7 +183,7 @@ pub struct Way {
 
 /// The way through the egress `name`, for an effect of `app`. `overrides` is of `Edges`, and `vault` has the automaton's
 /// secrets.
-priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
+priv fn way_through(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
     let .Some(egress) = find_egress(app, name) else { fail CannotCall { why: "the automaton has no egress `$name`" } }
     let params = params_map(egress.params)
     let signer: Option<Signer> = .None
@@ -195,7 +195,7 @@ priv fn way_through(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Ma
     let uses = egress_uses(egress.origin, if signer is .Some(s) { .Some(s.decl.source_hash.clone()) } else { .None })
     let keys = keys_for(vault, egress.secrets, uses) catch { NoSuchKey { key } => fail CannotCall { why: "the egress `$name` needs the secret `$key`, which this node does not have" } }
     Way {
-        app: app.name.clone(),
+        app: at.clone(),
         effect: effect.clone(),
         origin: if overrides.get_view(name) is .Some(other) { other.to_owned() } else { egress.origin.clone() },
         prefix: without_slash(egress.path_prefix),
@@ -263,15 +263,15 @@ fn Way.request(w: Way, ask: EgressAsk, once: str) -> Outbound fails { CannotCall
 }
 
 /// The request that an effect makes through its egress. `overrides` is of `Edges`, and `vault` has the automaton's secrets.
-pub fn outbound(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect) -> Outbound fails { CannotCall } {
+pub fn outbound(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect) -> Outbound fails { CannotCall } {
     let ask = read_ask(effect.inputs)?
-    way_through(app, overrides, vault, effect, effect.target)?.request(ask, effect_name(app.name, effect))?
+    way_through(at, app, overrides, vault, effect, effect.target)?.request(ask, effect_name(at, effect))?
 }
 
 /// The ways to the destinations that a module is declared for, and to no other.
-priv fn reach_of(app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, decl: temper_ir.ModuleDecl) -> Vec<WayTo> {
+priv fn reach_of(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, decl: temper_ir.ModuleDecl) -> Vec<WayTo> {
     let .Calling(destinations) = decl.form else { return [] }
-    [WayTo { name: name.clone(), way: try way_through(app, overrides, vault, effect, name) } for name in destinations]
+    [WayTo { name: name.clone(), way: try way_through(at, app, overrides, vault, effect, name) } for name in destinations]
 }
 
 priv fn find_module(app: temper_ir.AppIr, name: str) -> Option<temper_ir.ModuleDecl> {

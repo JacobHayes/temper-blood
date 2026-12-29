@@ -17,11 +17,11 @@ priv const PASS_MAX: u64 = 8_192
 
 /// What an address for a file stands for.
 @derive(Eq, std.Json)
-priv struct UploadPass { app: str, record: str, id: str, caller: Caller, key: str, inputs: str, until_ms: u64 }
+priv struct UploadPass { app: temper_sqldb.Address, record: str, id: str, caller: Caller, key: str, inputs: str, until_ms: u64 }
 
 /// The one page, by its origin, that may send a file to this record from a browser.
 @derive(Eq, std.Json)
-priv struct PageGrant { app: str, record: str, id: str, origin: str, until_ms: u64 }
+priv struct PageGrant { app: temper_sqldb.Address, record: str, id: str, origin: str, until_ms: u64 }
 
 @derive(std.Json)
 priv struct AddressBody { origin: Option<str> = .None, @std.Json(raw) input: str = "null" }
@@ -83,7 +83,7 @@ priv fn Engine.upload_address_once(mut e: Engine, place: Place, caller: Caller, 
     let pass = std.json.encode(UploadPass { app: place.app.clone(), record: place.record.clone(), id: place.id.clone(), caller: caller.clone(), key: key.clone(), inputs: inputs.clone(), until_ms })
     let .Some(sealed) = seal(e.edges.master_key, PASS, std.bytes.of_str(pass)) else { return Answer.retry("this node can't seal an address now") }
     if sealed.len() > PASS_MAX { return coded(413, "too_long", "the input is too long to go with an address", "input") }
-    let path = "/apps/${place.app}/tdata/${place.record}('${id_in_path(place.id)}')/$$value"
+    let path = "/tenants/${place.app.tenant}/apps/${place.app.name}/tdata/${place.record}('${id_in_path(place.id)}')/$$value"
     if origin is .Some(page) {
         let grant = std.json.encode(PageGrant { app: place.app.clone(), record: place.record.clone(), id: place.id.clone(), origin: page.clone(), until_ms })
         let .Some(shown) = seal(e.edges.master_key, PAGE, std.bytes.of_str(grant)) else { return Answer.retry("this node can't seal an address now") }

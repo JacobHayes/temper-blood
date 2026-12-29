@@ -4,22 +4,22 @@ namespace temper_serve
 
 priv const SIGNER: str = "X-Caller-Person: rita\r\nX-Caller-Role: owner\r\nX-Caller-Group: staff"
 
-/// Ask for `/apps/album/webhooks`, or what is under it, on a node of the album.
+/// Ask for `/tenants/t1/apps/album/webhooks`, or what is under it, on a node of the album.
 priv fn hooks(mut e: Engine, method: str, under: str, headers: str, body: str) -> Answer needs { Outside, std.test.Asserts } {
-    web(mut e, Gate {}, sent("$method /apps/album/webhooks$under", headers, body))
+    web(mut e, Gate {}, sent("$method /tenants/t1/apps/album/webhooks$under", headers, body))
 }
 
 priv fn asks_for(url: str, more: str) -> str { "{\"url\":\"$url\",\"secret_key\":\"probe_token\"$more}" }
 
 priv fn album(mut e: Engine, path: str, inputs: str) needs { Outside, std.test.Asserts } {
-    let answer = web(mut e, Gate {}, sent("POST /apps/album/$path", STAFF, inputs))
+    let answer = web(mut e, Gate {}, sent("POST /tenants/t1/apps/album/$path", STAFF, inputs))
     std.test.assert_eq("$path: ${answer.body}", answer.status, 200)
 }
 
 /// Whether any notice of the album waits in the database.
 priv fn has_notices(mut e: Engine) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
-    let .Some(i) = e.place_of("album") else { return false }
-    e.stores.agenda(e.loaded[i].admitted, 1)?.notice_ms.is_some()
+    let .Some(i) = e.place_of(t1("album")) else { return false }
+    e.stores.agenda(t1("album"), e.loaded[i].admitted, 1)?.notice_ms.is_some()
 }
 
 /// The requests a node would make once it has looked for work.
@@ -34,7 +34,7 @@ test "an owner adds, changes, lists and takes away an automaton's webhooks, and 
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         let url = "https://hear.test/in"
         for (headers, body, status) in [
             (STAFF, asks_for(url, ""), 403u64)
@@ -58,7 +58,7 @@ test "an owner adds, changes, lists and takes away an automaton's webhooks, and 
         // Another node knows it from the database, and a new version of the automaton keeps it.
         let b = engine("b")?
         defer Engine.close(move b)
-        assert b.evolve("album", 1, source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
+        assert b.evolve(t1("album"), 1, source.replace("pub picture: Option<Blob>,", "pub picture: Option<Blob>, "), owner()).status == 200
         for text in [hooks(mut a, "GET", "", SIGNER, "").body, hooks(mut b, "GET", "", SIGNER, "").body] {
             assert has(text, ["{\"ok\":true,\"webhooks\":[{\"id\":\"$id\"", "\"records\":[\"Memo\"]"]) && !text.contains("s3cret")
         }
@@ -74,7 +74,7 @@ test "a notice waits longer after each failure, and is gone once it is taken, dr
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         // What was made before there was a webhook is no news.
         album(mut a, "Memo('old')/App.keep", "{\"text\":\"x\"}")
         assert hooks(mut a, "POST", "", SIGNER, asks_for("https://hear.test/in", ",\"records\":[\"Memo\"]")).status == 200
@@ -89,7 +89,7 @@ test "a notice waits longer after each failure, and is gone once it is taken, dr
         assert first[0].body == "{\"event_id\":\"${first[0].event_id}\",\"app\":\"album\",\"record\":\"Memo\",\"id\":\"m\",\"move\":\"keep\",\"status\":\"Kept\",\"seq\":1}"
         assert first[0].signature == std.enc.hex_str(std.crypto.hmac_sha256(bytes("s3cret"), bytes(first[0].body))) && first[0].notice.hook.url == "https://hear.test/in"
         a.told(first[0], .Some("it answered 500"))
-        assert has(std.text.join(a.take_troubles(), "\n"), ["a webhook of album, ", "it answered 500"])
+        assert has(std.text.join(a.take_troubles(), "\n"), ["a webhook of t1/album, ", "it answered 500"])
         // The next goes on meanwhile.
         let second = next_tellings(mut a)
         assert second.len() == 1 && has(second[0].body, ["\"move\":\"drop\"", "\"status\":\"Dropped\"", "\"seq\":2"]) && second[0].event_id != first[0].event_id
@@ -119,7 +119,7 @@ test "a notice waits longer after each failure, and is gone once it is taken, dr
         assert next_tellings(mut a).is_empty() && !has_notices(mut a)?
         assert hooks(mut a, "POST", "", SIGNER, asks_for("https://hear.test/in", "")).status == 200
         album(mut a, "Memo('o')/App.keep", "{\"text\":\"x\"}")
-        assert web(mut a, Gate {}, sent("DELETE /apps/album", OWNER, "")).status == 200
+        assert web(mut a, Gate {}, sent("DELETE /tenants/t1/apps/album", OWNER, "")).status == 200
         assert next_tellings(mut a).is_empty() && !has_notices(mut a)?
     }
 }
@@ -129,7 +129,7 @@ test "what a dead node was to tell, another tells" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
         let a = engine("a")?
-        assert a.admit(source).status == 200
+        assert a.admit("t1", source).status == 200
         assert hooks(mut a, "POST", "", SIGNER, asks_for("https://hear.test/in", "")).status == 200
         album(mut a, "Memo('m')/App.keep", "{\"text\":\"x\"}")
         let lost = next_tellings(mut a)
@@ -171,11 +171,11 @@ test "over real sockets, an address hears of each move until it says that it has
         let edges = Edges.none()
         edges.vault.insert("probe_token", "s3cret")
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", fixture("album")?) }
-            Line { text: sent("POST /apps/album/webhooks", SIGNER, asks_for(url, "")) }
-            Line { text: sent("POST /apps/album/Memo('m')/App.keep", STAFF, "{\"text\":\"x\"}") }
+            Line { text: sent("POST /tenants/t1/apps", "", fixture("album")?) }
+            Line { text: sent("POST /tenants/t1/apps/album/webhooks", SIGNER, asks_for(url, "")) }
+            Line { text: sent("POST /tenants/t1/apps/album/Memo('m')/App.keep", STAFF, "{\"text\":\"x\"}") }
             // The first request is refused. The node has to go on for as long as it takes to ask again.
-            Line { text: sent("GET /apps/album/webhooks", SIGNER, ""), want: "nothing has this" }
+            Line { text: sent("GET /tenants/t1/apps/album/webhooks", SIGNER, ""), want: "nothing has this" }
         ]
         let (heard, told) = scope {
             let ear = fork { keep_ear(listener, ["500 No", "204 Taken"]) }

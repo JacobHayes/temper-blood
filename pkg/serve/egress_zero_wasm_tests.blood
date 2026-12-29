@@ -193,7 +193,7 @@ priv fn tl_outbound_for(edges: Edges, target: str, inputs: str) -> Result<Outbou
         target_record: "", target_id: "", move_name: "", inputs: inputs.clone(),
         paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
-    try outbound(a.app, edges.overrides, edges.vault, effect)
+    try outbound(t1(a.app.name), a.app, edges.overrides, edges.vault, effect)
 }
 
 test "zero-WASM egress params Bearer auth and per-request header security invariants" {
@@ -278,7 +278,7 @@ test "non-2xx error_answer scrubs raw and JSON-escaped secrets and truncates UTF
         paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
     let req = temper_modules.WireRequest { method: "DELETE", path: "/sandboxes/s1", headers: [], body: "" }
-    let call = Outbound { app: "tl_demo", effect, site: "http://x", prefix: "", request: req.clone(), keys, signer: .None, deadline_ms: 1 }
+    let call = Outbound { app: t1("tl_demo"), effect, site: "http://x", prefix: "", request: req.clone(), keys, signer: .None, deadline_ms: 1 }
 
     // Raw secret in 404 body is scrubbed to [redacted].
     let ans404 = error_answer(temper_remote.HttpResponse { status: 404, headers: [], body: bytes("gone for $TL_SECRET!") }, call, req)
@@ -347,26 +347,26 @@ test "end-to-end zero-WASM Tensorlake lifecycle: create, nested copy, SSE reconc
         ]
 
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", TENSORLAKE_APP), want: "200 OK" },
+            Line { text: sent("POST /tenants/t1/apps", "", TENSORLAKE_APP), want: "200 OK" },
             // s1: create -> copy -> reconcile -> delete (404)
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/create", OWNER, "{\"name\":\"main\"}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Ready\"" },
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/copy", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Copied\"" },
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/reconcile", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Reconciled\"" },
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s1/delete", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Deleted\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s1/create", OWNER, "{\"name\":\"main\"}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s1/copy", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Copied\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s1/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Reconciled\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s1/delete", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s1", OWNER, ""), want: "\"stage\":\"Deleted\"" },
             // s2: non-zero SSE exit_code
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s2/create", OWNER, "{\"name\":\"s2\"}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Ready\"" },
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s2/reconcile", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Failed\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s2/create", OWNER, "{\"name\":\"s2\"}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s2/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s2", OWNER, ""), want: "\"stage\":\"Failed\"" },
             // s3: SSE echoing secret is scrubbed
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s3/create", OWNER, "{\"name\":\"s3\"}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Ready\"" },
-            Line { text: sent("POST /apps/tl_demo/Sandbox/s3/reconcile", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Failed\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s3/create", OWNER, "{\"name\":\"s3\"}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Ready\"" },
+            Line { text: sent("POST /tenants/t1/apps/tl_demo/Sandbox/s3/reconcile", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/tl_demo/Sandbox/s3", OWNER, ""), want: "\"stage\":\"Failed\"" },
         ]
 
         let at = dir.join("node")?
@@ -478,11 +478,11 @@ impl Job {
             http_reply("503 Service Unavailable", "application/json", "{\"error\":\"upstream busy\"}"),
         ]
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", spec), want: "200 OK" },
-            Line { text: sent("POST /apps/explicit_signer_demo/Job/j1/start", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/explicit_signer_demo/Job/j1", OWNER, ""), want: "\"stage\":\"Done\"" },
-            Line { text: sent("POST /apps/explicit_signer_demo/Job/j2/start", OWNER, "{}"), want: "200 OK" },
-            Line { text: sent("GET /apps/explicit_signer_demo/Job/j2", OWNER, ""), want: "\"stage\":\"Failed\"" },
+            Line { text: sent("POST /tenants/t1/apps", "", spec), want: "200 OK" },
+            Line { text: sent("POST /tenants/t1/apps/explicit_signer_demo/Job/j1/start", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/explicit_signer_demo/Job/j1", OWNER, ""), want: "\"stage\":\"Done\"" },
+            Line { text: sent("POST /tenants/t1/apps/explicit_signer_demo/Job/j2/start", OWNER, "{}"), want: "200 OK" },
+            Line { text: sent("GET /tenants/t1/apps/explicit_signer_demo/Job/j2", OWNER, ""), want: "\"stage\":\"Failed\"" },
         ]
         let at = dir.join("node")?
         let (heard_opt, seen) = scope {

@@ -286,16 +286,16 @@ pub struct Candidate {
     priv proofs: Option<Vec<temper_admit.SmtRecordProof>> = .None,
 }
 
-/// Admit an automaton that is new to the database and deploy it as version 1. The same one sent again gets the same
+/// Admit an automaton that is new to its tenant and deploy it as version 1. The same one sent again gets the same
 /// answer. This and `evolve` do all of it here and now. A server has its workers judge.
-pub fn Engine.admit(mut e: Engine, source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "", by: Caller = Caller {}) -> Answer needs { Outside } {
+pub fn Engine.admit(mut e: Engine, tenant: str, source: str, modules: Vec<temper_admit.ModuleSource> = [], by: Caller = Caller {}) -> Answer needs { Outside } {
     e.deploy(e.propose(source, modules, tenant, by).judge())
 }
 
 /// Deploy a source as the version after `base`, if that is still the current one. Only a caller the
 /// automaton's own policy lets propose and deploy may.
-pub fn Engine.evolve(mut e: Engine, name: str, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false) -> Answer needs { Outside } {
-    match e.propose_next(name, base, source, caller, modules, break_imports) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() }
+pub fn Engine.evolve(mut e: Engine, app: temper_sqldb.Address, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false) -> Answer needs { Outside } {
+    match e.propose_next(app, base, source, caller, modules, break_imports) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() }
 }
 
 /// Propose an automaton as version 1, of whichever tenant is named, for whoever asks.
@@ -305,20 +305,20 @@ pub fn Engine.propose(mut e: Engine, source: str, modules: Vec<temper_admit.Modu
 
 /// Propose a source as the version after `base`, if this caller may. A module that it names and that is not sent again
 /// stays as it was. With `break_imports` it is deployed although another automaton imports a move that it changes.
-pub fn Engine.propose_next(mut e: Engine, name: str, base: u64, source: str, caller: Caller, sent: Vec<temper_admit.ModuleSource>, break_imports: bool = false) -> Result<Proposal, Answer> needs { Outside } {
+pub fn Engine.propose_next(mut e: Engine, app: temper_sqldb.Address, base: u64, source: str, caller: Caller, sent: Vec<temper_admit.ModuleSource>, break_imports: bool = false) -> Result<Proposal, Answer> needs { Outside } {
     try {
-        let i = e.load(name)?
+        let i = e.load(app)?
         // Asked again when it is deployed. One who may not is told before anything is proved or built.
         if e.kept_from(i, [.AppPropose, .AppDeploy], caller)? is .Some(refused) { return .Err(refused) }
-        let .Some(row) = e.stores.find(name)? else { return .Err(no_automaton(name)) }
+        let .Some(row) = e.stores.find(app)? else { return .Err(no_automaton(app)) }
         let modules = sent.clone()
         for m in modules_of(row) {
             let keeps = source.contains("\"@${m.file}\"") || source.contains("\"${temper_admit.module_sha256(m.source)}\"")
             if !sent.any({ s => s.file == m.file }) && keeps { modules.push(m.clone()) }
         }
-        let pins = e.pins_of(e.loaded[i].admitted.clone())?
+        let pins = e.pins_of(app, e.loaded[i].admitted.clone())?
         .Ok(Proposal { modules, sent: sent.clone(), old: .Some(e.loaded[i].admitted.app.clone()), base, break_imports, pins, ..e.propose(source, [], row.tenant, caller) })
-    } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(name, why)) }
+    } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(app, why)) }
 }
 
 /// Admit it, or say why not.
@@ -337,13 +337,14 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     // What an automaton sends to another and hears of it, it does for whoever deployed it. One whose token is for some
     // automatons alone deploys none that sends to any other or listens to one, new or as the next version, whoever
     // deployed the one before.
-    if its.imports.find({ i => !p.by.reaches(i.app) }) is .Some(i) { return .Err(sends_elsewhere(i.app)) }
-    if its.subscriptions.find({ sub => !p.by.reaches(sub.app) }) is .Some(sub) { return .Err(sends_elsewhere(sub.app)) }
+    if its.imports.find({ i => !p.names_reached(i.app) }) is .Some(i) { return .Err(sends_elsewhere(i.app)) }
+    if its.subscriptions.find({ sub => !p.names_reached(sub.app) }) is .Some(sub) { return .Err(sends_elsewhere(sub.app)) }
     // A key goes on to what whoever set it said, whatever a later version would do with it.
     if key_misused(its, p.pins) is .Some((key, user)) { return .Err(Answer.refuse(422, "$user would use the key `$key`, which is pinned to something else")) }
     // One whose name could not be put in its place may still be a spec.
-    if p.came is .AsBundle { app, .. } && its.name != app { return .Err(Answer.refuse(422, "the source can't be given the name `$app`")) }
-    let tables = if p.old is .Some(old) { try temper_sqldb.evolve_ddl(old, its, p.dialect) } else { try temper_sqldb.schema_ddl(its, p.dialect) }
+    if p.came is .AsBundle { app, .. } && its.name != app.name { return .Err(Answer.refuse(422, "the source can't be given the name `${app.name}`")) }
+    let space = addressed(p.tenant, its.name).text()
+    let tables = if p.old is .Some(old) { try temper_sqldb.evolve_ddl(old, its, p.dialect, space) } else { try temper_sqldb.schema_ddl(its, p.dialect, space) }
     if tables is .Err(why) { return .Err(no_tables(why)) }
     let row = temper_sqldb.Automaton {
         name: its.name.clone(),
@@ -362,12 +363,17 @@ priv fn Proposal.judge_as_source(p: Proposal) -> Result<Candidate, Answer> needs
     .Ok(Candidate { was, came: p.came.clone(), break_imports: p.break_imports, by: p.by.clone(), is_copy: p.is_copy, surface: p.surface.clone(), pages: p.pages.clone(), admitted, admit_ms, row })
 }
 
-priv fn sends_elsewhere(app: str) -> Answer { coded(403, "bound_to_another_app", "this token is for other automatons than `$app`, which the source names", "source") }
+/// Whether whoever proposes this may ask about the automaton that its source calls `said`.
+priv fn Proposal.names_reached(p: Proposal, said: str) -> bool {
+    if temper_sqldb.meant_in(p.tenant, said) is .Some(app) { p.by.reaches(app) } else { false }
+}
+
+priv fn sends_elsewhere(said: str) -> Answer { coded(403, "bound_to_another_app", "this token is for other automatons than `$said`, which the source names", "source") }
 
 /// Deploy a version that was judged, or say why not.
 pub fn Engine.deploy(mut e: Engine, judged: Result<Candidate, Answer>) -> Answer needs { Outside } {
     let c = match judged { .Ok(c) => c, .Err(answer) => return answer.clone() }
-    let answer = e.deploy_now(c) catch { Turned { answer } => answer, why => e.answer_for(c.admitted.app.name, why) }
+    let answer = e.deploy_now(c) catch { Turned { answer } => answer, why => e.answer_for(c.row.at(), why) }
     // Whoever it listens to tells it from their next move on.
     e.sync_listening()
     answer
@@ -375,7 +381,8 @@ pub fn Engine.deploy(mut e: Engine, judged: Result<Candidate, Answer>) -> Answer
 
 priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let admitted = c.admitted
-    let name = admitted.app.name
+    let app = c.row.at()
+    let name = app.name.clone()
     // Nothing gets by a node that asks for proofs without one.
     if e.edges.prover.is_some() && c.proofs.is_none() { return Answer.retry("no solver has looked at $name yet") }
     let proofs = c.proofs ?? []
@@ -388,29 +395,29 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
     if c.came is .AsBundle { digest, skipped, .. } {
         let was = c.was ?? 0
         let moved = coded(409, "conflict", "another version of $name was deployed meanwhile")
-        let .Some(row) = e.stores.standing(name)? else { return no_automaton(name) }
-        if row.deleted { return retired(name) }
-        if row.version != was { return if row.digest == digest { e.bundle_deployed(name, skipped)? } else { moved } }
+        let .Some(row) = e.stores.standing(app)? else { return no_automaton(app) }
+        if row.deleted { return retired(app) }
+        if row.version != was { return if row.digest == digest { e.bundle_deployed(app, skipped)? } else { moved } }
         let _ = e.crossed(c)?
         if was > 0 {
-            let i = e.load(name)?
+            let i = e.load(app)?
             // It is in the log from here on, so of two that come at once, the second finds the first.
             if e.kept_from(i, [.AppPropose, .AppDeploy], c.by, true)? is .Some(refused) { return refused }
         }
         if !e.stores.put(c.row, c.was)? { return moved }
         e.keep(admitted, c.row)
-        return e.bundle_deployed(name, skipped)?
+        return e.bundle_deployed(app, skipped)?
     }
     if c.was is .Some(was) {
         let stale = "another version of $name was deployed meanwhile"
-        let i = e.load(name)?
+        let i = e.load(app)?
         if e.loaded[i].admitted.app.version != was { return coded(409, "stale_version", stale) }
         // The source that is there already is the version that is there: nothing is written, and its number stays.
         // One that this kernel reads otherwise than the one that deployed it is another version, read the new way.
-        if e.stores.find(name)? is .Some(now) && now.spec_source == c.row.spec_source && now.modules == c.row.modules && now.bundle_hash == c.row.bundle_hash { return deployed(e.loaded[i].admitted.clone(), c.admit_ms, proofs) }
+        if e.stores.find(app)? is .Some(now) && now.spec_source == c.row.spec_source && now.modules == c.row.modules && now.bundle_hash == c.row.bundle_hash { return deployed(e.loaded[i].admitted.clone(), c.admit_ms, proofs) }
         let crossed = e.crossed(c)?
         // Looking at the others may have moved it.
-        let i = e.load(name)?
+        let i = e.load(app)?
         // It is in the log from here on, so of two that come at once, the second finds the first.
         if e.kept_from(i, [.AppPropose, .AppDeploy], c.by, true)? is .Some(refused) { return refused }
         if !e.stores.put(c.row, c.was)? { return coded(409, "stale_version", stale) }
@@ -418,16 +425,14 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
         return deployed(admitted, c.admit_ms, proofs, crossed)
     }
     // Some disks take `Desk.db` and `desk.db` for one file, and a database may move to one.
-    for a in e.stores.all()? { if a.name != name && std.text.eq_ignore_ascii_case(a.name, name) { return Answer.refuse(409, "the automaton ${a.name} is here already, and its name differs from $name only in its capitals") } }
+    for a in e.stores.all()? { if a.tenant == app.tenant && a.name != name && std.text.eq_ignore_ascii_case(a.name, name) { return Answer.refuse(409, "the automaton ${a.name} is here already, and its name differs from $name only in its capitals") } }
     let crossed = e.crossed(c)?
     if e.stores.put(c.row, .None, c.surface, c.pages)? {
         e.keep(admitted, c.row)
         return deployed(admitted, c.admit_ms, proofs, crossed)
     }
     if c.is_copy { return name_taken(name) }
-    let i = e.load(name)?
-    // A name is one automaton's, whichever tenant has it.
-    if e.stores.standing(name)? is .Some(row) && row.tenant != c.row.tenant { return name_taken(name) }
+    let i = e.load(app)?
     let there = e.loaded[i].admitted
     if there.app.version == 1 && there.bundle_hash == admitted.bundle_hash { return deployed(there, c.admit_ms, proofs) }
     Answer.refuse(409, "the automaton $name is here already, at version ${there.app.version}. Change it with POST /automatons/$name/evolve")
@@ -442,88 +447,97 @@ priv struct Crossed { notes: Vec<str> = [], broken: Vec<Issue> = [] }
 /// The current version of another automaton, as the registry has it in `row`, or `.None` if this node can't run it.
 priv fn Engine.other(mut e: Engine, row: temper_sqldb.Automaton) -> Option<temper_ir.AppIr> needs { Outside } {
     if row.deleted || row.version == 0 { return .None }
-    if e.place_of(row.name) is .Some(i) && e.loaded[i].admitted.app.version == row.version && e.loaded[i].admitted.bundle_hash == row.bundle_hash { return .Some(e.loaded[i].admitted.app.clone()) }
-    let i = e.load(row.name) catch { Turned { .. } => return .None }
+    let app = row.at()
+    if e.place_of(app) is .Some(i) && e.loaded[i].admitted.app.version == row.version && e.loaded[i].admitted.bundle_hash == row.bundle_hash { return .Some(e.loaded[i].admitted.app.clone()) }
+    let i = e.load(app) catch { Turned { .. } => return .None }
     .Some(e.loaded[i].admitted.app.clone())
 }
 
-/// The automatons that one of `tenant` may import and be imported by: those of the same tenant, or those of none if
-/// it has none. As under a tenant's path, any other is the same as if it were not here at all.
-priv fn Engine.beside(mut e: Engine, tenant: str) -> Vec<temper_sqldb.Automaton> needs { Outside } fails { temper_sqldb.StoreError } {
-    e.stores.all()?.filter { row => row.tenant == tenant }
+/// The other automatons whose sources can name `app`: those of its tenant, and any at all if it is of the system tenant.
+priv fn Engine.beside(mut e: Engine, app: temper_sqldb.Address) -> Vec<temper_sqldb.Automaton> needs { Outside } fails { temper_sqldb.StoreError } {
+    e.stores.all()?.filter { row => row.at() != app && (row.tenant == app.tenant || app.tenant == temper_sqldb.SYSTEM) }
 }
 
-/// The names of the automatons of `tenant` that import `name`, as they are deployed now.
-priv fn Engine.importers(mut e: Engine, name: str, tenant: str) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError } {
+/// The automatons that import `app` as they are deployed now, each as `app` would name it.
+priv fn Engine.importers(mut e: Engine, app: temper_sqldb.Address) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError } {
     let found: Vec<str> = []
-    for row in e.beside(tenant)? {
-        if row.name != name && e.other(row) is .Some(app) && app.imports.any({ i => i.app == name }) { found.push(row.name.clone()) }
+    for row in e.beside(app)? {
+        if e.other(row) is .Some(its) && its.imports.any({ i => temper_sqldb.meant_in(row.tenant, i.app) == .Some(app.clone()) }) { found.push(row.at().said_in(app.tenant)) }
     }
     found
 }
 
-/// The names of the automatons of `tenant` that listen to the moves of `name`, as they are deployed now.
-priv fn Engine.listeners(mut e: Engine, name: str, tenant: str) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError } {
+/// The names of the automatons that listen to the moves of `app`, as they are deployed now.
+priv fn Engine.listeners(mut e: Engine, app: temper_sqldb.Address) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError } {
     let found: Vec<str> = []
-    for row in e.beside(tenant)? {
-        if row.name != name && e.other(row) is .Some(app) && app.subscriptions.any({ s => s.app == name }) { found.push(row.name.clone()) }
+    for row in e.beside(app)? {
+        if row.tenant == app.tenant && e.other(row) is .Some(its) && its.subscriptions.any({ s => s.app == app.name }) { found.push(row.name.clone()) }
     }
     found
 }
 
-/// Judge `c` by the automatons of its tenant that it imports, that import it and that listen to it, as the registry
+/// Judge `c` by the automatons that it imports, that import it and that listen to it, as the registry
 /// has them now, so that it is the same on every node. What it sends has to fit each automaton it imports that is
 /// deployed. A version after the first may not take from another automaton a move which that one imports and which
 /// fitted until now, or what a subscription of that one needs and had until now, unless whoever sent it said to
 /// break it.
 priv fn Engine.crossed(mut e: Engine, c: Candidate) -> Crossed needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let next = c.admitted.app
-    let all = e.beside(c.row.tenant)?
+    let app = c.row.at()
+    let all = e.beside(app)?
     let old: Option<temper_ir.AppIr> = .None
-    for row in all { if row.name == next.name && c.was == .Some(row.version) { old = e.other(row) } }
+    if e.stores.standing(app)? is .Some(row) && c.was == .Some(row.version) { old = e.other(row) }
     let crossed = Crossed {}
     let wrong: Vec<Issue> = []
     let seen: Vec<str> = []
     for i in next.imports {
         if seen.contains(i.app) { continue }
         seen.push(i.app.clone())
-        let target: Option<temper_ir.AppIr> = if i.app == next.name { .Some(next.clone()) } else { .None }
-        for row in all { if target.is_none() && row.name == i.app { target = e.other(row) } }
+        let target: Option<temper_ir.AppIr> = .None
+        let is_far = false
+        if temper_sqldb.meant_in(app.tenant, i.app) is .Some(at) {
+            is_far = at.tenant != app.tenant
+            target = if at == app { .Some(next.clone()) } else if e.stores.standing(at)? is .Some(row) { e.other(row) } else { .None }
+        }
         let .Some(there) = target else {
-            crossed.notes.push("${next.name} imports the automaton `${i.app}`, which is not deployed in this database, so what it sends there was not checked.")
+            crossed.notes.push("${next.name} imports the automaton `${i.app}`, which is not deployed, so what it sends there was not checked.")
             continue
         }
-        for x in temper_parse.check_imports(next, there) {
+        if is_far && !there.statements.any({ s => s.decide is .Permit && s.who is .CallerAppAnywhere }) {
+            crossed.notes.push("${next.name} is of another tenant than `${i.app}`, whose policy lets no other tenant's in with `automaton(*)`, so what it sends there is refused.")
+        }
+        for x in temper_parse.check_imports(next, there, i.app) {
             wrong.push(Issue { code: "Import", message: "the import `${x.alias}` names `${x.record}.${x.move_name}` of `${i.app}`: ${x.message}" })
         }
     }
     for source in sources_of(next) {
-        let there = e.stores.standing(source)?
-        // One of another tenant is the same as none.
-        let ours = there is .Some(row) && row.tenant == c.row.tenant
-        if source == next.name || ours && there is .Some(row) && !row.deleted && row.version > 0 { continue }
-        crossed.notes.push(if ours && there is .Some(row) && row.deleted { "${next.name} listens to the automaton `$source`, which is retired, so it hears nothing of it." } else { "${next.name} listens to the automaton `$source`, which is not deployed, so what it takes from there was not checked, and it hears nothing until there is one." })
+        let there = e.stores.standing(addressed(app.tenant, source))?
+        if source == next.name || there is .Some(row) && !row.deleted && row.version > 0 { continue }
+        crossed.notes.push(if there is .Some(row) && row.deleted { "${next.name} listens to the automaton `$source`, which is retired, so it hears nothing of it." } else { "${next.name} listens to the automaton `$source`, which is not deployed, so what it takes from there was not checked, and it hears nothing until there is one." })
     }
     if !wrong.is_empty() { fail Turned { answer: c.came.told(Answer { status: 422, body: std.json.encode(NotAdmitted { code: "ImportIssues", error: wrong[0].message.clone(), issues: wrong }) }) } }
     for row in all {
-        if row.name == next.name { continue }
-        let .Some(app) = e.other(row) else { continue }
-        if !app.imports.any({ i => i.app == next.name }) { continue }
-        let before = if old is .Some(was) { temper_parse.check_imports(app, was) } else { [] }
-        for x in temper_parse.check_imports(app, next) {
-            let message = "`${app.name}` imports `${x.record}.${x.move_name}` of `${next.name}`: ${x.message}"
-            if old.is_some() && !before.contains(x) { crossed.broken.push(Issue { code: "BrokenImport", message }) } else { crossed.notes.push(message) }
+        let .Some(its) = e.other(row) else { continue }
+        let said = app.said_in(row.tenant)
+        if !its.imports.any({ i => i.app == said }) { continue }
+        let by = row.at().said_in(app.tenant)
+        // One of another tenant has no say in what this one takes. Its author is told.
+        let has_say = old.is_some() && row.tenant == app.tenant
+        let before = if old is .Some(was) { temper_parse.check_imports(its, was, said) } else { [] }
+        for x in temper_parse.check_imports(its, next, said) {
+            let message = "`$by` imports `${x.record}.${x.move_name}` of `${next.name}`: ${x.message}"
+            if has_say && !before.contains(x) { crossed.broken.push(Issue { code: "BrokenImport", message }) } else { crossed.notes.push(message) }
         }
     }
     // The same for the automatons that listen to its moves: what one of them could be told until now, it is told still.
     let imports_broken = !crossed.broken.is_empty()
     for row in all {
-        if row.name == next.name { continue }
-        let .Some(app) = e.other(row) else { continue }
-        if !app.subscriptions.any({ s => s.app == next.name }) { continue }
-        let before = if old is .Some(was) { temper_policy.check_subscriptions(app, was) } else { [] }
-        for x in temper_policy.check_subscriptions(app, next) {
-            let message = "`${app.name}` listens to `${next.name}`: ${x.message}"
+        if row.tenant != app.tenant { continue }
+        let .Some(its) = e.other(row) else { continue }
+        if !its.subscriptions.any({ s => s.app == next.name }) { continue }
+        let before = if old is .Some(was) { temper_policy.check_subscriptions(its, was) } else { [] }
+        for x in temper_policy.check_subscriptions(its, next) {
+            let message = "`${its.name}` listens to `${next.name}`: ${x.message}"
             if old.is_some() && !before.contains(x) { crossed.broken.push(Issue { code: "BrokenSubscription", message }) } else { crossed.notes.push(message) }
         }
     }
@@ -555,16 +569,16 @@ priv struct SurfaceNow { ok: bool = true, automaton: str, surface_version: u64 }
 
 /// Put a page in place of the one the automaton shows. Only a caller who may deploy the automaton may, and the
 /// automaton itself stays as it is.
-pub fn Engine.put_surface(mut e: Engine, name: str, body: Vec<u8>, content_type: Option<str>, caller: Caller) -> Answer needs { Outside } {
+pub fn Engine.put_surface(mut e: Engine, app: temper_sqldb.Address, body: Vec<u8>, content_type: Option<str>, caller: Caller) -> Answer needs { Outside } {
     try {
-        let i = e.load(name)?
+        let i = e.load(app)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
         let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
         // The page that is there already stays the version it is, and nobody who has it open is told of a new one.
-        if e.stores.surface(name)? is .Some(now) && now.body == page && now.content_type == kind { return Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: name.clone(), surface_version: now.version }) } }
-        let .Some(version) = e.stores.put_surface(name, page, kind, e.now().to_i64())? else { return no_automaton(name) }
-        Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: name.clone(), surface_version: version }) }
-    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+        if e.stores.surface(app)? is .Some(now) && now.body == page && now.content_type == kind { return Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: app.name.clone(), surface_version: now.version }) } }
+        let .Some(version) = e.stores.put_surface(app, page, kind, e.now().to_i64())? else { return no_automaton(app) }
+        Answer { status: 200, body: std.json.encode(SurfaceNow { automaton: app.name.clone(), surface_version: version }) }
+    } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 
 /// The text of a page and what kind of file it is, as whoever puts it there sent them.
@@ -579,16 +593,16 @@ priv fn page_in(body: Vec<u8>, content_type: Option<str>) -> Result<(str, str), 
 }
 
 /// The page the automaton shows, or its page of this name. Anyone may ask for it, as for its sheet.
-pub fn Engine.surface(mut e: Engine, name: str, page: Option<str> = .None) -> Result<temper_sqldb.Surface, Answer> needs { Outside } {
+pub fn Engine.surface(mut e: Engine, app: temper_sqldb.Address, page: Option<str> = .None) -> Result<temper_sqldb.Surface, Answer> needs { Outside } {
     try {
-        let _ = e.load(name)?
+        let _ = e.load(app)?
         if page is .Some(its) {
-            let .Some(found) = e.stores.page(name, its)? else { return .Err(no_page(name, its)) }
+            let .Some(found) = e.stores.page(app, its)? else { return .Err(no_page(app, its)) }
             return .Ok(found.surface.clone())
         }
-        let .Some(found) = e.stores.surface(name)? else { return .Err(Answer.refuse(404, "the automaton $name shows no surface yet")) }
+        let .Some(found) = e.stores.surface(app)? else { return .Err(Answer.refuse(404, "the automaton ${app.name} shows no surface yet")) }
         .Ok(found)
-    } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(name, why)) }
+    } catch { Turned { answer } => .Err(answer), why => .Err(e.answer_for(app, why)) }
 }
 
 // ---- Named pages
@@ -613,44 +627,44 @@ priv struct ShownPage { name: str, title: str, kind: str, content_type: str, ver
 @derive(std.Json)
 priv struct PagesNow { ok: bool = true, automaton: str, surface_version: u64, pages: Vec<ShownPage> }
 
-priv fn no_page(name: str, page: str) -> Answer { coded(404, "no_such_page", "the automaton $name has no page `$page`") }
+priv fn no_page(app: temper_sqldb.Address, page: str) -> Answer { coded(404, "no_such_page", "the automaton ${app.name} has no page `$page`") }
 
 /// Put a named page beside the one the automaton shows, or in place of its page of that name. As for `put_surface`,
 /// and an automaton has `PAGES_MAX` of them at most.
-pub fn Engine.put_page(mut e: Engine, name: str, note: temper_sqldb.PageNote, body: Vec<u8>, content_type: Option<str>, caller: Caller) -> Answer needs { Outside } {
+pub fn Engine.put_page(mut e: Engine, app: temper_sqldb.Address, note: temper_sqldb.PageNote, body: Vec<u8>, content_type: Option<str>, caller: Caller) -> Answer needs { Outside } {
     try {
-        let i = e.load(name)?
+        let i = e.load(app)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
         let (page, kind) = match page_in(body, content_type) { .Ok(it) => it.clone(), .Err(answer) => return answer.clone() }
-        if e.stores.page(name, note.name)? is .Some(now) && now.surface.body == page && now.surface.content_type == kind && now.note == note {
-            return Answer { status: 200, body: std.json.encode(PageNow { automaton: name.clone(), page: note.name.clone(), version: now.surface.version }) }
+        if e.stores.page(app, note.name)? is .Some(now) && now.surface.body == page && now.surface.content_type == kind && now.note == note {
+            return Answer { status: 200, body: std.json.encode(PageNow { automaton: app.name.clone(), page: note.name.clone(), version: now.surface.version }) }
         }
-        match e.stores.put_page(name, note, page, kind, e.now().to_i64())? {
-            .At { version } => Answer { status: 200, body: std.json.encode(PageNow { automaton: name.clone(), page: note.name.clone(), version }) },
-            .NoAutomaton => no_automaton(name),
+        match e.stores.put_page(app, note, page, kind, e.now().to_i64())? {
+            .At { version } => Answer { status: 200, body: std.json.encode(PageNow { automaton: app.name.clone(), page: note.name.clone(), version }) },
+            .NoAutomaton => no_automaton(app),
             .TooMany => Refusal { status: 409, code: "too_many_pages", reason: "an automaton has ${temper_sqldb.PAGES_MAX} named pages at most", more: [("limit", "${temper_sqldb.PAGES_MAX}")] }.answer(),
         }
-    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+    } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 
 /// Take a named page away, for a caller who may deploy the automaton.
-pub fn Engine.drop_page(mut e: Engine, name: str, page: str, caller: Caller) -> Answer needs { Outside } {
+pub fn Engine.drop_page(mut e: Engine, app: temper_sqldb.Address, page: str, caller: Caller) -> Answer needs { Outside } {
     try {
-        let i = e.load(name)?
+        let i = e.load(app)?
         if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
-        if !e.stores.drop_page(name, page)? { return no_page(name, page) }
-        Answer { status: 200, body: std.json.encode(PageGone { automaton: name.clone(), page: page.clone() }) }
-    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+        if !e.stores.drop_page(app, page)? { return no_page(app, page) }
+        Answer { status: 200, body: std.json.encode(PageGone { automaton: app.name.clone(), page: page.clone() }) }
+    } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 
 /// Which pages the automaton has. Anyone may ask, as for the pages themselves.
-pub fn Engine.pages(mut e: Engine, name: str) -> Answer needs { Outside } {
+pub fn Engine.pages(mut e: Engine, app: temper_sqldb.Address) -> Answer needs { Outside } {
     try {
-        let _ = e.load(name)?
-        let .Some(row) = e.stores.standing(name)? else { return no_automaton(name) }
-        let pages = [ShownPage { name: p.note.name.clone(), title: p.note.title.clone(), kind: p.note.kind.word(), content_type: p.content_type.clone(), version: p.version, updated_at: p.updated_at } for p in e.stores.pages(name)?]
-        Answer { status: 200, body: std.json.encode(PagesNow { automaton: name.clone(), surface_version: row.surface_version, pages }) }
-    } catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+        let _ = e.load(app)?
+        let .Some(row) = e.stores.standing(app)? else { return no_automaton(app) }
+        let pages = [ShownPage { name: p.note.name.clone(), title: p.note.title.clone(), kind: p.note.kind.word(), content_type: p.content_type.clone(), version: p.version, updated_at: p.updated_at } for p in e.stores.pages(app)?]
+        Answer { status: 200, body: std.json.encode(PagesNow { automaton: app.name.clone(), surface_version: row.surface_version, pages }) }
+    } catch { Turned { answer } => answer, why => e.answer_for(app, why) }
 }
 
 // ---- Retiring
@@ -663,7 +677,7 @@ priv struct RetiredNow {
     retired: bool = true,
     position: u64,
     chain_head: str,
-    /// The automatons that import it, whose messages to it fail from now on.
+    /// The automatons that import it, whose messages to it fail from now on. One of another tenant has it in front.
     imported_by: Vec<str>,
     /// The automatons that listen to it, which hear of nothing more.
     listened_by: Vec<str>,
@@ -671,32 +685,32 @@ priv struct RetiredNow {
 
 /// Retire an automaton for good: it takes no more requests on any node, its timers and effects end, and its name
 /// is not used again. Its source and records stay in the database.
-pub fn Engine.retire(mut e: Engine, name: str, caller: Caller) -> Answer needs { Outside } {
-    let answer = e.retire_now(name, caller) catch { Turned { answer } => answer, why => e.answer_for(name, why) }
+pub fn Engine.retire(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
+    let answer = e.retire_now(app, caller) catch { Turned { answer } => answer, why => e.answer_for(app, why) }
     e.sync_listening()
     answer
 }
 
-priv fn Engine.retire_now(mut e: Engine, name: str, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
-    let .Some(row) = e.stores.find(name)? else { return no_automaton(name) }
-    if row.deleted { return retired(name) }
+priv fn Engine.retire_now(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let .Some(row) = e.stores.find(app)? else { return no_automaton(app) }
+    if row.deleted { return retired(app) }
     let version = row.version
     // Whoever runs the node may take any away. One with no version has no policy yet, so it is its maker's.
     if version > 0 && !caller.is_platform {
-        let i = e.load(name)?
+        let i = e.load(app)?
         version = e.loaded[i].admitted.app.version
         if e.kept_from(i, [.AppDelete], caller)? is .Some(refused) { return refused }
     } else if !caller.is_platform && (row.maker.is_empty() || caller.principal().acting_for() != .Some(row.maker.clone())) {
-        return coded(403, "not_allowed", "only who made $name may retire it")
+        return coded(403, "not_allowed", "only who made ${app.name} may retire it")
     }
-    let imported_by = e.importers(name, row.tenant)?
-    let listened_by = e.listeners(name, row.tenant)?
+    let imported_by = e.importers(app)?
+    let listened_by = e.listeners(app)?
     row.deleted = true
     // The caller was judged by the policy of the version that is retired.
-    if !e.stores.put(row, .Some(version))? { return Answer.refuse(409, "another version of $name was deployed meanwhile") }
+    if !e.stores.put(row, .Some(version))? { return Answer.refuse(409, "another version of ${app.name} was deployed meanwhile") }
     // Nobody tells it of a move any more.
-    if e.place_of(name) is .Some(i) { e.owes_listening(e.loaded[i].admitted.app.clone()) }
-    e.drop(name)
-    let at = e.standing_of(name)?
-    Answer { status: 200, body: std.json.encode(RetiredNow { app: name.clone(), version, position: at.position, chain_head: at.chain_head, imported_by, listened_by }) }
+    if e.place_of(app) is .Some(i) { e.owes_listening(e.loaded[i].admitted.app.clone(), app.tenant) }
+    e.drop(app)
+    let at = e.standing_of(app)?
+    Answer { status: 200, body: std.json.encode(RetiredNow { app: app.name.clone(), version, position: at.position, chain_head: at.chain_head, imported_by, listened_by }) }
 }

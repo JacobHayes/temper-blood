@@ -107,7 +107,7 @@ priv fn ids(page: ListPage) -> str { std.text.join([r.id.clone() for r in page.r
 test "a record type is a table with a typed column for each field" {
     provide { std.sys.Host } {
         let app = parsed(source("fixtures/bloody_temper.blood")?)
-        let lite = schema_ddl(app, .Sqlite)?
+        let lite = schema_ddl(app, .Sqlite, "t1/${app.name}")?
         assert lite[0] == "CREATE TABLE IF NOT EXISTS \"Wave\" (
   \"id\" TEXT PRIMARY KEY,
   \"phase\" TEXT NOT NULL,
@@ -129,13 +129,13 @@ test "a record type is a table with a typed column for each field" {
         assert lite[2] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"Wave\" (\"wave_order\")"
         assert lite[4] == "CREATE INDEX IF NOT EXISTS \"Wave.updated.id\" ON \"Wave\" (\"updated\", \"id\")"
 
-        let pg = schema_ddl(app, .Postgres)?
-        assert pg[0] == "CREATE SCHEMA IF NOT EXISTS \"app_blood_temper\""
-        assert pg[1].contains("CREATE TABLE IF NOT EXISTS \"app_blood_temper\".\"Wave\" (\n  \"id\" TEXT PRIMARY KEY COLLATE \"C\",\n  \"phase\" TEXT NOT NULL COLLATE \"C\",\n")
+        let pg = schema_ddl(app, .Postgres, "t1/${app.name}")?
+        assert pg[0] == "CREATE SCHEMA IF NOT EXISTS \"app_t1/blood_temper\""
+        assert pg[1].contains("CREATE TABLE IF NOT EXISTS \"app_t1/blood_temper\".\"Wave\" (\n  \"id\" TEXT PRIMARY KEY COLLATE \"C\",\n  \"phase\" TEXT NOT NULL COLLATE \"C\",\n")
         assert pg[1].contains("  \"wave_order\" BIGINT,\n")
         // Free text of any length can't go into a B-tree of Postgres.
-        assert pg[2] == "CREATE INDEX IF NOT EXISTS \"Wave.title\" ON \"app_blood_temper\".\"Wave\" USING hash (\"title\")"
-        assert pg[3] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"app_blood_temper\".\"Wave\" (\"wave_order\")"
+        assert pg[2] == "CREATE INDEX IF NOT EXISTS \"Wave.title\" ON \"app_t1/blood_temper\".\"Wave\" USING hash (\"title\")"
+        assert pg[3] == "CREATE INDEX IF NOT EXISTS \"Wave.wave_order\" ON \"app_t1/blood_temper\".\"Wave\" (\"wave_order\")"
     }
 }
 
@@ -162,7 +162,7 @@ test "every real automaton gets its tables, and each column is there with its ty
             }
             // All of it can run again, and changes nothing.
             let before = contents(mut s)?
-            for sql in schema_ddl(app, .Sqlite)? { let _ = s.db.exec(sql)? }
+            for sql in schema_ddl(app, .Sqlite, "t1/${app.name}")? { let _ = s.db.exec(sql)? }
             assert contents(mut s)? == before
         }
     }
@@ -174,28 +174,28 @@ test "a name that isn't a plain identifier never gets into SQL or a path" {
         for name in ["", "../up", "a b", "1st", "a\"b", "é"] {
             let bad = app.clone()
             bad.name = name.clone()
-            assert (try schema_ddl(bad, .Sqlite)) is .Err(.BadName { .. })
+            assert (try schema_ddl(bad, .Sqlite, "t1/${bad.name}")) is .Err(.BadName { .. })
             let opened = try SqliteAppStore.open("/nowhere/at/all", bad)
             assert opened is .Err(.Schema(.BadName { .. }))
             if move opened is .Ok(s) { s.close() }
             let table = app.clone()
             table.records[0].name = name.clone()
-            assert (try schema_ddl(table, .Postgres)) is .Err(.BadName { .. })
+            assert (try schema_ddl(table, .Postgres, "t1/${table.name}")) is .Err(.BadName { .. })
             let field = app.clone()
             field.records[0].fields[0].name = name.clone()
-            assert (try schema_ddl(field, .Postgres)) is .Err(.BadName { .. })
+            assert (try schema_ddl(field, .Postgres, "t1/${field.name}")) is .Err(.BadName { .. })
         }
         for name in ["__events", "sqlite_master", "SQLite_x"] {
             let own = app.clone()
             own.records[0].name = name.clone()
-            assert (try schema_ddl(own, .Sqlite)) is .Err(.BadName { .. })
+            assert (try schema_ddl(own, .Sqlite, "t1/${own.name}")) is .Err(.BadName { .. })
         }
         // SQLite takes these for one column, and Postgres doesn't.
         let twice = app.clone()
         twice.records[0].fields[0].name = "Headline"
         twice.records[0].marks = []
-        assert (try schema_ddl(twice, .Sqlite)) is .Err(.BadName { .. })
-        assert (try schema_ddl(twice, .Postgres)).is_ok()
+        assert (try schema_ddl(twice, .Sqlite, "t1/${twice.name}")) is .Err(.BadName { .. })
+        assert (try schema_ddl(twice, .Postgres, "t1/${twice.name}")).is_ok()
     }
 }
 
@@ -519,21 +519,21 @@ test "a query names only columns, and says what is wrong with it" {
             ("title eq 'x' title", "", "$$filter"), ("title eq 'x' and", "", "$$filter"), ("pending gt 'x'", "", "pending"), ("pending eq 'x'", "", "pending"), ("last_job gt 'x'", "", "last_job"),
             ("", "nope", "nope"), ("", "title up", "$$orderby"), ("", "title,,capacity", "$$orderby"), ("", "title,title desc", "title"), ("", "pending", "pending"), ("", "id; DROP TABLE Queue", "$$orderby"),
         ] {
-            match (try compile_list(app, "Queue", .Sqlite, filter, orderby, 5, .None)) {
+            match (try compile_list(app, "t1/dispatch_queue", "Queue", .Sqlite, filter, orderby, 5, .None)) {
                 .Ok(q) => { assert "refused" == q.sql },
                 .Err(why) => { assert "$filter, $orderby: ${why.names}" == "$filter, $orderby: $names" },
             }
         }
         let deep: str = ""
         for _ in 0..200 { deep.push("(") }
-        assert (try compile_list(app, "Queue", .Sqlite, deep, "", 5, .None)).is_err()
+        assert (try compile_list(app, "t1/dispatch_queue", "Queue", .Sqlite, deep, "", 5, .None)).is_err()
 
-        let start = "SELECT ${column_list(stored_columns(app.records[0]), .Postgres)} FROM \"app_dispatch_queue\".\"Queue\""
-        let q = compile_list(app, "Queue", .Postgres, "title eq 'a' and last_job ne 'b' and opened_by eq null", "capacity desc,id asc", 5, .None)?
+        let start = "SELECT ${column_list(stored_columns(app.records[0]), .Postgres)} FROM \"app_t1/dispatch_queue\".\"Queue\""
+        let q = compile_list(app, "t1/dispatch_queue", "Queue", .Postgres, "title eq 'a' and last_job ne 'b' and opened_by eq null", "capacity desc,id asc", 5, .None)?
         assert q.sql == "$start WHERE (\"title\" = $$1 AND \"last_job\" IS DISTINCT FROM $$2 AND \"opened_by\" IS NULL) ORDER BY \"capacity\" DESC, \"id\" ASC LIMIT $$3"
         assert q.params == [.Text("a"), .Json("\"b\""), .Int(5)]
         let after = cursor_text(read_order(app.records[0], "capacity desc,id asc")?, [.Int(7), .Text("x")])
-        let next = compile_list(app, "Queue", .Postgres, "", "capacity desc,id asc", 5, .Some(after))?
+        let next = compile_list(app, "t1/dispatch_queue", "Queue", .Postgres, "", "capacity desc,id asc", 5, .Some(after))?
         assert next.sql == "$start WHERE (\"capacity\" <= $$1 AND ((\"capacity\" < $$2) OR (\"capacity\" = $$3 AND \"id\" > $$4))) ORDER BY \"capacity\" DESC, \"id\" ASC LIMIT $$5"
         assert next.params == [.Int(7), .Int(7), .Int(7), .Text("x"), .Int(5)]
     }
@@ -673,15 +673,15 @@ test "a new version adds columns, and every row, event and timer is still there"
         let text = source("fixtures/bloody_temper.blood")?
         let v1 = parsed(text)
         let v2 = parsed(with_risk(text), 2)
-        assert evolve_ddl(v1, v2, .Sqlite)? == [
+        assert evolve_ddl(v1, v2, .Sqlite, "t1/${v1.name}")? == [
             "ALTER TABLE \"Wave\" ADD COLUMN \"risk\" TEXT DEFAULT 'it''s \\unknown'",
             "ALTER TABLE \"Wave\" ADD COLUMN \"checked\" TEXT",
             "CREATE INDEX IF NOT EXISTS \"Wave.risk\" ON \"Wave\" (\"risk\")",
         ]
-        assert evolve_ddl(v1, v2, .Postgres)? == [
-            "ALTER TABLE \"app_blood_temper\".\"Wave\" ADD COLUMN \"risk\" TEXT COLLATE \"C\" DEFAULT E'it''s \\\\unknown'",
-            "ALTER TABLE \"app_blood_temper\".\"Wave\" ADD COLUMN \"checked\" JSONB",
-            "CREATE INDEX IF NOT EXISTS \"Wave.risk\" ON \"app_blood_temper\".\"Wave\" USING hash (\"risk\")",
+        assert evolve_ddl(v1, v2, .Postgres, "t1/${v1.name}")? == [
+            "ALTER TABLE \"app_t1/blood_temper\".\"Wave\" ADD COLUMN \"risk\" TEXT COLLATE \"C\" DEFAULT E'it''s \\\\unknown'",
+            "ALTER TABLE \"app_t1/blood_temper\".\"Wave\" ADD COLUMN \"checked\" JSONB",
+            "CREATE INDEX IF NOT EXISTS \"Wave.risk\" ON \"app_t1/blood_temper\".\"Wave\" USING hash (\"risk\")",
         ]
         let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
         defer std.r#test.TempDir.close(move dir)?
@@ -751,7 +751,7 @@ test "a field that goes and comes back as another type loses nothing" {
         v2.version = 2
         v2.records[0].fields = [f.clone() for f in v1.records[0].fields if f.name != "headline"]
         v2.records[0].marks = [m.clone() for m in v1.records[0].marks if !(m is .Indexed("headline"))]
-        let changes = evolve_ddl(v1, v2, .Sqlite)?
+        let changes = evolve_ddl(v1, v2, .Sqlite, "t1/${v1.name}")?
         assert changes == ["DROP INDEX IF EXISTS \"Wave.headline\"", "ALTER TABLE \"Wave\" RENAME COLUMN \"headline\" TO \"headline~2\""]
         s.evolve(v2)?
         assert look(mut s, "SELECT \"headline~2\" FROM \"Wave\"")? == ["h of One"]
@@ -802,7 +802,7 @@ test "every real automaton takes a version with one more field on each record ty
             defer s.close()
             // Its own shape, read back from the database, is what the change starts from.
             let .Some(kept) = shape_app(v1.name, shape_json(v1)) else { assert false; return }
-            assert evolve_ddl(kept, v2, .Postgres)? == ["ALTER TABLE \"app_${v1.name}\".\"${r.name}\" ADD COLUMN \"added\" BOOLEAN DEFAULT false" for r in v1.records]
+            assert evolve_ddl(kept, v2, .Postgres, "t1/${kept.name}")? == ["ALTER TABLE \"app_t1/${v1.name}\".\"${r.name}\" ADD COLUMN \"added\" BOOLEAN DEFAULT false" for r in v1.records]
             s.evolve(v2)?
             for r in v1.records { assert columns_there(mut s, r.name)?.contains("added INTEGER") }
         }

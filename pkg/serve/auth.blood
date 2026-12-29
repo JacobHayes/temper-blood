@@ -2,6 +2,9 @@
 ///
 /// With a key to check tokens by, a caller is what a signed token says and nothing else: the `X-Caller-*`
 /// headers are not read. Without one the headers are believed, so whatever sets them has to stand in front.
+///
+/// Every token names the tenant it is of, and one that does not is refused. A request without one says in its path which
+/// tenant's automaton it means.
 namespace temper_serve
 
 /// What this node asks of requests. It holds secrets, so it has no `Show`.
@@ -20,6 +23,9 @@ pub struct Gate {
     pub platform: Option<PlatformKey> = .None,
     /// Who may deploy a new automaton, which has no policy of its own to ask yet. Without it, whoever gets in.
     pub creators: Option<Vec<temper_ir.Who>> = .None,
+    /// Who looks after the whole install: with a token of the system tenant they reach every tenant's automatons, and they
+    /// alone deploy new ones into the system tenant. Without it, nobody but the platform.
+    pub installers: Option<Vec<temper_ir.Who>> = .None,
 }
 
 /// A caller the gate lets in, and when their token ends.
@@ -50,9 +56,9 @@ pub fn Gate.check(g: Gate, r: Request, now_ms: u64, known: Vec<temper_sqldb.Bind
     for text in asked {
         let others = g.others_in(text, now_ms, known) catch { BadToken { why, code } => return .Err(coded(401, code, "`$ALSO`: $why", ALSO)) }
         for other in others {
+            // All of them read the same automaton, so each has to reach it.
+            if g.takes_tokens() && other.caller.tenant != admitted.caller.tenant { return .Err(coded(403, "names_another_tenant", "`$ALSO` holds a token for another tenant's automatons", ALSO)) }
             if admitted.reach.clone() is .Some(mine) && other.reach is .Some(its) {
-                // All of them read the same automaton, so each has to reach it.
-                if its.tenant != mine.tenant { return .Err(coded(403, "names_another_tenant", "`$ALSO` holds a token for another tenant's automatons", ALSO)) }
                 if mine.app.is_empty() { admitted.reach = .Some(Reach { app: its.app.clone(), ..mine.clone() }) } else if !its.app.is_empty() && its.app != mine.app { return .Err(coded(403, "bound_to_another_app", "`$ALSO` holds a token for another automaton", ALSO)) }
             }
             // An answer may keep coming, and it ends with the first of the tokens.
@@ -232,11 +238,14 @@ pub fn Gate.read_token(g: Gate, token: str, now_ms: u64, known: Vec<temper_sqldb
     let until_ms: Option<u64> = if exp < 253_402_300_800_000.0 { .Some(exp.to_u64()) } else { .None }
     if g.platform.is_some() {
         let .Some(b) = binding else { return Admitted { caller: Caller { is_platform: true }, until_ms } }
-        return Admitted { caller: bound_caller(claims, b)?, until_ms, reach: .Some(Reach { tenant: b.tenant.clone(), app: b.app.clone(), manages_apps: b.manages_apps }) }
+        return Admitted { caller: bound_caller(claims, b)?, until_ms, reach: .Some(Reach { app: b.app.clone(), manages_apps: b.manages_apps }) }
     }
     if g.audience is .Some(wanted) && !is_for(claims, wanted) { fail BadToken { why: "the token is for another audience", code: "unknown_issuer" } }
     if g.issuer.is_some() && text_claim(claims, "iss")? != g.issuer { fail BadToken { why: "the token is from another issuer", code: "unknown_issuer" } }
-    Admitted { caller: claimed(claims)?, until_ms }
+    let caller = claimed(claims)?
+    if caller.tenant.is_empty() { fail BadToken { why: "the token names no tenant", code: "no_tenant" } }
+    if !temper_sqldb.is_tenant(caller.tenant) { fail BadToken { why: "the token's `tenant` can be no tenant's id" } }
+    Admitted { caller, until_ms }
 }
 
 /// The caller that `claims` speak of.
@@ -251,12 +260,12 @@ priv fn claimed(claims: std.json.DocNode) -> Caller fails { BadToken } {
         issuer: text_claim(claims, "iss")?,
         // A token may be for some automatons alone. An empty list is for none.
         only_automatons: if claims.get("only_automatons").is_some() { .Some(names_claim(claims, "only_automatons")?) } else { .None },
+        tenant: text_claim(claims, "tenant")? ?? "",
         // And for some moves alone. An empty list is for none.
         only_moves: if claims.get("only_moves").is_some() { .Some(names_claim(claims, "only_moves")?) } else { .None },
     }
     c.agent = acting_under(c.agent, claims)?
     c.held_in = text_claim(claims, "delegation_in")?
-    c.automatons_in = text_claim(claims, "only_automatons_in")?
     // An agent is allowed nothing but by the roles it was hired for, whatever else its token gives it.
     for cap in ["allowed_roles", "hired_roles", "only_roles"] {
         if claims.get(cap).is_none() { continue }
@@ -353,6 +362,7 @@ priv fn caller_of(r: Request) -> Caller {
         agent_kind: r.header("X-Caller-Agent-Kind"),
         roles: names_in(r.header("X-Caller-Role") ?? ""),
         groups: names_in(r.header("X-Caller-Group") ?? ""),
+        tenant: r.header("X-Caller-Tenant") ?? "",
     }
 }
 
@@ -364,9 +374,9 @@ priv fn names_in(text: str) -> Vec<str> { [name.trim().clone() for name in text.
 @derive(Eq, Show)
 pub struct Unheard { pub answer: Answer, pub trouble: Option<str> = .None }
 
-/// A request to `POST /hooks/<app>/<route>`, as it came. A header may hold a secret of the sender's.
+/// A request to `POST /tenants/<tenant>/apps/<app>/hooks/<route>`, as it came. A header may hold a secret of the sender's.
 @derive(Eq, Show)
-pub struct Knock { pub app: str, pub route: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
+pub struct Knock { pub app: temper_sqldb.Address, pub route: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
 
 /// `X-Event-Id`, which no signature has to cover.
 priv fn Knock.event(k: Knock) -> Option<str> {
@@ -376,7 +386,7 @@ priv fn Knock.event(k: Knock) -> Option<str> {
 
 /// A request that a route's module has to check. It holds the keys to check it with, so it has no `Show`.
 pub struct Check {
-    pub app: str,
+    pub app: temper_sqldb.Address,
     pub route: str,
     pub record: str,
     pub move_name: str,
@@ -397,17 +407,17 @@ priv const HOOK_PREFIX: str = "hook/"
 pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Result<Check, Unheard> {
     for i in app.ingresses {
         if i.name != k.route && i.path != "/${k.route}" && i.path != "/hooks/${k.route}" { continue }
-        if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` names no secret") }) }
+        if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${k.app.text()}: the ingress `${i.name}` names no secret") }) }
         let .Some(decl) = find_module(app, i.verifier) else {
-            return .Err(Unheard { answer: unchecked(502), trouble: .Some("${app.name}: the ingress `${i.name}` has no module `${i.verifier}`") })
+            return .Err(Unheard { answer: unchecked(502), trouble: .Some("${k.app.text()}: the ingress `${i.name}` has no module `${i.verifier}`") })
         }
         let its = keys_for(vault, i.secrets, ingress_uses(i.name, decl.source_hash)) catch { NoSuchKey { key } =>
-            return .Err(Unheard { answer: unsigned(), trouble: .Some("${app.name}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
+            return .Err(Unheard { answer: unsigned(), trouble: .Some("${k.app.text()}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
         }
         let body = std.Vec.to_str(k.body) catch { std.Malformed { .. } => return .Err(Unheard { answer: Answer.refuse(400, "the body is not UTF-8") }) }
         let headers = [temper_modules.Header { name: h.0.clone(), value: h.1.clone() } for h in k.headers]
         return .Ok(Check {
-            app: app.name.clone(),
+            app: k.app.clone(),
             route: i.name.clone(),
             record: i.target_record.clone(),
             move_name: i.target_move.clone(),
@@ -430,7 +440,7 @@ pub fn believe(c: Check, verdict: Result<temper_modules.VerifyOutcome, temper_mo
         .Err(e) => {
             // One that was too slow, or has no runner yet, may do better another time.
             let status: u64 = if e is .Timeout { .. } | .NotConfigured { .. } { 503 } else { 502 }
-            return .Err(Unheard { answer: unchecked(status), trouble: .Some("${c.app}: the route `${c.route}` could not check a request: ${e.message()}") })
+            return .Err(Unheard { answer: unchecked(status), trouble: .Some("${c.app.text()}: the route `${c.route}` could not check a request: ${e.message()}") })
         },
     }
     if !said.ok { return .Err(Unheard { answer: unsigned() }) }

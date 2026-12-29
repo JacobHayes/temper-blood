@@ -1,4 +1,4 @@
-/// An automaton in a SQLite file of its own, `<dir>/<app>.db`.
+/// An automaton in a SQLite file of its own, `<dir>/<name>.db`, where `dir` is its tenant's.
 namespace temper_sqldb
 
 /// One automaton's database. Every call is one transaction, and one that fails leaves the file as it was.
@@ -58,32 +58,32 @@ pub fn SqliteAppStore.apply_move(
     mut s: SqliteAppStore, record_name: str, id: str, move_name: str, inputs: Vec<temper_ir.FieldVal>, ctx: temper_ir.Ctx, idempotency_key: Option<str>,
 ) -> MoveReceipt needs { std.sys.Fs } fails { StoreError } {
     let call = Call { record: record_name.clone(), id: id.clone(), move_name: move_name.clone(), inputs: inputs.clone(), ctx: ctx.clone(), key: idempotency_key.clone() }
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<MoveReceipt>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_move<StoreError>(here, call, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The record as `ctx` may see it, and every caller in `also`.
 pub fn SqliteAppStore.read_record(mut s: SqliteAppStore, record_name: str, id: str, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> RecordView needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<RecordView>(mut s.db, "BEGIN", { mut db => try run_read<StoreError>(here, record_name, id, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
 /// Make the one move of record `id` that takes a file, with these bytes. The file is kept if the move is made.
 pub fn SqliteAppStore.upload(mut s: SqliteAppStore, record_name: str, id: str, body: Vec<u8>, ctx: temper_ir.Ctx, idempotency_key: Option<str>, beside: Vec<temper_ir.FieldVal> = []) -> MoveReceipt needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     let call = here.upload_call(record_name, id, body, ctx, idempotency_key, beside)?
     file_run<MoveReceipt>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_move<StoreError>(here, call, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The file the record holds, for a caller who may read it.
 pub fn SqliteAppStore.read_file(mut s: SqliteAppStore, record_name: str, id: str, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> StoredFile needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<StoredFile>(mut s.db, "BEGIN", { mut db => try run_file<StoreError>(here, record_name, id, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
 /// How large the files are that these records have or had.
 pub fn SqliteAppStore.file_sizes(mut s: SqliteAppStore, record_name: str, ids: Vec<str>) -> Vec<FileSize> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<FileSize>>(mut s.db, "BEGIN", { mut db => try run_sizes<StoreError>(here, record_name, ids, { q => ask_file(mut db, q)? }) })?
 }
 
@@ -92,49 +92,49 @@ pub fn SqliteAppStore.file_sizes(mut s: SqliteAppStore, record_name: str, ids: V
 pub fn SqliteAppStore.list_records(
     mut s: SqliteAppStore, record_name: str, filter: str, orderby: str, top: u64, cursor: Option<str>, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = [], skip: u64 = 0,
 ) -> ListPage needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<ListPage>(mut s.db, "BEGIN", { mut db => try run_list<StoreError>(here, record_name, filter, orderby, top, skip, cursor, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
 /// The record's last `top` moves, and whether its whole log is as it was written.
 pub fn SqliteAppStore.read_history(mut s: SqliteAppStore, record_name: str, id: str, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> History needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<History>(mut s.db, "BEGIN", { mut db => try run_history<StoreError>(here, record_name, id, top, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
 /// What the record still waits for.
 pub fn SqliteAppStore.waiting(mut s: SqliteAppStore, record_name: str, id: str) -> Waiting needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Waiting>(mut s.db, "BEGIN", { mut db => try run_waiting<StoreError>(here, record_name, id, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The moves made at `since_ms` or later, in the order of their times.
 pub fn SqliteAppStore.moves_since(mut s: SqliteAppStore, since_ms: i64) -> Vec<Happened> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Happened>>(mut s.db, "BEGIN", { mut db => try run_moves<StoreError>(here, since_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The automaton's `top` soonest timers, and what waits in its outbox.
 pub fn SqliteAppStore.agenda(mut s: SqliteAppStore, top: u64) -> Agenda needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Agenda>(mut s.db, "BEGIN", { mut db => try run_agenda<StoreError>(here, top, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Fire a timer that is due. `.None` if it is not armed any more, or not due.
 pub fn SqliteAppStore.fire_timer(mut s: SqliteAppStore, timer: Timer, now_ms: i64) -> Option<Worked> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Worked>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_timer<StoreError>(here, timer, now_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Take up to `top` effects of these kinds, which nobody else then gets for `hold_ms`.
 pub fn SqliteAppStore.claim_outbox(mut s: SqliteAppStore, kinds: Vec<EffectKind>, top: u64, now_ms: i64, hold_ms: i64) -> Vec<Effect> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Effect>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_claim<StoreError>(here, kinds, top, now_ms, hold_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Carry out an `Intent`, a `SendToRecord` or a `MakeIfMissing`. `.None` if that was done before.
 pub fn SqliteAppStore.carry_out(mut s: SqliteAppStore, effect: Effect, now_ms: i64) -> Option<Worked> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Worked>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_effect<StoreError>(here, effect, .None, now_ms, { q => ask_file(mut db, q)? }) })?
 }
 
@@ -143,142 +143,142 @@ pub fn SqliteAppStore.carry_out(mut s: SqliteAppStore, effect: Effect, now_ms: i
 pub fn SqliteAppStore.complete_outbox(
     mut s: SqliteAppStore, effect: Effect, moves: Vec<(str, Vec<temper_ir.FieldVal>)>, now_ms: i64,
 ) -> Option<Worked> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Worked>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_effect<StoreError>(here, effect, .Some(moves.clone()), now_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The addresses that hear of the automaton's moves.
 pub fn SqliteAppStore.webhooks(mut s: SqliteAppStore) -> Vec<Webhook> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Webhook>>(mut s.db, "BEGIN", { mut db => try run_webhooks<StoreError>(here, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Add an address, or put `hook` in place of the one with its id.
 pub fn SqliteAppStore.put_webhook(mut s: SqliteAppStore, hook: Webhook) needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<()>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_put_webhook<StoreError>(here, hook, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Take an address away, with the notices it has not had.
 pub fn SqliteAppStore.drop_webhook(mut s: SqliteAppStore, id: str) -> Option<Webhook> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Webhook>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_drop_webhook<StoreError>(here, id, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Take a notice that is due for each address that nobody sends one. Nobody else then sends it any for `hold_ms`.
 pub fn SqliteAppStore.claim_notices(mut s: SqliteAppStore, now_ms: i64, hold_ms: i64) -> Vec<Notice> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Notice>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_claim_notices<StoreError>(here, now_ms, hold_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// A notice goes from the outbox, or is due again at `again_ms`.
 pub fn SqliteAppStore.told(mut s: SqliteAppStore, notice: Notice, again_ms: Option<i64>) needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<()>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_told<StoreError>(here, notice, again_ms, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Every subscription of another automaton to this one's moves.
 pub fn SqliteAppStore.subscribers(mut s: SqliteAppStore) -> Vec<Subscriber> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Subscriber>>(mut s.db, "BEGIN", { mut db => try run_subscribers<StoreError>(here, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Put `wanted` in place of the subscriptions that the automaton `listener` has. False if there would be too many.
 pub fn SqliteAppStore.subscribe(mut s: SqliteAppStore, listener: str, wanted: Vec<Subscriber>) -> bool needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<bool>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_subscribe<StoreError>(here, listener, wanted, { q => ask_file(mut db, q)? }) })?
 }
 
 /// What each subscription to this one's moves has missed.
 pub fn SqliteAppStore.missed(mut s: SqliteAppStore) -> Vec<Missed> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Missed>>(mut s.db, "BEGIN", { mut db => try run_missed<StoreError>(here, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Give up what `effect` was to tell a listener, and count it among what its subscription missed, which is the
 /// answer. `.None` if it had an answer before.
 pub fn SqliteAppStore.give_up(mut s: SqliteAppStore, effect: Effect) -> Option<Missed> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Missed>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_give_up<StoreError>(here, effect, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Whether `ctx` may make all of these changes of the automaton now, by its policy and its live rules. With `evolves`
 /// a new version is about to stand in place of this one, and if it may, the log says so from now on.
 pub fn SqliteAppStore.may_change(mut s: SqliteAppStore, changes: Vec<temper_ir.AppChangeKind>, ctx: temper_ir.Ctx, evolves: bool = false) -> temper_policy.Decision needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<temper_policy.Decision>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_change<StoreError>(here, changes, ctx, evolves, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The rules put on the automaton while it runs, for a caller who may change them.
 pub fn SqliteAppStore.guardrails(mut s: SqliteAppStore, ctx: temper_ir.Ctx) -> Vec<Guardrail> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Guardrail>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_manage<StoreError>(here, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Put a rule on the automaton, or in place of the one with its id. The next move that is decided is decided by it.
 pub fn SqliteAppStore.put_guardrail(mut s: SqliteAppStore, id: Option<str>, statement: str, ctx: temper_ir.Ctx) -> Guardrail needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Guardrail>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_put_guardrail<StoreError>(here, id, statement, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Take a rule off the automaton.
 pub fn SqliteAppStore.drop_guardrail(mut s: SqliteAppStore, id: str, ctx: temper_ir.Ctx) -> Option<Guardrail> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<Guardrail>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_drop_guardrail<StoreError>(here, id, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Up to `top` records of a type that changed after position `after`, or without it the last `top` to change, for those
 /// who may read them. What changed up to `seen` was looked at before.
 pub fn SqliteAppStore.changes(mut s: SqliteAppStore, record_name: str, after: Option<u64>, seen: u64, top: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> Changes needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Changes>(mut s.db, "BEGIN", { mut db => try run_changes<StoreError>(here, record_name, after, seen, top, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
 /// What would come of each move if `ctx` made it now. Nothing is made.
 pub fn SqliteAppStore.judge(mut s: SqliteAppStore, trials: Vec<Trial>, ctx: temper_ir.Ctx) -> Vec<Judged> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Judged>>(mut s.db, "BEGIN", { mut db => try run_trials<StoreError>(here, trials, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// What this subject of this issuer, whom the automaton knows as `user`, holds by its grants at `now_ms`.
 pub fn SqliteAppStore.holding(mut s: SqliteAppStore, subject: str, issuer: str, user: str, now_ms: i64) -> Holding needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     holding_of(s.app, ask_file(mut s.db, here.held_by(subject, issuer, user, now_ms))?)?
 }
 
 /// The role that a field of one of this automaton's records names for `user`, for an automaton that was granted it.
 pub fn SqliteAppStore.listed(mut s: SqliteAppStore, record_name: str, id: str, field: str, user: str) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Option<str>>(mut s.db, "BEGIN", { mut db => try run_listed<StoreError>(here, record_name, id, field, user, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The grants that count now, if `ctx` may see them.
 pub fn SqliteAppStore.grants(mut s: SqliteAppStore, ctx: temper_ir.Ctx) -> Vec<Grant> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<Grant>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_grants<StoreError>(here, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Give a grant, or with `take` take it back, if `ctx` may.
 pub fn SqliteAppStore.grant(mut s: SqliteAppStore, asked: GrantAsk, take: bool, ctx: temper_ir.Ctx) -> GrantDone needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<GrantDone>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_grant<StoreError>(here, asked, take, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The keys there are, without what they hold, if `ctx` may see that.
 pub fn SqliteAppStore.vault(mut s: SqliteAppStore, ctx: temper_ir.Ctx) -> Vec<SealedKey> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<Vec<SealedKey>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_vault<StoreError>(here, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Put a sealed key in place of the one at version `at`, or with "" take it away, if `ctx` may.
 pub fn SqliteAppStore.write_key(mut s: SqliteAppStore, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx) -> KeyWritten needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     file_run<KeyWritten>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_write_key<StoreError>(here, handle, at, sealed, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
 /// Every key as it is stored, those that were taken away too, for the server to open.
 pub fn SqliteAppStore.sealed_keys(mut s: SqliteAppStore) -> Vec<SealedKey> needs { std.sys.Fs } fails { StoreError } {
-    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite }
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
     read_keys(ask_file(mut s.db, here.sealed_keys())?)?
 }
 
@@ -291,7 +291,7 @@ pub fn SqliteAppStore.evolve(mut s: SqliteAppStore, new_app: temper_ir.AppIr) ne
 }
 
 priv fn open_file(mut db: bsqlite.Database, app: temper_ir.AppIr, bundle: str) needs { std.sys.Fs } fails { StoreError } {
-    file_run<()>(mut db, "BEGIN IMMEDIATE", { mut d => try run_open<StoreError>(Here { app, bundle, dialect: .Sqlite }, { q => ask_file(mut d, q)? }) })?
+    file_run<()>(mut db, "BEGIN IMMEDIATE", { mut d => try run_open<StoreError>(Here { app, bundle, dialect: .Sqlite, space: app.name }, { q => ask_file(mut d, q)? }) })?
 }
 
 /// Run `body` in a transaction that `begin` starts, and keep all of it or none.

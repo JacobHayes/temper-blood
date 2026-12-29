@@ -48,10 +48,10 @@ struct Ask { priv filter: Option<Filter>, priv order: Vec<Order>, priv after: Op
 /// The page of `top` records of `record_name` after `cursor`. An empty `filter` takes every record, and
 /// an empty `orderby` is `updated asc,id asc`.
 pub fn compile_list(
-    app: temper_ir.AppIr, record_name: str, dialect: Dialect, filter: str, orderby: str, top: u64, cursor: Option<str>,
+    app: temper_ir.AppIr, space: str, record_name: str, dialect: Dialect, filter: str, orderby: str, top: u64, cursor: Option<str>,
 ) -> SqlQuery fails { QueryError } {
     let .Some(rec) = app.find_record(record_name) else { fail wrong("there is no record type `$record_name`", record_name) }
-    page_query(app.name, rec, dialect, read_ask(rec, filter, orderby, cursor)?, top)
+    page_query(space, rec, dialect, read_ask(rec, filter, orderby, cursor)?, top)
 }
 
 /// The records of a list that pass `test` too. `.None` if none can.
@@ -420,9 +420,9 @@ priv fn stored_columns(rec: temper_ir.RecordIr) -> Vec<str> {
 
 priv fn column_list(names: Vec<str>, dialect: Dialect) -> str { std.text.join([quoted(n, dialect) for n in names], ", ") }
 
-priv fn page_query(app_name: str, rec: temper_ir.RecordIr, dialect: Dialect, list: Ask, top: u64, skip: u64 = 0) -> SqlQuery {
+priv fn page_query(space: str, rec: temper_ir.RecordIr, dialect: Dialect, list: Ask, top: u64, skip: u64 = 0) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("SELECT ${column_list(stored_columns(rec), dialect)} FROM ${table_name(app_name, rec.name, dialect)}")
+    w.push("SELECT ${column_list(stored_columns(rec), dialect)} FROM ${table_name(space, rec.name, dialect)}")
     if list.filter is .Some(f) { w.push(" WHERE "); write_filter(mut w, rec, f) }
     if list.after is .Some(at) {
         w.push(if list.filter.is_some() { " AND " } else { " WHERE " })
@@ -440,9 +440,9 @@ priv fn page_query(app_name: str, rec: temper_ir.RecordIr, dialect: Dialect, lis
 }
 
 /// How many records the filter takes, wherever the cursor is.
-priv fn count_query(app_name: str, rec: temper_ir.RecordIr, dialect: Dialect, list: Ask) -> SqlQuery {
+priv fn count_query(space: str, rec: temper_ir.RecordIr, dialect: Dialect, list: Ask) -> SqlQuery {
     let w = Writer { dialect }
-    w.push("SELECT COUNT(*) FROM ${table_name(app_name, rec.name, dialect)}")
+    w.push("SELECT COUNT(*) FROM ${table_name(space, rec.name, dialect)}")
     if list.filter is .Some(f) { w.push(" WHERE "); write_filter(mut w, rec, f) }
     w.done()
 }

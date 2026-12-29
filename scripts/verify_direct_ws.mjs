@@ -90,7 +90,7 @@ async function postgres() {
 
 function token(claims, secret = SECRET) {
   const packed = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: "records", exp: Math.floor(Date.now() / 1000) + 900, ...claims })}`;
+  const signed = `${packed({ alg: "HS256", typ: "JWT" })}.${packed({ aud: "records", tenant: "lab", exp: Math.floor(Date.now() / 1000) + 900, ...claims })}`;
   return `${signed}.${crypto.createHmac("sha256", secret).update(signed).digest("base64url")}`;
 }
 const RITA = token({ sub: "rita", roles: ["owner"] });
@@ -150,7 +150,7 @@ class Client {
   }
   get isOpen() { return this.ws.readyState === WebSocket.OPEN && this.closed === null; }
 }
-const socketUrl = (n, app, by) => `${n.ws}/apps/${app}/ws${by ? `?token=${by}` : ""}`;
+const socketUrl = (n, app, by) => `${n.ws}/tenants/lab/apps/${app}/ws${by ? `?token=${by}` : ""}`;
 async function open(n, app, by) {
   const c = new Client(socketUrl(n, app, by));
   const hello = await c.find("HELLO", (m) => m.type === "HELLO");
@@ -209,7 +209,6 @@ function changed(source, pairs) {
 }
 /** A move that version 1 does not have. */
 const V2 = changed(V1, [
-  [`{ name: "seal", from: Statuses([Open]) },`, `{ name: "seal", from: Statuses([Open]) },\n    { name: "unseal", from: Statuses([Sealed]) },`],
   [`    @temper.action\n    pub fn seal(mut self) {`, `    @temper.action\n    pub fn unseal(mut self) {\n        if self.place != NotePlace.Sealed { fail "invalid status" }\n        self.place = NotePlace.Open\n    }\n\n    @temper.action\n    pub fn seal(mut self) {`],
   [`on Note moves [seal]`, `on Note moves [seal, unseal]`],
 ]);
@@ -228,11 +227,11 @@ async function run(tag, here, there) {
   const app = `notes_${tag}_${RUN}`;
   const say = (what) => `[${tag}] ${what}`;
   await ask(`${there.at}/automatons`, { by: RITA, body: named(V1, app) });
-  await until("the automaton is known", async () => (await fetch(`${here.at}/apps/${app}/openapi.json`)).ok);
+  await until("the automaton is known", async () => (await fetch(`${here.at}/tenants/lab/apps/${app}/openapi.json`)).ok);
   const evolve = (base, source) => ask(`${there.at}/apps/${app}/evolve`, { by: RITA, body: { base_version: base, source: named(source, app) } });
 
   await check(say("the instrument: a good token does get an upgrade, in the header and in the query"), async () => {
-    for (const [url, headers] of [[`/apps/${app}/ws`, { Authorization: `Bearer ${NED}` }], [`/apps/${app}/ws?token=${NED}`, {}], [`/automatons/${app}/ws?token=${NED}`, {}]]) {
+    for (const [url, headers] of [[`/apps/${app}/ws`, { Authorization: `Bearer ${NED}` }], [`/apps/${app}/ws?token=${NED}`, {}], [`/tenants/lab/automatons/${app}/ws?token=${NED}`, {}]]) {
       const got = await handshake(here, url, headers);
       assert.ok(got.upgraded && got.status === 101, `${url.split("?")[0]} answered ${got.status}`);
       assert.equal(got.accept, crypto.createHash("sha1").update(`${got.key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64"));
@@ -242,7 +241,7 @@ async function run(tag, here, there) {
   for (const [what, by, status] of [["(a) no token", null, 401], ["(b) a bad signature", FORGED, 401], ["(c) a role that may read nothing", EVE, 403], ["    a token that has expired", token({ sub: "ned", roles: ["scribe"], exp: 1_000 }), 401]]) {
     await check(say(`${what} is turned away with ${status} before any upgrade`), async () => {
       const seen = [];
-      for (const [url, headers] of [[`/apps/${app}/ws`, by ? { Authorization: `Bearer ${by}` } : {}], [`/apps/${app}/ws${by ? `?token=${by}` : ""}`, {}]]) {
+      for (const [url, headers] of [[`/tenants/lab/apps/${app}/ws`, by ? { Authorization: `Bearer ${by}` } : {}], [`/tenants/lab/apps/${app}/ws${by ? `?token=${by}` : ""}`, {}]]) {
         const got = await handshake(here, url, headers);
         assert.equal(got.upgraded, false, "it was upgraded");
         assert.equal(got.status, status, got.text);

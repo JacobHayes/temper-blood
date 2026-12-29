@@ -21,14 +21,14 @@ priv fn large(name: str, n: u64) -> str {
 /// Have `a` admit a large automaton, and see how long that takes it, how long `b` takes to load it, and what `b` has then.
 priv fn load_there(mut a: Engine, mut b: Engine, name: str) -> (f64, f64) needs { Outside, std.test.Asserts } {
     let start = std.sys.Clock.now()
-    let first = a.admit(large(name, 8))
+    let first = a.admit("t1", large(name, 8))
     let admitting = ms_since(start)
     assert first.status == 200 && has(first.body, ["\"exhaustive\":false"])
     let again = std.sys.Clock.now()
-    let sheet = b.sheet(name)
+    let sheet = b.sheet(t1(name))
     let loading = ms_since(again)
-    assert sheet.status == 200 && sheet == a.sheet(name)
-    let place = Place { app: name.clone(), record: "Desk7", id: "d" }
+    assert sheet.status == 200 && sheet == a.sheet(t1(name))
+    let place = Place { app: t1(name), record: "Desk7", id: "d" }
     assert make(mut b, place, "open", "", "{\"a\":3}").status == 200 && has(look(mut a, place), ["\"a\":3"])
     (admitting, loading)
 }
@@ -55,11 +55,11 @@ test "a node loads what another one admitted without proving it again" {
         let c = Engine.open("c", .Files { dir: sql.clone() }, Edges.none())?
         defer Engine.close(move c)
         let start = std.sys.Clock.now()
-        assert c.sheet("plant") == a.sheet("plant") && ms_since(start) > loading * 5.0
+        assert c.sheet(t1("plant")) == a.sheet(t1("plant")) && ms_since(start) > loading * 5.0
         let d = Engine.open("d", .Files { dir: sql }, Edges.none())?
         defer Engine.close(move d)
         let later = std.sys.Clock.now()
-        assert d.sheet("plant") == a.sheet("plant") && ms_since(later) < 200.0
+        assert d.sheet(t1("plant")) == a.sheet(t1("plant")) && ms_since(later) < 200.0
     }
 }
 
@@ -70,7 +70,7 @@ test "a source that was changed in the database is not run, whatever was written
         let sql = dir.join("sql")?
         let a = Engine.open("a", .Files { dir: sql.clone() }, Edges.none())?
         defer Engine.close(move a)
-        assert a.admit(REFUNDS).status == 200
+        assert a.admit("t1", REFUNDS).status == 200
         {
             let db = bsqlite.Database.open_rw("$sql/_registry.db")?
             defer db.close()
@@ -78,7 +78,7 @@ test "a source that was changed in the database is not run, whatever was written
         }
         let b = Engine.open("b", .Files { dir: sql }, Edges.none())?
         defer Engine.close(move b)
-        assert b.sheet("refunds").status == 503 && std.text.join(b.take_troubles(), "").contains("no longer admitted")
+        assert b.sheet(t1("refunds")).status == 503 && std.text.join(b.take_troubles(), "").contains("no longer admitted")
     }
 }
 
@@ -100,7 +100,7 @@ test "an automaton that an older kernel deployed runs as that one read it, until
         {
             let a = Engine.open("a", .Files { dir: sql.clone() }, Edges.none())?
             defer Engine.close(move a)
-            assert a.admit(tally_that("self.a = n")).status == 200
+            assert a.admit("t1", tally_that("self.a = n")).status == 200
         }
         {
             let db = bsqlite.Database.open_rw("$sql/_registry.db")?
@@ -109,7 +109,7 @@ test "an automaton that an older kernel deployed runs as that one read it, until
         }
         let b = Engine.open("b", .Files { dir: sql.clone() }, Edges.none())?
         defer Engine.close(move b)
-        let place = Place { app: "tally", record: "Tally", id: "t" }
+        let place = Place { app: t1("tally"), record: "Tally", id: "t" }
         assert make(mut b, place, "open", "", "{}").status == 200 && make(mut b, place, "go", "", "{\"n\":5}").status == 200
         assert has(look(mut b, place), ["\"a\":5", "\"b\":0"])
         // Another node finds what the first wrote down of it.
@@ -118,8 +118,8 @@ test "an automaton that an older kernel deployed runs as that one read it, until
         assert make(mut c, place, "go", "", "{\"n\":6}").status == 200 && has(look(mut c, place), ["\"a\":6", "\"b\":5"])
         // The same source is not taken as a new version, since it would do nothing of what it says. Mended it is, and
         // from then on it is read as every new source.
-        assert c.evolve("tally", 1, old, owner()).status == 422
-        let next = c.evolve("tally", 1, mended, owner())
+        assert c.evolve(t1("tally"), 1, old, owner()).status == 422
+        let next = c.evolve(t1("tally"), 1, mended, owner())
         assert next.status == 200 && has(next.body, ["\"version\":2"])
         assert make(mut c, place, "go", "", "{\"n\":7}").status == 200 && has(look(mut c, place), ["\"a\":7", "\"b\":7"])
     }
@@ -135,7 +135,7 @@ test "a source that reads otherwise under this kernel becomes a new version when
         {
             let a = Engine.open("a", .Files { dir: sql.clone() }, Edges.none())?
             defer Engine.close(move a)
-            assert a.admit(source).status == 200
+            assert a.admit("t1", source).status == 200
         }
         {
             let db = bsqlite.Database.open_rw("$sql/_registry.db")?
@@ -144,13 +144,13 @@ test "a source that reads otherwise under this kernel becomes a new version when
         }
         let b = Engine.open("b", .Files { dir: sql }, Edges.none())?
         defer Engine.close(move b)
-        let place = Place { app: "tally", record: "Tally", id: "t" }
+        let place = Place { app: t1("tally"), record: "Tally", id: "t" }
         assert make(mut b, place, "open", "", "{}").status == 200 && make(mut b, place, "go", "", "{\"n\":5}").status == 200
         assert has(look(mut b, place), ["\"a\":5", "\"b\":0"])
-        assert has(b.evolve("tally", 1, source, owner()).body, ["\"version\":2"])
+        assert has(b.evolve(t1("tally"), 1, source, owner()).body, ["\"version\":2"])
         assert make(mut b, place, "go", "", "{\"n\":6}").status == 200 && has(look(mut b, place), ["\"a\":6", "\"b\":6"])
         // Sent once more as it is, it is the version that is there.
-        assert has(b.evolve("tally", 2, source, owner()).body, ["\"version\":2"])
+        assert has(b.evolve(t1("tally"), 2, source, owner()).body, ["\"version\":2"])
     }
 }
 
@@ -176,7 +176,7 @@ priv fn rounds_while(mut s: Server, jobs: std.sync.Channel<Order>, done: std.syn
     let until = elapsed_ms() + 60_000
     while elapsed_ms() < until {
         let start = std.sys.Clock.now()
-        send_text(small, sent("POST /automatons/refunds/Refund/r${std.sys.Clock.now()}/ask", OWNER, "{\"cents\":5}"))?
+        send_text(small, sent("POST /tenants/t1/automatons/refunds/Refund/r${std.sys.Clock.now()}/ask", OWNER, "{\"cents\":5}"))?
         assert has(hear(mut s, jobs, done, small, "}\n")?, ["HTTP/1.1 200 OK", "\"status\":\"Asked\""])
         send_text(small, sent("GET /status", "", ""))?
         assert has(hear(mut s, jobs, done, small, "}\n")?, ["HTTP/1.1 200 OK"])
@@ -195,7 +195,7 @@ test "a node answers others while a worker judges a large automaton" {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
-        assert engine.admit(REFUNDS).status == 200
+        assert engine.admit("t1", REFUNDS).status == 200
         let server = Server.open(move engine, 0)?
         defer Server.close(move server)
         let big = client_of(server)?
@@ -211,9 +211,9 @@ test "a node answers others while a worker judges a large automaton" {
         let got = scope {
             let crew = fork { do_jobs(jobs, done, bell, .Disabled) }
             let got = try {
-                let first = rounds_while(mut server, jobs, done, big, small, "POST /automatons", large("plant", 8))?
+                let first = rounds_while(mut server, jobs, done, big, small, "POST /tenants/t1/automatons", large("plant", 8))?
                 let next = edited(large("plant", 8), "@temper.automaton(\"plant\", roles: [\"owner\"])", "@temper.automaton(\"plant\", summary: \"v2\", roles: [\"owner\"])")
-                let second = rounds_while(mut server, jobs, done, big, small, "POST /automatons/plant/evolve", std.json.encode(Proposed { base_version: 1, source: next }))?
+                let second = rounds_while(mut server, jobs, done, big, small, "POST /tenants/t1/automatons/plant/evolve", std.json.encode(Proposed { base_version: 1, source: next }))?
                 [first, second]
             }
             jobs.close()
@@ -237,7 +237,7 @@ priv struct Proposed { base_version: u64, source: str }
 
 /// Drop what a test left of its automaton.
 priv fn clean_up(config: pg.Config, name: str) needs { Outside } fails { pg.Error } {
-    on_server(config, "DROP SCHEMA IF EXISTS \"app_$name\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$name'")?
+    on_server(config, "DROP SCHEMA IF EXISTS \"app_t1/$name\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$name'")?
 }
 
 /// Let the server turn until it hears the other nodes, or does not.
@@ -263,7 +263,7 @@ test "a move on one node wakes who waits for it on another at once" {
         let a = pg_engine("a", config, "peers")?
         defer Engine.close(move a)
         clean_up(config, WOKEN)?
-        assert a.admit(edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"$WOKEN\"")).status == 200
+        assert a.admit("t1", edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"$WOKEN\"")).status == 200
 
         let backend = Backend.Postgres { config: pg.Config { application_name: "$WOKEN/b", ..config.clone() }, roots: tls.TrustStore.new(), timeout_ms: 5_000 }
         let peers = backend.peers()
@@ -284,7 +284,7 @@ test "a move on one node wakes who waits for it on another at once" {
             let ear = fork { hear_peers(peers, done, bell) }
             let got = try {
                 assert until_hears(mut server, jobs, done, true)?
-                send_text(watcher, sent("GET /apps/$WOKEN/stream", OWNER, ""))?
+                send_text(watcher, sent("GET /tenants/t1/apps/$WOKEN/stream", OWNER, ""))?
                 assert has(hear(mut server, jobs, done, watcher, ": connected\n\n")?, ["HTTP/1.1 200 OK"])
                 let read_ms: Vec<f64> = []
                 let told_ms: Vec<f64> = []
@@ -296,8 +296,8 @@ test "a move on one node wakes who waits for it on another at once" {
                         assert cut.is_ok()
                         assert until_hears(mut server, jobs, done, false)? && until_hears(mut server, jobs, done, true)?
                     }
-                    let place = Place { app: WOKEN, record: "Refund", id: "r$i" }
-                    send_text(reader, sent("GET /apps/$WOKEN/tdata/Refund('r$i')", "$OWNER\r\nx-temper-min-position: 0", ""))?
+                    let place = Place { app: t1(WOKEN), record: "Refund", id: "r$i" }
+                    send_text(reader, sent("GET /tenants/t1/apps/$WOKEN/tdata/Refund('r$i')", "$OWNER\r\nx-temper-min-position: 0", ""))?
                     let wait = elapsed_ms() + 30
                     while elapsed_ms() < wait { server.turn(jobs, done, 5)? }
                     let start = std.sys.Clock.now()
@@ -352,13 +352,13 @@ test "a statement that takes too long is a 503, and the node goes on" {
         let a = pg_engine("a", config, "refunds_slow", 300)?
         defer Engine.close(move a)
         clean_up(config, "refunds_slow")?
-        assert a.admit(edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"refunds_slow\"")).status == 200
-        let place = Place { app: "refunds_slow", record: "Refund", id: "r" }
+        assert a.admit("t1", edited(REFUNDS, "@temper.automaton(\"refunds\"", "@temper.automaton(\"refunds_slow\"")).status == 200
+        let place = Place { app: t1("refunds_slow"), record: "Refund", id: "r" }
         assert make(mut a, place, "ask", "", "{\"cents\":5}").status == 200
         {
             let other = pg.connect_with_roots(config, tls.TrustStore.new())?
             defer other.close()
-            let _ = other.simple_query("BEGIN; SELECT 1 FROM \"app_refunds_slow\".\"Refund\" FOR UPDATE")?
+            let _ = other.simple_query("BEGIN; SELECT 1 FROM \"app_t1/refunds_slow\".\"Refund\" FOR UPDATE")?
             let start = elapsed_ms()
             let late = make(mut a, place, "agree", "", "{}")
             assert late.status == 503 && has(late.body, ["the database gave no clear answer"])

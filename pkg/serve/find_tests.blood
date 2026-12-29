@@ -41,14 +41,14 @@ test "a field that may hold nobody is asked whose name it contains" {
             let e = node("a", at, dir.join("sql")?)?
             defer Engine.close(move e)
             forget(at, ["chores"])?
-            assert e.admit(FIND_CHORES).status == 200
+            assert e.admit("t1", FIND_CHORES).status == 200
             let rita = listed_as("rita", "owner")
             let odd = listed_as("o\"neil", "owner")
-            for id in ["dishes", "bins", "cat"] { assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/$id/add", rita, "{}")).status == 200 }
-            assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/bins/take", rita, "{}")).status == 200
-            assert web(mut e, Gate {}, sent("POST /automatons/chores/Chore/cat/take", odd, "{}")).status == 200
+            for id in ["dishes", "bins", "cat"] { assert web(mut e, Gate {}, sent("POST /tenants/t1/automatons/chores/Chore/$id/add", rita, "{}")).status == 200 }
+            assert web(mut e, Gate {}, sent("POST /tenants/t1/automatons/chores/Chore/bins/take", rita, "{}")).status == 200
+            assert web(mut e, Gate {}, sent("POST /tenants/t1/automatons/chores/Chore/cat/take", odd, "{}")).status == 200
             for (part, its) in [("rit", "bins"), ("O%22n", "cat"), ("ann", "")] {
-                let found = web(mut e, Gate {}, sent("GET /apps/chores/tdata/Chore?$$filter=contains(taken_by,'$part')", rita, ""))
+                let found = web(mut e, Gate {}, sent("GET /tenants/t1/apps/chores/tdata/Chore?$$filter=contains(taken_by,'$part')", rita, ""))
                 std.test.assert_eq(found.body, found.status, 200)
                 std.test.assert_eq(part, std.text.join([id.clone() for id in ["dishes", "bins", "cat"] if found.body.contains("\"id\":\"$id\"")], " "), its)
             }

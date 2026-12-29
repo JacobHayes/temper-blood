@@ -55,7 +55,7 @@ priv struct ShownChanges { @std.Json(raw) rows: str, after: u64, several_actors:
 
 /// The records of a type that changed after the position that `ask` names, or the last ones to change if it names
 /// none. What changed up to `seen` was looked at before.
-pub fn Engine.changes(mut e: Engine, app: str, ask: ChangesAsk, seen: u64, caller: Caller) -> Changed needs { Outside } {
+pub fn Engine.changes(mut e: Engine, app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller) -> Changed needs { Outside } {
     for _ in 0..TURNS {
         return e.changes_once(app, ask, seen, caller) catch {
             Turned { answer } => Changed { answer },
@@ -63,16 +63,16 @@ pub fn Engine.changes(mut e: Engine, app: str, ask: ChangesAsk, seen: u64, calle
             why => Changed { answer: e.answer_new(app, why) },
         }
     }
-    Changed { answer: Answer.retry("the automaton $app is being changed") }
+    Changed { answer: Answer.retry("the automaton ${app.name} is being changed") }
 }
 
-priv fn Engine.changes_once(mut e: Engine, app: str, ask: ChangesAsk, seen: u64, caller: Caller) -> Changed needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.changes_once(mut e: Engine, app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller) -> Changed needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
     let who = e.granted(i, caller, now)?
     let its = e.loaded[i].admitted
-    let .Some(rec) = its.app.find_record(ask.record) else { return Changed { answer: coded(404, "undeclared_set", "$app has no record type `${ask.record}`", ask.record) } }
-    let found = e.stores.changes(its, ask.record, ask.after, seen, ask.top, who.ctx(now, ""), who.others(now, ""))?
+    let .Some(rec) = its.app.find_record(ask.record) else { return Changed { answer: coded(404, "undeclared_set", "${app.name} has no record type `${ask.record}`", ask.record) } }
+    let found = e.stores.changes(app, its, ask.record, ask.after, seen, ask.top, who.ctx(now, ""), who.others(now, ""))?
     let sizes = e.sizes_of(i, rec, [r.id.clone() for r in found.rows])?
     let rows = [object([
         ("id", std.json.encode(r.id)),

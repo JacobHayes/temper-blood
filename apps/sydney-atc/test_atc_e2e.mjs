@@ -17,7 +17,7 @@ import { CASES } from './sepcheck/cases.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const [binary, gatewayBinary] = process.argv.slice(2)
 if (!gatewayBinary) { console.error('usage: node test_atc_e2e.mjs <temper-blood> <temper-blood-gateway>'); process.exit(2) }
-const RUNNER = process.env.WASM_RUNNER ?? join(ROOT, '../../tools/wasm_runner.mjs')
+const RUNNER = process.env.WASM_RUNNER ?? join(here, '../../tools/wasm_runner.mjs')
 const wasm = JSON.parse(readFileSync(join(here, 'wasm/sepcheck.wasm.json'), 'utf8'))
 const spec = readFileSync(join(here, 'sydney_atc.blood'), 'utf8')
 
@@ -50,7 +50,7 @@ async function answers(url, name) {
 
 const node = `http://127.0.0.1:${nodePort}`
 const gateway = `http://127.0.0.1:${gatewayPort}`
-const bearer = claims => ({ authorization: `Bearer ${tokenOf(keyHex, claims)}`, 'content-type': 'application/json' })
+const bearer = claims => ({ authorization: `Bearer ${tokenOf(keyHex, { tenant: 'lab', ...claims })}`, 'content-type': 'application/json' })
 const ask = async (method, path, body, headers) => {
   const answer = await fetch(`${node}${path}`, { method, headers, body: body && JSON.stringify(body) })
   return { status: answer.status, body: await answer.json().catch(() => ({})) }
@@ -112,19 +112,19 @@ try {
     TEMPER_JWT_ES256_PUBLIC_KEY: pair.getPublicKey('hex'), TEMPER_JWT_AUDIENCE: 'records', ...(process.env.ATC_PG_URL ? { TEMPER_PG_URL: process.env.ATC_PG_URL } : {}),
   })
   await answers(`${node}/healthz`, 'node')
-  start('gateway', gatewayBinary, ['serve', '--temper', node, '--issuer', 'atc-e2e', '--app', 'sydney_atc=sydney_atc', '--ui', `sydney_atc=${join(here, 'ui')}`, '--listen', `127.0.0.1:${gatewayPort}`], { TEMPER_GATEWAY_KEY_HEX: keyHex })
+  start('gateway', gatewayBinary, ['serve', '--temper', node, '--issuer', 'atc-e2e', '--app', 'sydney_atc=lab/sydney_atc', '--ui', `sydney_atc=${join(here, 'ui')}`, '--listen', `127.0.0.1:${gatewayPort}`], { TEMPER_GATEWAY_KEY_HEX: keyHex })
   await answers(`${gateway}/`, 'gateway')
   console.log(`temper-blood on ${process.env.ATC_PG_URL ? 'Postgres' : 'SQLite'}, sepcheck.wasm ${wasm.blake3.slice(0, 16)}..., gateway with ES256 guests\n`)
 
   const owner = bearer({ sub: 'deployer', roles: ['owner'] })
   const deployed = await ask('POST', '/automatons', { source: spec }, owner)
   check('sydney_atc.blood is admitted by the running node', deployed.status === 200, `bundle ${deployed.body.bundle_hash}, ${deployed.body.admit_ms} ms${deployed.status === 200 ? '' : ` ${JSON.stringify(deployed.body).slice(0, 400)}`}`)
-  const nobody = await ask('POST', '/automatons', { source: spec }, { 'content-type': 'application/json' })
+  const nobody = await ask('POST', '/tenants/lab/automatons', { source: spec }, { 'content-type': 'application/json' })
   check('nobody deploys it without a token', nobody.status !== 200, `${nobody.status} ${nobody.body.reason ?? nobody.body.why ?? ''}`)
 
   // ---- Radar
   const env = { ...process.env, TEMPER_GATEWAY_KEY_HEX: keyHex }
-  const feed = () => spawnSync(process.execPath, [join(here, 'adsb_feeder.mjs'), '--node', node, '--curfew', 'off', '--once'], { env, encoding: 'utf8' })
+  const feed = () => spawnSync(process.execPath, [join(here, 'adsb_feeder.mjs'), '--node', node, '--tenant', 'lab', '--curfew', 'off', '--once'], { env, encoding: 'utf8' })
   const first = feed()
   check('adsb_feeder.mjs brings a picture of Sydney to Sector(SYD)', first.status === 0, first.stdout.trim() || first.stderr.trim())
 
@@ -248,7 +248,7 @@ try {
   check('the emergency controller ends it', !calm.emergency_active && calm.runway_34l_flight === '' && calm.triage_level === 'Quiet')
   // A real 7700 comes with the feed, which declares it by itself.
   const at = Date.now()
-  await push({ node, app: 'sydney_atc', sector: 'SYD' }, { source: 'test', at, planes: { [safe.callsign]: { ...JSON.parse(now.planes_json)[safe.callsign], squawk: 7700 } } }, false)
+  await push({ node, tenant: 'lab', app: 'sydney_atc', sector: 'SYD' }, { source: 'test', at, planes: { [safe.callsign]: { ...JSON.parse(now.planes_json)[safe.callsign], squawk: 7700 } } }, false)
   const real = await bob.until('Sector', 'SYD', s => s.emergency_active)
   check('a 7700 squawk in the radar picture is an emergency at once', real.emergency_squawk === 7700 && real.emergency_callsign === safe.callsign && real.triage_level === 'Escalate')
 

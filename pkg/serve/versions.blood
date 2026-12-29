@@ -16,72 +16,74 @@ priv struct VersionsNow { ok: bool = true, automaton: str, current_version: u64,
 priv struct RewindBody { target_version: u64, break_imports: bool = false }
 
 @derive(std.Json)
-priv struct ReplicateBody { new_name: str }
+priv struct ReplicateBody { new_name: str, tenant: Option<str> = .None }
 
 /// Every version of the automaton with its source, first to last, for a caller who may deploy it.
-pub fn Engine.versions(mut e: Engine, name: str, caller: Caller) -> Answer needs { Outside } {
+pub fn Engine.versions(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
     for _ in 0..TURNS {
-        return e.versions_once(name, caller) catch {
+        return e.versions_once(app, caller) catch {
             Turned { answer } => answer,
-            temper_sqldb.StoreError.Stale { .. } => { e.drop(name); continue },
-            why => e.answer_for(name, why),
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => e.answer_for(app, why),
         }
     }
-    Answer.retry("the automaton $name is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
 /// Propose the source of version `target` as the next version, if this caller may.
-pub fn Engine.rewind(mut e: Engine, name: str, target: u64, caller: Caller, break_imports: bool = false) -> Result<Proposal, Answer> needs { Outside } {
+pub fn Engine.rewind(mut e: Engine, app: temper_sqldb.Address, target: u64, caller: Caller, break_imports: bool = false) -> Result<Proposal, Answer> needs { Outside } {
     for _ in 0..TURNS {
-        return .Ok(e.rewind_once(name, target, caller, break_imports) catch {
+        return .Ok(e.rewind_once(app, target, caller, break_imports) catch {
             Turned { answer } => return .Err(answer),
-            temper_sqldb.StoreError.Stale { .. } => { e.drop(name); continue },
-            why => return .Err(e.answer_for(name, why)),
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => return .Err(e.answer_for(app, why)),
         })
     }
-    .Err(Answer.retry("the automaton $name is being changed"))
+    .Err(Answer.retry("the automaton ${app.name} is being changed"))
 }
 
 /// Propose an automaton called `new_name` with this one's source, modules and pages, if this caller may deploy this
-/// one. It gets none of its records, grants and keys.
-pub fn Engine.replicate(mut e: Engine, name: str, new_name: str, caller: Caller) -> Result<Proposal, Answer> needs { Outside } {
+/// one. It gets none of its records, grants and keys. It is of `tenant`, or of this one's if none is named, and may have
+/// the same name in another.
+pub fn Engine.replicate(mut e: Engine, app: temper_sqldb.Address, new_name: str, caller: Caller, tenant: Option<str> = .None) -> Result<Proposal, Answer> needs { Outside } {
     for _ in 0..TURNS {
-        return .Ok(e.replicate_once(name, new_name, caller) catch {
+        return .Ok(e.replicate_once(app, new_name, caller, tenant) catch {
             Turned { answer } => return .Err(answer),
-            temper_sqldb.StoreError.Stale { .. } => { e.drop(name); continue },
-            why => return .Err(e.answer_for(name, why)),
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => return .Err(e.answer_for(app, why)),
         })
     }
-    .Err(Answer.retry("the automaton $name is being changed"))
+    .Err(Answer.retry("the automaton ${app.name} is being changed"))
 }
 
-priv fn Engine.versions_once(mut e: Engine, name: str, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
-    let i = e.load(name)?
+priv fn Engine.versions_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
-    let versions = [ShownVersion { version: v.version, bundle_hash: v.bundle_hash.clone(), admitted_at: v.admitted_at, surface_version: v.surface_version, pages: v.pages.clone(), source: v.source.clone() } for v in e.stores.versions(name, .None)?]
-    Answer { status: 200, body: std.json.encode(VersionsNow { automaton: name.clone(), current_version: e.loaded[i].admitted.app.version, versions }) }
+    let versions = [ShownVersion { version: v.version, bundle_hash: v.bundle_hash.clone(), admitted_at: v.admitted_at, surface_version: v.surface_version, pages: v.pages.clone(), source: v.source.clone() } for v in e.stores.versions(app, .None)?]
+    Answer { status: 200, body: std.json.encode(VersionsNow { automaton: app.name.clone(), current_version: e.loaded[i].admitted.app.version, versions }) }
 }
 
-priv fn Engine.rewind_once(mut e: Engine, name: str, target: u64, caller: Caller, break_imports: bool) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
-    let i = e.load(name)?
+priv fn Engine.rewind_once(mut e: Engine, app: temper_sqldb.Address, target: u64, caller: Caller, break_imports: bool) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
     // Which versions there are is for those who may deploy.
     if e.kept_from(i, [.AppPropose, .AppDeploy], caller)? is .Some(answer) { fail Turned { answer } }
-    let found = if target > WHOLE_MAX { [] } else { e.stores.versions(name, .Some(target))? }
-    if found.is_empty() { fail Turned { answer: coded(404, "no_such_version", "$name has had no version $target", "target_version") } }
-    match move e.propose_next(name, e.loaded[i].admitted.app.version, found[0].source, caller, held_modules(found[0].modules), break_imports) { .Ok(p) => move p, .Err(answer) => fail Turned { answer } }
+    let found = if target > WHOLE_MAX { [] } else { e.stores.versions(app, .Some(target))? }
+    if found.is_empty() { fail Turned { answer: coded(404, "no_such_version", "${app.name} has had no version $target", "target_version") } }
+    match move e.propose_next(app, e.loaded[i].admitted.app.version, found[0].source, caller, held_modules(found[0].modules), break_imports) { .Ok(p) => move p, .Err(answer) => fail Turned { answer } }
 }
 
-priv fn Engine.replicate_once(mut e: Engine, name: str, new_name: str, caller: Caller) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
-    let i = e.load(name)?
+priv fn Engine.replicate_once(mut e: Engine, app: temper_sqldb.Address, new_name: str, caller: Caller, tenant: Option<str>) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
     if e.kept_from(i, [.AppDeploy], caller)? is .Some(answer) { fail Turned { answer } }
-    let .Some(row) = e.stores.find(name)? else { fail Turned { answer: no_automaton(name) } }
+    let .Some(row) = e.stores.find(app)? else { fail Turned { answer: no_automaton(app) } }
     let bad = coded(400, "bad_name", "an automaton can't be called `$new_name`", "new_name")
     let source = match temper_parse.renamed(row.spec_source, new_name) { .Ok(text) => text.clone(), .Err(_) => fail Turned { answer: bad } }
-    let .Ok(app) = temper_parse.parse_spec(source, 1) else { fail Turned { answer: bad } }
-    if (try temper_sqldb.schema_ddl(app, e.stores.backend.dialect())) is .Err(_) { fail Turned { answer: bad } }
+    let .Ok(copied) = temper_parse.parse_spec(source, 1) else { fail Turned { answer: bad } }
+    let into = tenant ?? row.tenant
+    if (try temper_sqldb.schema_ddl(copied, e.stores.backend.dialect(), addressed(into, new_name).text())) is .Err(_) { fail Turned { answer: bad } }
     // Asked again when it is deployed.
-    if e.stores.standing(new_name)?.is_some() { fail Turned { answer: name_taken(new_name) } }
-    Proposal { surface: e.stores.surface(name)?, pages: e.stores.whole_pages(name)?, is_copy: true, ..e.propose(source, held_modules(row.modules), row.tenant, caller) }
+    if e.stores.standing(addressed(into, new_name))?.is_some() { fail Turned { answer: name_taken(new_name) } }
+    Proposal { surface: e.stores.surface(app)?, pages: e.stores.whole_pages(app)?, is_copy: true, ..e.propose(source, held_modules(row.modules), into, caller) }
 }
 
 priv fn name_taken(name: str) -> Answer { Answer.refuse(409, "the name $name is taken") }

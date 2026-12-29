@@ -66,9 +66,10 @@ pub struct MoveReceipt {
     pub duplicate: bool = false,
 }
 
-/// The automaton a store is open for. `bundle` is the automaton's digest.
+/// The automaton a store is open for. `bundle` is the automaton's digest, and `space` its address as text, which is
+/// where its tables are on a server.
 @derive(Copy)
-struct Here { priv app: view temper_ir.AppIr, priv bundle: view str, priv dialect: Dialect }
+struct Here { priv app: view temper_ir.AppIr, priv bundle: view str, priv dialect: Dialect, priv space: view str }
 
 /// A record as its table holds it. `head` is the hash of its last event.
 priv struct Stored { priv id: str, priv row: temper_ir.Row, priv created: i64, priv updated: i64, priv seq: u64, priv head: str }
@@ -301,7 +302,7 @@ fn Here.check_version(here: Here, rows: Vec<Vec<SqlParam>>) fails { StoreError }
     if bundle != here.bundle { fail .Stale { opened: here.app.version, stored: version } }
 }
 
-fn Here.table(here: Here, name: str) -> str { table_name(here.app.name, name, here.dialect) }
+fn Here.table(here: Here, name: str) -> str { table_name(here.space.to_owned(), name, here.dialect) }
 
 @derive(Copy, Eq)
 priv enum LockMode { None, Share, Update }
@@ -511,7 +512,7 @@ fn Here.write(here: Here, rec: temper_ir.RecordIr, work: Work, made: Made, is_ne
         }
         out.push(here.post(made.entry, i, parcel, by))
     }
-    if here.dialect is .Postgres { out.push(announce(MOVED, "${here.app.name}:${rec.name}:$id:${made.entry.seq}")) }
+    if here.dialect is .Postgres { out.push(announce(MOVED, "${here.space}:${rec.name}:$id:${made.entry.seq}")) }
     out
 }
 
@@ -846,9 +847,9 @@ priv fn receipt_of(app: temper_ir.AppIr, rec: temper_ir.RecordIr, call: Call, m:
 /// Every statement goes through `ask` in one transaction.
 priv fn run_open<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
     let app = here.app
-    let wanted = schema_ddl(app, here.dialect) catch { why => fail StoreError.Schema(why) }
-    if here.dialect is .Postgres { let _ = ask(bare("CREATE SCHEMA IF NOT EXISTS ${schema_name(app.name)}"))? }
-    let _ = ask(bare(create_meta(app.name, here.dialect)))?
+    let wanted = schema_ddl(app, here.dialect, here.space.to_owned()) catch { why => fail StoreError.Schema(why) }
+    if here.dialect is .Postgres { let _ = ask(bare("CREATE SCHEMA IF NOT EXISTS ${schema_name(here.space.to_owned())}"))? }
+    let _ = ask(bare(create_meta(here.space.to_owned(), here.dialect)))?
     let rows = ask(bare("SELECT \"key\", \"value\" FROM ${here.table("__meta")}${if here.dialect is .Postgres { " FOR UPDATE" } else { "" }}"))?
     let known = Map.new<str, str>()
     for row in rows { known.insert(cell_text(row, 0)?, cell_text(row, 1)?) }
@@ -857,7 +858,7 @@ priv fn run_open<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fa
     } else {
         // Tables of the package's own that came after this database was made.
         let has_own = (known.get("own") ?? "") == OWN_TABLES
-        if !has_own { for sql in create_own(app.name, here.dialect) { let _ = ask(bare(sql))? } }
+        if !has_own { for sql in create_own(here.space.to_owned(), here.dialect) { let _ = ask(bare(sql))? } }
         let name = known.get("app") ?? ""
         // On a disk that takes `Foo.db` and `foo.db` for one file, two automatons could meet here.
         if name != app.name { fail StoreError.Corrupt { what: "the database is of the automaton `$name`" } }
@@ -867,7 +868,7 @@ priv fn run_open<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fa
         if !same {
             if stored >= app.version { fail StoreError.Stale { opened: app.version, stored } }
             let .Some(before) = shape_app(app.name, known.get("shape") ?? "") else { fail StoreError.Corrupt { what: "the shape of the tables" } }
-            let changes = evolve_ddl(before, app, here.dialect) catch { why => fail StoreError.Schema(why) }
+            let changes = evolve_ddl(before, app, here.dialect, here.space.to_owned()) catch { why => fail StoreError.Schema(why) }
             for sql in changes { let _ = ask(bare(sql))? }
         }
         if !has_own { for r in app.records { number_all<E>(here, r, { q => ask(q)? })? } }

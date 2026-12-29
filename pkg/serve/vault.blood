@@ -77,9 +77,9 @@ pub fn egress_uses(origin: Origin, signer: Option<str>) -> Vec<str> {
 pub fn ingress_uses(name: str, verifier: str) -> Vec<str> { ["ingress:$name#$verifier"] }
 
 /// What every key of an automaton is pinned to, by its name. One that is not pinned is not among them.
-fn Engine.pins_of(mut e: Engine, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
+fn Engine.pins_of(mut e: Engine, app: temper_sqldb.Address, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
     let pins: Map<str, str> = Map.new()
-    for (name, held) in e.keys_of(its)?.entries() { if !pin_of(held).is_empty() { pins.insert(name.clone(), pin_of(held)) } }
+    for (name, held) in e.keys_of(app, its)?.entries() { if !pin_of(held).is_empty() { pins.insert(name.clone(), pin_of(held)) } }
     pins
 }
 
@@ -109,8 +109,8 @@ priv struct KeyNow { ok: bool = true, handle: str, version: u64 }
 
 // ---- Sealing
 
-/// What a sealed key is for. One that is moved to another place in the database can't be opened there.
-priv fn sealed_for(app: str, handle: str, version: u64) -> str { "$app/$handle#$version" }
+/// What a sealed key is for. One that is moved to another place in the database, or to another tenant's, can't be opened there.
+priv fn sealed_for(app: temper_sqldb.Address, handle: str, version: u64) -> str { "${app.text()}/$handle#$version" }
 
 /// The key as it is stored: a nonce of its own and then the sealed bytes, in hex.
 priv fn seal(master: Vec<u8>, about: str, secret: Vec<u8>) -> Option<str> needs { std.sys.Random } {
@@ -149,17 +149,17 @@ pub fn master_key(hex: str) -> Option<Vec<u8>> {
 
 /// The keys of this automaton: those that this node was started with, and in their place those it was given since. One
 /// that was taken away since is not there, and one that can't be opened isn't either.
-fn Engine.keys_of(mut e: Engine, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
+fn Engine.keys_of(mut e: Engine, app: temper_sqldb.Address, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
     let keys = e.edges.vault.clone()
-    for k in e.stores.sealed_keys(its)? {
+    for k in e.stores.sealed_keys(app, its)? {
         let _ = keys.remove(k.handle)
         if k.sealed.is_empty() { continue }
-        let about = sealed_for(its.app.name, k.handle, k.version)
+        let about = sealed_for(app, k.handle, k.version)
         if unseal(e.edges.master_key, about, k.sealed) is .Some(secret) { keys.insert(k.handle.clone(), secret); continue }
         // Said once, however often it is needed.
         if !e.unopened.contains(about) {
             e.unopened.push(about)
-            e.troubles.push("${its.app.name}: the key `${k.handle}` was sealed with another vault master key than this node's, or has changed since")
+            e.troubles.push("${app.text()}: the key `${k.handle}` was sealed with another vault master key than this node's, or has changed since")
         }
     }
     keys
@@ -168,7 +168,7 @@ fn Engine.keys_of(mut e: Engine, its: temper_admit.AdmittedApp) -> Map<str, str>
 // ---- What is asked for
 
 /// List an automaton's keys without what they hold, write one or take one away, if its policy lets this caller.
-pub fn Engine.vault(mut e: Engine, app: str, caller: Caller, work: VaultWork) -> Answer needs { Outside } {
+pub fn Engine.vault(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: VaultWork) -> Answer needs { Outside } {
     for _ in 0..TURNS {
         return e.vault_once(app, caller, work) catch {
             Turned { answer } => answer,
@@ -176,18 +176,18 @@ pub fn Engine.vault(mut e: Engine, app: str, caller: Caller, work: VaultWork) ->
             why => e.answer_new(app, why),
         }
     }
-    Answer.retry("the automaton $app is being changed")
+    Answer.retry("the automaton ${app.name} is being changed")
 }
 
-priv fn Engine.vault_once(mut e: Engine, app: str, caller: Caller, work: VaultWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.vault_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, work: VaultWork) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
     let ctx = e.granted(i, caller, now)?.ctx(now, "")
     let its = e.loaded[i].admitted
     let (handle, version, sent) = match work {
         .List => {
-            let held = e.keys_of(its)?
-            let keys = [ShownKey { handle: k.handle.clone(), version: k.version, updated_at: k.updated_at, pin: pin_of(held.get(k.handle) ?? "") } for k in e.stores.vault(its, ctx)?]
+            let held = e.keys_of(app, its)?
+            let keys = [ShownKey { handle: k.handle.clone(), version: k.version, updated_at: k.updated_at, pin: pin_of(held.get(k.handle) ?? "") } for k in e.stores.vault(app, its, ctx)?]
             return Answer { status: 200, body: std.json.encode(KeysNow { keys }) }
         },
         .Write { handle, version, secret, pin } => {
@@ -211,7 +211,7 @@ priv fn Engine.vault_once(mut e: Engine, app: str, caller: Caller, work: VaultWo
     // Whether the caller may write is said first, so what is wrong with the request is asked with a version that no
     // key has. Nothing is written then.
     let at = if wrong.is_some() { WHOLE_MAX } else { version ?? 0 }
-    match e.stores.write_key(its, handle, at, sealed, ctx)? {
+    match e.stores.write_key(app, its, handle, at, sealed, ctx)? {
         .At { version: made } => {
             // A call or a notice may wait for it.
             e.has_moved(i)

@@ -137,11 +137,11 @@ impl Ledger {
 }
 "#
 
-priv fn origin_at(app: str, record: str, id: str) -> Place { Place { app: app.clone(), record: record.clone(), id: id.clone() } }
+priv fn origin_at(app: str, record: str, id: str) -> Place { Place { app: t1(app), record: record.clone(), id: id.clone() } }
 
 /// The three automatons, with a desk `d`, a relay `r` and a ledger `l`.
 priv fn origin_chain(mut e: Engine) needs { Outside, std.test.Asserts } {
-    for source in [ORIGIN_LEDGER, ORIGIN_RELAY, ORIGIN_DESK] { assert e.admit(source).status == 200 }
+    for source in [ORIGIN_LEDGER, ORIGIN_RELAY, ORIGIN_DESK] { assert e.admit("t1", source).status == 200 }
     assert make(mut e, origin_at("ledger", "Ledger", "l"), "open", "", "{}").status == 200
     assert make(mut e, origin_at("relay", "Relay", "r"), "open", "", "{\"to\":\"l\"}").status == 200
     assert make(mut e, origin_at("desk", "Desk", "d"), "open", "", "{}").status == 200
@@ -181,8 +181,8 @@ test "a person's own move began with them, and a message nobody began with says 
 
         // A sender has no way to say who: the move takes no such input, and a message that names nobody began with nobody.
         let note = origin_at("ledger", "Ledger", "l")
-        assert a.ask(note, .Arrive { from_app: "relay", sender: "r", key: "sent/x", move_name: "note", inputs: "{\"origin_user\":\"mallory\"}" }).status != 200
-        assert a.ask(note, .Arrive { from_app: "relay", sender: "r", key: "sent/y", move_name: "note", inputs: "{}" }).status == 200
+        assert a.ask(note, .Arrive { from_app: t1("relay"), sender: "r", key: "sent/x", move_name: "note", inputs: "{\"origin_user\":\"mallory\"}" }).status != 200
+        assert a.ask(note, .Arrive { from_app: t1("relay"), sender: "r", key: "sent/y", move_name: "note", inputs: "{}" }).status == 200
         assert has(look(mut a, origin_at("ledger", "Ledger", "l")), ["\"by\":null", "\"agent\":\"\"", "\"notes\":2"])
     }
 }
@@ -194,7 +194,7 @@ test "no rule reads who began a move" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(asked).status == 422
-        assert a.admit(ORIGIN_LEDGER).status == 200
+        assert a.admit("t1", asked).status == 422
+        assert a.admit("t1", ORIGIN_LEDGER).status == 200
     }
 }

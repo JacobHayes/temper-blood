@@ -61,7 +61,24 @@ impl Mouth {
 
 /// What `TELLER` imports that does not fit `hearer`, when it sends `sent`.
 priv fn misfits(sent: str, hearer: str) -> Vec<ImportIssue> needs { std.test.Asserts } {
-    check_imports(parsed(TELLER.replace("SENT", sent)), parsed(hearer))
+    check_imports(parsed(TELLER.replace("SENT", sent)), parsed(hearer), "hearer")
+}
+
+priv fn lets(said: str) -> Result<temper_ir.AppIr, ParseError> {
+    parse_spec(HEARER.replace("permit automaton on", "permit automaton($said) on"), 3)
+}
+
+test "a source names automatons of its own tenant, and those of the system tenant" {
+    let of_system = parsed(TELLER.replace("SENT", "{}").replace("automaton: \"hearer\"", "automaton: \"system/hearer\""))
+    assert of_system.imports[0].app == "system/hearer"
+    assert !check_imports(of_system, parsed(HEARER), "system/hearer").is_empty()
+    assert check_imports(of_system, parsed(HEARER), "hearer").is_empty()
+    for named in ["other/hearer", "system/", "/hearer", "system/a/b"] {
+        assert parse_spec(TELLER.replace("SENT", "{ by: 1 }").replace("automaton: \"hearer\"", "automaton: \"$named\""), 3) is .Err(_)
+    }
+    assert lets("system/teller") is .Ok(app) && app.statements[0].who == .CallerAppNamed("system/teller")
+    assert lets("\\\"system/teller\\\"") is .Ok(_)
+    assert lets("other/teller") is .Err(_)
 }
 
 test "what is sent to another automaton is checked against the move that takes it" {
@@ -75,6 +92,4 @@ test "what is sent to another automaton is checked against the move that takes i
     // A move that is gone, or has another name, is found once, by the import that names it.
     assert misfits("{ by: 1 }", HEARER.replace("fn hear(", "fn listen(").replace("[hear]", "[listen]")).len() == 1
     assert misfits("{ by: 1 }", HEARER.replace("by: i64, why", "by: String, why").replace("+ by", "+ 1")).len() == 1
-    // An automaton with another name is not the one that is imported.
-    assert misfits("{}", HEARER.replace("\"hearer\"", "\"other\"")) == []
 }

@@ -38,7 +38,7 @@ test "nodes on one Postgres answer for every record, and do each other's work on
         let config = pg.Config.from_url(url)?
         let before = pg_engine("before", config)?
         Engine.close(move before)
-        let clean = "DROP SCHEMA IF EXISTS \"app_$SERVED\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$SERVED'"
+        let clean = "DROP SCHEMA IF EXISTS \"app_t1/$SERVED\" CASCADE; DELETE FROM public.\"__temper_automatons\" WHERE name = '$SERVED'"
         on_server(config, clean)?
         // A check comes soon, and a call that nobody answers is made again soon.
         let may_delete = "@temper.statement(\"permit role(owner) on automaton delete\")\n"
@@ -50,8 +50,8 @@ test "nodes on one Postgres answer for every record, and do each other's work on
         defer Engine.close(move a)
         let b = pg_engine("b", config)?
         defer Engine.close(move b)
-        assert a.admit(source).status == 200 && has(b.status().body, ["\"backend\":\"postgres\"", "\"name\":\"$SERVED\",\"version\":1"])
-        let p = Place { app: SERVED, record: "Probe", id: "p" }
+        assert a.admit("t1", source).status == 200 && has(b.status().body, ["\"backend\":\"postgres\"", "\"name\":\"$SERVED\",\"version\":1"])
+        let p = Place { app: t1(SERVED), record: "Probe", id: "p" }
         assert make(mut a, p, "create", "c1", CREATE).status == 200
         assert has(make(mut b, p, "create", "c1", CREATE).body, ["\"duplicate\":true", "\"node\":\"b\""])
 
@@ -60,13 +60,13 @@ test "nodes on one Postgres answer for every record, and do each other's work on
         assert wait_for_call(mut b, 1_500).is_none()
         let .Some(theirs) = wait_for_call(mut b, 5_000) else { std.test.fail_msg("no call from b"); return }
         assert theirs.effect.again && theirs.request == mine.request
-        b.settle(SERVED, theirs.effect, .Applied, "{\"score\":98,\"cost\":2}")
-        a.settle(SERVED, mine.effect, .Failed, "{}")
+        b.settle(t1(SERVED), theirs.effect, .Applied, "{\"score\":98,\"cost\":2}")
+        a.settle(t1(SERVED), mine.effect, .Failed, "{}")
         assert has(look(mut a, p), ["\"status\":\"Idle\"", "\"spent\":2", "\"pending_effects\":0", "\"node\":\"a\""])
 
         // The version after is there for both at once, and the records are brought along.
         assert make(mut b, p, "halt", "", "{}").status == 200
-        assert b.evolve(SERVED, 1, with_note(source), owner()).status == 200
+        assert b.evolve(t1(SERVED), 1, with_note(source), owner()).status == 200
         assert has(look(mut a, p), ["\"app_version\":2", "\"note\":\"added\"", "\"status\":\"Halted\""])
         assert has(a.ask(p, .Events { caller: owner() }).body, ["\"chain_valid\":true", "\"move\":\"check_ok\""])
 
@@ -75,8 +75,8 @@ test "nodes on one Postgres answer for every record, and do each other's work on
         for _ in 0..3 { if a.ask(p, .Read { caller: owner() }).status == 503 { std.sys.Clock.sleep(std.time.millis(50)) } }
         assert has(look(mut a, p), ["\"status\":\"Halted\""])
 
-        assert a.retire(SERVED, owner()).status == 200
-        for _ in 0..3 { if b.sheet(SERVED).status == 503 { std.sys.Clock.sleep(std.time.millis(50)) } }
+        assert a.retire(t1(SERVED), owner()).status == 200
+        for _ in 0..3 { if b.sheet(t1(SERVED)).status == 503 { std.sys.Clock.sleep(std.time.millis(50)) } }
         assert b.ask(p, .Read { caller: owner() }).status == 410
         on_server(config, clean)?
     }

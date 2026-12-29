@@ -1,4 +1,4 @@
-/// Automatons that listen to the moves of others.
+/// Automatons that listen to the moves of others, which are of the same tenant.
 ///
 /// An automaton says in its own source what it listens to. The one it listens to holds that among its own
 /// tables, where each of its moves finds it, and tells it by an effect of the move, which goes as a message does.
@@ -13,7 +13,7 @@ namespace temper_serve
 
 /// The automaton `listener` may have other subscriptions to `source` than `source` holds of it.
 @derive(Eq, Show)
-priv struct Listening { listener: str, source: str }
+priv struct Listening { listener: temper_sqldb.Address, source: temper_sqldb.Address }
 
 /// The subscriptions of `app` to `source`, as `source` is to hold them.
 priv fn subscriptions_to(app: temper_ir.AppIr, source: str) -> Vec<temper_sqldb.Subscriber> {
@@ -38,13 +38,14 @@ priv fn sources_of(app: temper_ir.AppIr) -> Vec<str> {
 
 /// This node has a version of `app` that it had not. What it listens to may hold other subscriptions of it, and so
 /// may it of those that listen to it.
-fn Engine.owes_listening(mut e: Engine, app: temper_ir.AppIr) {
-    let owed = [Listening { listener: app.name.clone(), source: source.clone() } for source in sources_of(app)]
+fn Engine.owes_listening(mut e: Engine, app: temper_ir.AppIr, tenant: str) {
+    let owed = [Listening { listener: addressed(tenant, app.name), source: addressed(tenant, source) } for source in sources_of(app)]
     for l in e.loaded {
+        if l.at.tenant != tenant { continue }
         let its = l.admitted.app
         // The version before this one may have listened to others.
-        if its.name == app.name { for source in sources_of(its) { owed.push(Listening { listener: app.name.clone(), source: source.clone() }) } }
-        if sources_of(its).contains(app.name) { owed.push(Listening { listener: its.name.clone(), source: app.name.clone() }) }
+        if its.name == app.name { for source in sources_of(its) { owed.push(Listening { listener: addressed(tenant, app.name), source: addressed(tenant, source) }) } }
+        if sources_of(its).contains(app.name) { owed.push(Listening { listener: addressed(tenant, its.name), source: addressed(tenant, app.name) }) }
     }
     for each in owed { if !e.to_sync.contains(each) { e.to_sync.push(each.clone()) } }
 }
@@ -65,39 +66,37 @@ fn Engine.sync_listening(mut e: Engine) needs { Outside } {
 priv fn Engine.sync_one(mut e: Engine, l: Listening) -> bool needs { Outside } fails { temper_sqldb.StoreError } {
     // One that is gone listens to nothing.
     let wanted = match (try e.load(l.listener)) {
-        .Ok(i) => subscriptions_to(e.loaded[i].admitted.app, l.source),
+        .Ok(i) => subscriptions_to(e.loaded[i].admitted.app, l.source.name),
         .Err(Turned { answer }) => { if answer.status == 503 { return false }; [] },
     }
     // And one that is not there yet is told when it comes.
     let at = e.load(l.source) catch { Turned { answer } => return answer.status != 503 }
     let its = e.loaded[at].admitted.clone()
-    // An automaton of another tenant is not listened to, and holds nothing of who would.
-    if e.place_of(l.listener) is .Some(i) && e.loaded[i].tenant != e.loaded[at].tenant { wanted = [] }
-    let held = [s.clone() for s in e.stores.subscribers(its)? if s.app == l.listener]
-    if held != wanted && !e.stores.subscribe(its, l.listener, wanted)? {
-        e.troubles.push("${l.listener} is not told of the moves of ${l.source}: a type of record there has ${temper_ir.MAX_SUBSCRIPTIONS} subscriptions already")
+    let held = [s.clone() for s in e.stores.subscribers(l.source, its)? if s.app == l.listener.name]
+    if held != wanted && !e.stores.subscribe(l.source, its, l.listener.name, wanted)? {
+        e.troubles.push("${l.listener.text()} is not told of the moves of ${l.source.name}: a type of record there has ${temper_ir.MAX_SUBSCRIPTIONS} subscriptions already")
     }
     true
 }
 
-/// Whether the automaton that the effect `x` of `source` tells of a move still has that subscription, and is of
-/// `tenant` as `source` is. If it has not, what `source` holds of it is put right.
-fn Engine.listens(mut e: Engine, source: str, tenant: str, x: temper_sqldb.Effect) -> bool needs { Outside } {
+/// Whether the automaton that the effect `x` of `source` tells of a move still has that subscription. If it has not, what `source` holds of it is put right.
+fn Engine.listens(mut e: Engine, source: temper_sqldb.Address, x: temper_sqldb.Effect) -> bool needs { Outside } {
     // If nobody can say, it is sent, and the answer says so too.
-    let i = e.load_of(tenant, x.target) catch { Turned { answer } => { if answer.status == 503 { return true }; std.u64.MAX } }
-    let listens = i < e.loaded.len() && e.loaded[i].admitted.app.subscriptions.any { s => s.app == source && s.record == x.record && s.to_record == x.target_record && s.to_move == x.move_name }
-    let stale = Listening { listener: x.target.clone(), source: source.clone() }
+    let listener = addressed(source.tenant, x.target)
+    let i = e.load(listener) catch { Turned { answer } => { if answer.status == 503 { return true }; std.u64.MAX } }
+    let listens = i < e.loaded.len() && e.loaded[i].admitted.app.subscriptions.any { s => s.app == source.name && s.record == x.record && s.to_record == x.target_record && s.to_move == x.move_name }
+    let stale = Listening { listener, source: source.clone() }
     if !listens && !e.to_sync.contains(stale) { e.to_sync.push(stale) }
     listens
 }
 
 /// The listener of what the effect `x` of `source` tells could not take it for too long. It is not told of that
 /// move, and of the record's later ones it is.
-fn Engine.give_up(mut e: Engine, source: str, x: temper_sqldb.Effect) needs { Outside } {
+fn Engine.give_up(mut e: Engine, source: temper_sqldb.Address, x: temper_sqldb.Effect) needs { Outside } {
     let .Some(i) = e.place_of(source) else { return }
     let its = e.loaded[i].admitted.clone()
     // If that can't be written, the claim runs out and it is tried once more.
-    let missed = e.stores.give_up(its, x) catch {
+    let missed = e.stores.give_up(source, its, x) catch {
         temper_sqldb.StoreError.Stale { .. } => { e.drop(source); return },
         why => { let _ = e.answer_for(source, why); return },
     }
@@ -106,14 +105,15 @@ fn Engine.give_up(mut e: Engine, source: str, x: temper_sqldb.Effect) needs { Ou
     if e.place_of(source) is .Some(at) { e.has_moved(at) }
 }
 
-/// A line of the sheet for each subscription of `app`, which is of `tenant`, that was not told of some moves. Nothing
+/// A line of the sheet for each subscription of `app`, an automaton of `tenant`, that was not told of some moves. Nothing
 /// of one that can't be asked.
 fn Engine.missed_by(mut e: Engine, app: temper_ir.AppIr, tenant: str) -> Vec<str> needs { Outside } {
     let out: Vec<str> = []
     for source in sources_of(app) {
-        let .Ok(at) = (try e.load_of(tenant, source)) else { continue }
+        let there = addressed(tenant, source)
+        let .Ok(at) = (try e.load(there)) else { continue }
         let its = e.loaded[at].admitted.clone()
-        let all = e.stores.missed(its) catch { why => { let _ = e.answer_for(source, why); continue } }
+        let all = e.stores.missed(there, its) catch { why => { let _ = e.answer_for(there, why); continue } }
         for m in all {
             if m.app == app.name { out.push("automaton $source, ${m.record}: ${m.to_move} of ${m.to_record} missed ${m.count}, the first of them made at ${m.since_ms} ms") }
         }
@@ -121,16 +121,16 @@ fn Engine.missed_by(mut e: Engine, app: temper_ir.AppIr, tenant: str) -> Vec<str
     out
 }
 
-/// Why a version of `app`, which is of `tenant`, can't listen to what it says it does, as those automatons are now, or
-/// `.None`. One that is not deployed yet is not asked: what it is told of then is checked when it comes. Nor is one
-/// of another tenant, which is the same.
+/// Why a version of `app`, an automaton of `tenant`, can't listen to what it says it does, as those automatons are now, or
+/// `.None`. One that is not deployed yet is not asked: what it is told of then is checked when it comes.
 fn Engine.not_heard(mut e: Engine, app: temper_ir.AppIr, tenant: str) -> Option<Answer> needs { Outside } fails { temper_sqldb.StoreError } {
     for source in sources_of(app) {
-        let at = e.load_of(tenant, source) catch { Turned { answer } => { if answer.status == 503 { return .Some(answer) }; continue } }
+        let there = addressed(tenant, source)
+        let at = e.load(there) catch { Turned { answer } => { if answer.status == 503 { return .Some(answer) }; continue } }
         let its = e.loaded[at].admitted.clone()
         let issues = temper_policy.check_subscriptions(app, its.app)
         if !issues.is_empty() { return .Some(not_admitted(.PolicyIssues(issues))) }
-        if temper_sqldb.with_subscriptions(e.stores.subscribers(its)?, app.name, subscriptions_to(app, source)).is_none() {
+        if temper_sqldb.with_subscriptions(e.stores.subscribers(there, its)?, app.name, subscriptions_to(app, source)).is_none() {
             return .Some(coded(409, "too_many_subscriptions", "a type of record of $source has ${temper_ir.MAX_SUBSCRIPTIONS} subscriptions already", source))
         }
     }

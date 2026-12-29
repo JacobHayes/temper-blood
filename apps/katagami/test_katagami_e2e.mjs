@@ -79,7 +79,7 @@ process.on('exit', () => { child.kill('SIGKILL'); rmSync(dir, { recursive: true,
 
 function token(claims) {
   const packed = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const signed = `${packed({ alg: 'HS256', typ: 'JWT' })}.${packed({ exp: Math.floor(Date.now() / 1000) + 600, ...claims })}`
+  const signed = `${packed({ alg: 'HS256', typ: 'JWT' })}.${packed({ tenant: 'lab', exp: Math.floor(Date.now() / 1000) + 600, ...claims })}`
   return `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`
 }
 const OWNER = token({ sub: 'owen', roles: ['owner'] })
@@ -100,7 +100,7 @@ async function ask(method, path, who, body) {
 for (let i = 0; ; i++) {
   try { await fetch(base); break } catch { if (i > 200) throw new Error(`no node: ${readFileSync(join(dir, 'node.log'), 'utf8')}`); await new Promise(n => setTimeout(n, 50)) }
 }
-const APP = '/automatons/katagami'
+const APP = '/tenants/lab/automatons/katagami'
 const move = (who, record, id, name, input = {}) => ask('POST', `${APP}/${record}/${id}/${name}`, who, input)
 const read = (who, record, id) => ask('GET', `${APP}/${record}/${id}`, who)
 const list = (who, record, filter = '') => ask('GET', `${APP}/${record}${filter ? `?$filter=${encodeURIComponent(filter)}` : ''}`, who)
@@ -151,8 +151,8 @@ const shown = await read(PUBLIC, 'Dress', 'd1')
 const fields = shown.json.row ?? {}
 check('the public reads it, CSS and all', shown.status === 200 && fields.css === css && fields.status === 'Published', `${css.length} characters of CSS, fields ${Object.keys(fields).join(', ')}`)
 check('and not who made or approved it', 'css' in fields && !['author', 'approved_by', 'curator_note', 'submission'].some(f => f in fields) && !/"(ana|cora)"/.test(JSON.stringify(fields)))
-const worn = await ask('GET', "/apps/katagami/tdata/Dress?$filter=language%20eq%20'bluet'&$select=slug,name,css", PUBLIC)
-check('My Look finds it by its language, at the path that UniKon reads', worn.status === 200 && rows(worn).length === 1 && rows(worn)[0].fields.css === css, `GET /apps/katagami/tdata/Dress?$filter=language eq 'bluet'`)
+const worn = await ask('GET', "/tenants/lab/apps/katagami/tdata/Dress?$filter=language%20eq%20'bluet'&$select=slug,name,css", PUBLIC)
+check('My Look finds it by its language, at the path that UniKon reads', worn.status === 200 && rows(worn).length === 1 && rows(worn)[0].fields.css === css, `GET /tenants/lab/apps/katagami/tdata/Dress?$filter=language eq 'bluet'`)
 isRefused("someone else's edit of it is refused", await move(BEN, 'Dress', 'd1', 'edit', { ...DRESS, css: '*{display:none}' }), 403)
 isRefused("an edit by someone not signed in is refused", await move(PUBLIC, 'Dress', 'd1', 'edit', { ...DRESS, css: '*{display:none}' }), 403)
 isRefused("so is its author's while it is published", await move(ANA, 'Dress', 'd1', 'edit', DRESS), 409, 'wrong_status')

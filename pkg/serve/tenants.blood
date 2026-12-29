@@ -1,0 +1,25 @@
+/// Who looks after an install, and which tenant a request may make an automaton in.
+///
+/// Every automaton is of one tenant from its making on, and has its name there: two tenants may each have a `lunch`. What
+/// it sends, imports, listens to and takes lists from it can only name in its own tenant, so there is nothing to check
+/// when it does. What an install has one of for all its tenants is in the tenant `system`, and any automaton can name it
+/// there: `system/<name>`. Its policy says what it lets whom, as any other: `permit automaton` is for those of its own
+/// tenant, and `automaton(*)` for every tenant's.
+namespace temper_serve
+
+/// Whether one of `installers` names this caller. Their token is of the system tenant, and one that is for some
+/// automatons or for some moves looks after no install. On a node that takes no tokens it is whoever names no tenant.
+fn Admitted.may_install(who: Admitted, gate: Gate, now_ms: u64) -> bool {
+    let c = who.caller
+    if c.is_platform { return true }
+    if !gate.takes_tokens() { return c.tenant.is_empty() }
+    if who.reach.is_some() || c.tenant != temper_sqldb.SYSTEM || c.only_automatons.is_some() || c.only_moves.is_some() { return false }
+    let ctx = c.ctx(now_ms, "")
+    (gate.installers ?? []).any { named => temper_policy.who_permits(named, ctx) }
+}
+
+/// Whether this caller may have a new automaton made in `tenant`: their own one, or any if they look after the install.
+/// Nobody else makes one in the system tenant.
+fn Caller.may_make_in(c: Caller, tenant: str) -> bool {
+    c.is_platform || c.everywhere || tenant != temper_sqldb.SYSTEM && (c.tenant.is_empty() || c.tenant == tenant)
+}

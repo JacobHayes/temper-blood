@@ -849,7 +849,7 @@ priv fn encode_node(
             let .Some(sort) = held else { fail .Unsupported("what `None` holds") }
             Term { ok: both(t.ok, t.some), ..plain(sort, t.val) }
         },
-        .CtxSender | .CtxSenderApp => fail .Unsupported("the sender of a message"),
+        .CtxSender | .CtxSenderApp | .CtxSenderTenant => fail .Unsupported("the sender of a message"),
         .CtxAgentName => fail .Unsupported("the name of an agent"),
         .CtxOrigin(_) => fail .Unsupported("who began what led to a move"),
         .CtxMintedId => fail .Unsupported("an id the kernel makes up"),

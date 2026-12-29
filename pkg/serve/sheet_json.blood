@@ -58,6 +58,7 @@ priv fn sheet_principal(who: temper_ir.Who) -> str {
         .CallerAgent => "any agent acting for a person",
         .CallerAgentOfKind(kind) => "an agent of kind $kind",
         .CallerApp => "any app, this one included",
+        .CallerAppAnywhere => "any app of any tenant, this one included",
         .CallerAppNamed(name) => "the app $name",
         .CallerPlatform => "platform",
         .CallerHook => "hook",

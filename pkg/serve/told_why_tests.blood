@@ -13,7 +13,7 @@ test "the move that hears a message was not taken is told why, as a caller would
         set_clock()
         let e = engine("a")?
         defer Engine.close(move e)
-        assert e.admit(IMPORTED_TALLY).status == 200 && e.admit(told_why_crier()).status == 200
+        assert e.admit("t1", IMPORTED_TALLY).status == 200 && e.admit("t1", told_why_crier()).status == 200
         assert make(mut e, crier("c"), "open", "", "{}").status == 200
         // There is no such tally to hear it.
         assert make(mut e, crier("c"), "cry", "", "{\"to\":\"nobody\",\"what\":\"hello\"}").status == 200

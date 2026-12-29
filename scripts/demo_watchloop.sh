@@ -16,7 +16,8 @@ DIR=$(mktemp -d "${TMPDIR:-/tmp}/temper-watchloop.XXXXXX")
 N1=http://127.0.0.1:18001
 N2=http://127.0.0.1:18002
 TARGET=http://127.0.0.1:18080
-P1=/automatons/watchloop/Probe/p1
+LAB=/tenants/lab/automatons
+P1=$LAB/watchloop/Probe/p1
 SECRET=secret-demo-token
 PID1= PID2= PIDT=
 
@@ -107,7 +108,7 @@ ready() { # url pid what
 }
 
 # The columns of the probes' table, read from its file by Python's own SQLite.
-columns() { python3 -c 'import sqlite3,sys; print(" ".join(r[1] for r in sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True).execute("PRAGMA table_info(\"Probe\")")))' "$DIR/sql/watchloop.db"; }
+columns() { python3 -c 'import sqlite3,sys; print(" ".join(r[1] for r in sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True).execute("PRAGMA table_info(\"Probe\")")))' "$DIR/sql/lab/watchloop.db"; }
 
 checks() { grep -c '^check' "$DIR/target.log" || true; }
 
@@ -184,18 +185,18 @@ call GET $N1/health; expect 200 '"node":"n1"' '"automatons":[]' '"apps":[]'
 call GET $N2/health; expect 200 '"node":"n2"' '"automatons":[]' '"apps":[]'
 
 echo; echo "== 2. n1 admits watchloop.blood, and n2 has it at once"
-call POST $N1/automatons --data-binary "@$APP"; expect 200 '"app":"watchloop"' '"version":1'
+call POST $N1$LAB --data-binary "@$APP"; expect 200 '"app":"watchloop"' '"version":1'
 echo "  admitted in $(get 'a["admit_ms"]') ms, bundle $(get 'a["bundle_hash"]'), $(get 'a["proofs"][0]["states"]') states, $(get 'a["proofs"][0]["transitions"]') transitions"
 holds 'a["proofs"][0]["exhaustive"] and len(a["proofs"][0]["rules"]) == 3'
-QUIET=1 call GET $N2/automatons/watchloop/sheet; expect 200 'Policy of watchloop, version 1' 'within_budget' 'probe_token'
-echo "GET $N2/automatons/watchloop/sheet"
+QUIET=1 call GET $N2$LAB/watchloop/sheet; expect 200 'Policy of watchloop, version 1' 'within_budget' 'probe_token'
+echo "GET $N2$LAB/watchloop/sheet"
 sed 's/^/  | /' <<<"$BODY"
 
-call GET $N2/status; expect 200 '"ok":true' '"backend":"sqlite"' '"name":"watchloop","version":1'
+call GET $N2/status; expect 200 '"ok":true' '"backend":"sqlite"' '"tenant":"lab"' '"name":"watchloop","version":1'
 echo "  the table Probe has the columns: $(columns)"
 
 echo; echo "== 3. Without its budget guard it is refused, with the run that overspends"
-call POST $N1/automatons --data-binary "@$DIR/broken.blood"; expect 422 'within_budget' '"move":"remediate"'
+call POST $N1$LAB --data-binary "@$DIR/broken.blood"; expect 422 'within_budget' '"move":"remediate"'
 holds '[s["move"] for s in a["counterexample"]["trace"]][-1] == "remediate"'
 
 echo; echo "== 4. Nobody in particular may not create a probe"
@@ -245,8 +246,8 @@ rm "$DIR/slow"
 echo; echo "== 8. n1 comes back and deploys version 2, and the probe goes on under it on both"
 start n1 18001; PID1=$!
 ready $N1/health $PID1 n1
-call POST $N1/automatons/watchloop/evolve --data-binary "@$DIR/evolve.json"; expect 403 'NoMatchingPermit'
-call POST $N1/automatons/watchloop/evolve "${OWNER[@]}" --data-binary "@$DIR/evolve.json"; expect 200 '"version":2'
+call POST $N1$LAB/watchloop/evolve --data-binary "@$DIR/evolve.json"; expect 403 'NoMatchingPermit'
+call POST $N1$LAB/watchloop/evolve "${OWNER[@]}" --data-binary "@$DIR/evolve.json"; expect 200 '"version":2'
 echo "  admitted in $(get 'a["admit_ms"]') ms, bundle $(get 'a["bundle_hash"]')"
 call GET $N2$P1 "${OWNER[@]}"; expect 200 '"app_version":2' '"note":"new in version 2"' '"node":"n2"'
 [[ " $(columns) " == *" note "* ]] || fail "the table has no column for the new field: $(columns)"
@@ -257,7 +258,7 @@ expect 200 '"app_version":2' '"note":"live under version 2"'
 await 20 $N2$P1 "a['row']['spent'] > $SPENT and a['status'] == 'Idle' and a['row']['note'] == 'live under version 2'"
 call GET $N2$P1/events "${OWNER[@]}"; expect 200 '"chain_valid":true'
 echo "  $(get 'len(a["events"])') events, still one chain"
-call POST $N1/automatons/watchloop/evolve "${OWNER[@]}" --data-binary "@$DIR/evolve.json"; expect 409 'stale_version'
+call POST $N1$LAB/watchloop/evolve "${OWNER[@]}" --data-binary "@$DIR/evolve.json"; expect 409 'stale_version'
 
 echo; echo "== 9. Nothing left behind"
 if grep -rqF "$SECRET" "$DIR/sql" "$DIR"/*.log; then fail "the key was written somewhere"; fi

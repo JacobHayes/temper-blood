@@ -9,9 +9,9 @@ namespace temper_serve
 @derive(Eq, Show)
 pub struct PlatformKey { pub issuer: str, pub kid: str, pub point: Vec<u8> }
 
-/// How far a token reaches: one tenant's automatons, or with `app` that one alone.
+/// How far a token that is bound to a tenant reaches there: all its automatons, or with `app` that one alone.
 @derive(Eq, Show)
-pub struct Reach { pub tenant: str, pub app: str = "", pub manages_apps: bool = false }
+pub struct Reach { pub app: str = "", pub manages_apps: bool = false }
 
 /// What a node says that nobody told which commit it was built from.
 priv const NO_COMMIT: str = "0000000000000000000000000000000000000000"
@@ -102,9 +102,9 @@ priv fn bound_caller(claims: std.json.DocNode, b: temper_sqldb.Binding) -> Calle
         issuer: .Some(b.issuer.clone()),
         only_roles: said.only_roles.clone(),
         only_automatons: said.only_automatons.clone(),
+        tenant: b.tenant.clone(),
         only_moves: said.only_moves.clone(),
         held_in: said.held_in.clone(),
-        automatons_in: said.automatons_in.clone(),
         person: .Some(subject),
     }
 }
@@ -117,33 +117,36 @@ priv struct Named { tenant: Option<str> = .None, app: Option<str> = .None, is_ho
 
 priv fn named_in(path: str) -> Named {
     let parts = [percent_decode(part) ?? "" for part in path.split("/")]
-    if parts.len() > 2 && parts[1] == "tenants" {
-        let app: Option<str> = if parts.len() > 4 && is_automatons(parts[3]) { .Some(parts[4].clone()) } else { .None }
-        return Named { tenant: .Some(parts[2].clone()), app, is_hook: app.is_some() && parts.len() > 6 && parts[5] == "hooks" }
+    if parts.len() > 3 && parts[1] == "tenants" && (is_automatons(parts[3]) || parts[3] == "status") {
+        let app: Option<str> = if parts.len() > 4 { .Some(parts[4].clone()) } else { .None }
+        return Named { tenant: .Some(parts[2].clone()), app, is_hook: is_automatons(parts[3]) && parts.len() > 6 && parts[5] == "hooks" }
     }
-    if parts.len() > 2 && (is_automatons(parts[1]) || parts[1] == "status") { return Named { app: .Some(parts[2].clone()) } }
-    if parts.len() > 2 && parts[1] == "hooks" { return Named { app: .Some(parts[2].clone()), is_hook: true } }
+    if parts.len() > 2 && is_automatons(parts[1]) { return Named { app: .Some(parts[2].clone()) } }
     Named {}
 }
 
-/// The answer to a request about `app` from someone whose token does not reach it, or whose path says that it is a
-/// tenant's that it isn't. The second is the same as if it were not here at all, and so is the first if the automaton is
-/// private. Else what the registry has of the automaton, if it has it.
-fn Engine.out_of_reach(mut e: Engine, who: Admitted, named: Named, app: str) -> Result<Option<temper_sqldb.Automaton>, Answer> needs { Outside } {
+/// The tenant that a request is about: the one that its path names, or else that of its caller. One whose token does not
+/// reach the path's tenant is told so, whatever there is of it.
+priv fn tenant_meant(named: Option<str>, caller: Caller) -> Result<str, Answer> {
+    let tenant: str = named ?? caller.tenant
+    if tenant.is_empty() { return .Err(coded(400, "no_tenant", "say which tenant's automaton this is about: `/tenants/<tenant>/automatons/<name>`")) }
+    if !caller.is_let_into(tenant) { return .Err(coded(403, "names_another_tenant", "this token is for another tenant's automatons")) }
+    if !temper_sqldb.is_tenant(tenant) { return .Err(coded(404, "no_such_tenant", "there is no tenant `$tenant`", tenant)) }
+    .Ok(tenant.clone())
+}
+
+/// The answer to a request about `app` from someone whose token does not reach it. If the automaton is private, that is the
+/// same as if it were not here at all. Else what the registry has of the automaton, if it has it.
+fn Engine.out_of_reach(mut e: Engine, who: Admitted, app: temper_sqldb.Address) -> Result<Option<temper_sqldb.Automaton>, Answer> needs { Outside } {
     // What can't be the name of anything is nowhere, and does not get to the database.
-    if !is_name(app) || named.tenant is .Some(tenant) && !is_id(tenant) { return .Err(no_automaton(app)) }
+    if !is_name(app.name) { return .Err(no_automaton(app)) }
     let row = e.stores.standing(app) catch { why => return .Err(e.answer_for(app, why)) }
-    if named.tenant is .Some(tenant) {
-        if named.is_hook && !(e.stores.has_tenant(tenant) catch { why => return .Err(e.answer_for(app, why)) }) && !belongs(row, tenant) { return .Err(coded(404, "no_such_tenant", "there is no tenant `$tenant`", tenant)) }
-        if !belongs(row, tenant) { return .Err(no_automaton(app)) }
-    }
     // A token that is for some automatons alone is told of another what a tenant's token is told of one it is not bound
     // to, and of a private one or a name that no automaton has what anyone is told.
     if !who.caller.reaches(app) { return .Err(if row is .Some(its) && !its.is_private { held_elsewhere() } else { no_automaton(app) }) }
     let .Some(reach) = who.reach else { return .Ok(row) }
     let .Some(its) = row else { return .Err(no_automaton(app)) }
-    if its.tenant != reach.tenant { return .Err(if its.is_private { no_automaton(app) } else { coded(403, "names_another_tenant", "this token is for another tenant's automatons") }) }
-    if !reach.app.is_empty() && reach.app != app { return .Err(if its.is_private { no_automaton(app) } else { held_elsewhere() }) }
+    if !reach.app.is_empty() && addressed(who.caller.tenant, reach.app) != app { return .Err(if its.is_private { no_automaton(app) } else { held_elsewhere() }) }
     // A token that reaches nothing is told so before its request is read, and so is one that this one is not there for.
     if e.is_hidden(its, who.caller) { return .Err(no_automaton(app)) }
     .Ok(row)
@@ -156,9 +159,9 @@ fn Engine.is_hidden(mut e: Engine, row: temper_sqldb.Automaton, caller: Caller) 
     if !row.is_private || caller.is_platform || !row.maker.is_empty() && caller.principal().acting_for() == .Some(row.maker.clone()) { return false }
     if row.deleted { return true }
     // What can't be asked now is not shown.
-    let i = e.load(row.name) catch { Turned { .. } => return true }
+    let i = e.load(row.at()) catch { Turned { .. } => return true }
     let now = e.now()
-    let who = e.granted(i, caller, now) catch { why => { let _ = e.answer_for(row.name, why); return true } }
+    let who = e.granted(i, caller, now) catch { why => { let _ = e.answer_for(row.at(), why); return true } }
     !temper_policy.has_permit_for(e.loaded[i].admitted.app, who.ctx(now, ""))
 }
 
@@ -168,7 +171,7 @@ priv fn held_elsewhere() -> Answer { coded(403, "bound_to_another_app", "this to
 fn Engine.bindings(mut e: Engine, pairs: Vec<(str, str)>) -> Result<Vec<temper_sqldb.Binding>, Answer> needs { Outside } {
     let found: Vec<temper_sqldb.Binding> = []
     for (issuer, audience) in pairs {
-        let b = e.stores.binding(issuer, audience) catch { why => return .Err(e.answer_for("the registry", why)) }
+        let b = e.stores.binding(issuer, audience) catch { why => return .Err(e.answer_about("the registry", why)) }
         if b is .Some(its) { found.push(its.clone()) }
     }
     .Ok(found)
@@ -184,7 +187,7 @@ pub enum PlatformWork {
     /// Make an automaton with no version yet.
     Make { tenant: str, readable_name: str, key: str },
     /// Stop an automaton's own work, or let it go on.
-    Hold { app: str, held: bool },
+    Hold { app: temper_sqldb.Address, held: bool },
 }
 
 /// Whether a tenant or an automaton can have this for its id.
@@ -232,7 +235,7 @@ priv struct MakeBody { readable_name: str }
 
 /// Do what whoever runs this node asks, or make an automaton for `caller`.
 pub fn Engine.look_after(mut e: Engine, work: PlatformWork, caller: Caller) -> Answer needs { Outside } {
-    e.look_after_once(work, caller) catch { Turned { answer } => answer, why => e.answer_new("the registry", why) }
+    e.look_after_once(work, caller) catch { Turned { answer } => answer, why => e.answer_about("the registry", why) }
 }
 
 priv fn Engine.look_after_once(mut e: Engine, work: PlatformWork, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
@@ -245,7 +248,8 @@ priv fn Engine.look_after_once(mut e: Engine, work: PlatformWork, caller: Caller
         },
         .Bind { binding } => {
             if !e.stores.has_tenant(binding.tenant)? { return coded(404, "no_such_tenant", "there is no tenant `${binding.tenant}`", binding.tenant) }
-            if !binding.app.is_empty() && !belongs(e.stores.standing(binding.app)?, binding.tenant) { return no_automaton(binding.app) }
+            let app = addressed(binding.tenant, binding.app)
+            if !binding.app.is_empty() && e.stores.standing(app)?.is_none() { return no_automaton(app) }
             match e.stores.bind(binding)? {
                 .At { position } => at_position(position),
                 .Recorded => coded(409, "already_recorded", "this issuer and this audience are bound to the tenant already"),
@@ -271,7 +275,7 @@ priv fn Engine.look_after_once(mut e: Engine, work: PlatformWork, caller: Caller
                 }
                 return at_position(e.standing_of(app)?.position)
             }
-            Answer.retry("the automaton $app is being changed")
+            Answer.retry("the automaton ${app.name} is being changed")
         },
     }
 }
@@ -279,7 +283,7 @@ priv fn Engine.look_after_once(mut e: Engine, work: PlatformWork, caller: Caller
 priv fn at_position(position: u64) -> Answer { Answer { status: 200, body: object([("position", "$position")]) } }
 
 /// Where the automaton's own log stands.
-fn Engine.standing_of(mut e: Engine, app: str) -> temper_sqldb.Standing needs { Outside } fails { temper_sqldb.StoreError } {
+fn Engine.standing_of(mut e: Engine, app: temper_sqldb.Address) -> temper_sqldb.Standing needs { Outside } fails { temper_sqldb.StoreError } {
     e.stores.standing_at(app)? ?? temper_sqldb.Standing { position: 0, chain_head: "" }
 }
 
@@ -290,11 +294,11 @@ fn Engine.standing_of(mut e: Engine, app: str) -> temper_sqldb.Standing needs { 
 pub struct AppStatus { pub answer: Answer, pub version: str = "" }
 
 /// Whether an automaton serves, which version and since which of its own changes.
-pub fn Engine.app_status(mut e: Engine, app: str) -> AppStatus needs { Outside } {
+pub fn Engine.app_status(mut e: Engine, app: temper_sqldb.Address) -> AppStatus needs { Outside } {
     e.app_status_once(app) catch { Turned { answer } => AppStatus { answer }, why => AppStatus { answer: e.answer_for(app, why) } }
 }
 
-priv fn Engine.app_status_once(mut e: Engine, app: str) -> AppStatus needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.app_status_once(mut e: Engine, app: temper_sqldb.Address) -> AppStatus needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let .Some(row) = e.stores.standing(app)? else { return AppStatus { answer: no_automaton(app) } }
     if row.deleted { return AppStatus { answer: retired(app) } }
     let at = e.standing_of(app)?
@@ -304,12 +308,12 @@ priv fn Engine.app_status_once(mut e: Engine, app: str) -> AppStatus needs { Out
     if ready {
         let i = e.load(app)?
         bundle = std.json.encode(e.loaded[i].digest)
-        let agenda = e.stores.agenda(e.loaded[i].admitted.clone(), 1)?
+        let agenda = e.stores.agenda(app, e.loaded[i].admitted.clone(), 1)?
         if !agenda.timers.is_empty() { next = "${agenda.timers[0].due_ms}" }
     }
     let node = object([("node", std.json.encode(e.name)), ("kernel_commit", std.json.encode(if e.edges.commit.is_empty() { NO_COMMIT } else { e.edges.commit }))])
     let said: Vec<(str, str)> = [
-        ("app", std.json.encode(app)), ("tenant", std.json.encode(row.tenant)), ("readable_name", std.json.encode(row.readable_name)),
+        ("app", std.json.encode(app.name)), ("tenant", std.json.encode(row.tenant)), ("readable_name", std.json.encode(row.readable_name)),
         ("state", std.json.encode(if ready { "ready" } else { "not_ready" })), ("held", "${row.held}"),
         ("bundle", bundle), ("adopted_through", "${at.position}"),
         ("missed_actors", "0"), ("failed_actors", "0"), ("nodes", array([node])),

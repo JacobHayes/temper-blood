@@ -5,7 +5,7 @@ namespace temper_serve
 
 /// The positions of the moves a `$history` answers with.
 priv fn past(mut e: Engine, headers: str, query: str) -> str needs { Outside, std.test.Asserts } {
-    let answer = web(mut e, Gate {}, sent("GET /apps/inbox/tdata/Parcel('p')/$$history$query", headers, ""))
+    let answer = web(mut e, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel('p')/$$history$query", headers, ""))
     if answer.status != 200 { return "${answer.status}" }
     let doc = std.json.Doc.parse(answer.body) catch { std.json.Bad { .. } => return "not JSON" }
     let .Some(moves) = doc.root().get("moves") else { return "no moves" }
@@ -20,25 +20,25 @@ test "a record's history is its last moves, newest first, with what the caller m
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(INBOX).status == 200
+        assert a.admit("t1", INBOX).status == 200
         file(mut a, "p", "tea", 1)
         assert a.ask(parcel("p"), .Hook { route: "carrier", move_name: "arrived", req_id: .None, inputs: "{\"by\":\"van\"}" }).status == 200
-        let all = web(mut a, Gate {}, sent("GET /apps/inbox/tdata/Parcel('p')/$$history", STAFF, ""))
+        let all = web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel('p')/$$history", STAFF, ""))
         assert has(all.body, ["{\"moves\":[{\"position\":1,\"action\":\"arrived\",\"time\":${START_S}", "\"by\":\"van\"", "{\"position\":0,\"action\":\"file\",\"time\":${START_S}", "\"place\":\"Waiting\"", "\"secret\":\"s-p\""])
         assert past(mut a, STAFF, "") == "1 0" && past(mut a, STAFF, "?$$top=1") == "1" && past(mut a, STAFF, "?%24top=500") == "1 0"
         // The rest starts where `next` says, and there is no `next` where there is no rest.
         assert member(all.body, "next") == "null"
-        let next = member(web(mut a, Gate {}, sent("GET /apps/inbox/tdata/Parcel('p')/$$history?$$top=1", STAFF, "")).body, "next")
+        let next = member(web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel('p')/$$history?$$top=1", STAFF, "")).body, "next")
         assert past(mut a, STAFF, next) == "0" && past(mut a, STAFF, "?$$skiptoken=0") == ""
         for odd in ["$$top=0", "$$top=x", "$$top", "$$skiptoken=x", "$$skip=1", "limit=2"] { assert past(mut a, STAFF, "?$odd") == "400" }
 
-        let person = web(mut a, Gate {}, sent("GET /apps/inbox/Parcel('p')/$$history", "X-Caller-Person: ada", ""))
+        let person = web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/Parcel('p')/$$history", "X-Caller-Person: ada", ""))
         assert has(person.body, ["\"fields\":{\"place\":\"Held\",\"label\":\"tea\",\"weight\":1}", "\"fields\":{\"place\":\"Waiting\",\"label\":\"tea\",\"weight\":1}"]) && !person.body.contains("secret")
         // An agent may read a parcel while it is held, and so not as it was before that.
-        let agent = web(mut a, Gate {}, sent("GET /apps/inbox/Parcel('p')/$$history", "X-Caller-Agent: j", ""))
+        let agent = web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/Parcel('p')/$$history", "X-Caller-Agent: j", ""))
         assert has(agent.body, ["\"action\":\"arrived\"", "\"fields\":{\"label\":\"tea\"}", "\"fields\":{}"])
         assert past(mut a, "", "") == "403"
-        assert web(mut a, Gate {}, sent("GET /apps/inbox/Parcel('none')/$$history", STAFF, "")).status == 404 && web(mut a, Gate {}, sent("POST /apps/inbox/Parcel('p')/$$history", STAFF, "")).status == 405
+        assert web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/Parcel('none')/$$history", STAFF, "")).status == 404 && web(mut a, Gate {}, sent("POST /tenants/t1/apps/inbox/Parcel('p')/$$history", STAFF, "")).status == 405
     }
 }
 
@@ -47,7 +47,7 @@ test "a history never holds more than it says it can" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(INBOX).status == 200
+        assert a.admit("t1", INBOX).status == 200
         file(mut a, "p", "tea", 1)
         for _ in 0..140 { pass(mut a, 1_000) }
         for query in ["", "?$$top=500"] {
@@ -63,24 +63,24 @@ test "a read and a move say which position the record is at" {
         set_clock()
         let a = engine("a")?
         defer Engine.close(move a)
-        assert a.admit(INBOX).status == 200
+        assert a.admit("t1", INBOX).status == 200
         let body = "{\"label\":\"tea\",\"weight\":1,\"tags\":[],\"secret\":\"s\"}"
         for duplicate in ["false", "true"] {
-            let made = web(mut a, Gate {}, sent("POST /apps/inbox/tdata/Parcel('p')/App.file", "$STAFF\r\nIdempotency-Key: k", body))
+            let made = web(mut a, Gate {}, sent("POST /tenants/t1/apps/inbox/tdata/Parcel('p')/App.file", "$STAFF\r\nIdempotency-Key: k", body))
             assert has(made.body, ["\"position\":0,\"event_seq\":1,", "\"duplicate\":$duplicate"]) && made.body.split("\"event_seq\"").len() == 2
         }
-        assert has(web(mut a, Gate {}, sent("GET /apps/inbox/tdata/Parcel('p')", STAFF, "")).body, ["\"position\":0,\"event_seq\":1,"])
+        assert has(web(mut a, Gate {}, sent("GET /tenants/t1/apps/inbox/tdata/Parcel('p')", STAFF, "")).body, ["\"position\":0,\"event_seq\":1,"])
     }
-    let place = Place { app: "w", record: "Probe", id: "p" }
-    assert meaning("GET", "/apps/w/tdata/Probe('p')", [("X-Temper-Min-Position", "7")], "") == .Ok(.Await { place, caller: Caller {}, min_position: 7 })
-    for odd in ["x", "-1", "1.5"] { assert meaning("GET", "/apps/w/tdata/Probe('p')", [("x-temper-min-position", odd.clone())], "") == .Err(400) }
+    let place = Place { app: t1("w"), record: "Probe", id: "p" }
+    assert meaning("GET", "/tenants/t1/apps/w/tdata/Probe('p')", [("X-Temper-Min-Position", "7")], "") == .Ok(.Await { place, caller: Caller {}, min_position: 7 })
+    for odd in ["x", "-1", "1.5"] { assert meaning("GET", "/tenants/t1/apps/w/tdata/Probe('p')", [("x-temper-min-position", odd.clone())], "") == .Err(400) }
 }
 
 // ---- Reads that wait
 
 priv const FILED: str = "{\"label\":\"tea\",\"weight\":1,\"tags\":[],\"secret\":\"s\"}"
 
-priv fn reads(id: str, position: u64, headers: str) -> str { sent("GET /apps/inbox/tdata/Parcel('$id')", "$headers\r\nx-temper-min-position: $position", "") }
+priv fn reads(id: str, position: u64, headers: str) -> str { sent("GET /tenants/t1/apps/inbox/tdata/Parcel('$id')", "$headers\r\nx-temper-min-position: $position", "") }
 
 /// Whether nothing comes to this client for a while.
 priv fn is_quiet(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd) -> bool needs { Outside } fails { std.sys.IoError } {
@@ -107,7 +107,7 @@ test "a read waits for the position it names, and nobody waits for it" {
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         // The timer would move the parcels while these wait for somebody else's moves.
-        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
+        assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let waits = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move waits)
         std.sys.Net.set_nonblocking(waits, true)?
@@ -118,7 +118,7 @@ test "a read waits for the position it names, and nobody waits for it" {
         // No parcel yet: its first position is worth waiting for.
         send_text(waits, reads("p", 0, STAFF))?
         assert is_quiet(mut server, jobs, done, waits)?
-        send_text(client, sent("POST /apps/inbox/Parcel('p')/App.file", STAFF, FILED))?
+        send_text(client, sent("POST /tenants/t1/apps/inbox/Parcel('p')/App.file", STAFF, FILED))?
         assert has(hear(mut server, jobs, done, client, "}\n")?, ["HTTP/1.1 200 OK", "\"position\":0,"])
         let start = elapsed_ms()
         assert has(hear(mut server, jobs, done, waits, "}\n")?, ["HTTP/1.1 200 OK", "\"position\":0,"]) && elapsed_ms() < start + 1_000
@@ -127,8 +127,8 @@ test "a read waits for the position it names, and nobody waits for it" {
         send_text(waits, reads("p", 0, STAFF))?
         assert has(hear(mut server, jobs, done, waits, "}\n")?, ["\"position\":0,"]) && elapsed_ms() < start + 2_000
         // The next one is not, and another parcel's move does not count. A request behind it keeps its turn.
-        send_text(waits, "${reads("p", 1, STAFF)}${sent("GET /apps/inbox/Parcel('q')", STAFF, "")}")?
-        send_text(client, sent("POST /apps/inbox/Parcel('q')/App.file", STAFF, FILED))?
+        send_text(waits, "${reads("p", 1, STAFF)}${sent("GET /tenants/t1/apps/inbox/Parcel('q')", STAFF, "")}")?
+        send_text(client, sent("POST /tenants/t1/apps/inbox/Parcel('q')/App.file", STAFF, FILED))?
         assert has(hear(mut server, jobs, done, client, "}\n")?, ["HTTP/1.1 200 OK"]) && is_quiet(mut server, jobs, done, waits)?
         assert server.engine.ask(parcel("p"), .Hook { route: "carrier", move_name: "arrived", req_id: .None, inputs: "{\"by\":\"van\"}" }).status == 200
         let both = hear(mut server, jobs, done, waits, "\"id\":\"q\"")?
@@ -139,7 +139,7 @@ test "a read waits for the position it names, and nobody waits for it" {
         assert has(hear(mut server, jobs, done, client, "}\n")?, ["HTTP/1.1 403 "])
         send_text(waits, reads("p", 9, STAFF))?
         assert is_quiet(mut server, jobs, done, waits)?
-        send_text(client, sent("DELETE /apps/inbox", OWNER, ""))?
+        send_text(client, sent("DELETE /tenants/t1/apps/inbox", OWNER, ""))?
         assert has(hear(mut server, jobs, done, client, "}\n")?, ["\"retired\":true"])
         assert has(hear(mut server, jobs, done, waits, "}\n")?, ["HTTP/1.1 410 "])
     }
@@ -156,7 +156,7 @@ test "a read hears of what another node does to its record" {
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
+        assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
@@ -183,7 +183,7 @@ priv fn do_later(sql: str, command: Option<Command>, ms: i64) -> u64 needs { Out
     std.sys.Clock.sleep(std.time.millis(ms))
     let e = Engine.open("b", .Files { dir: sql.clone() }, Edges.none()) catch { why => return Answer.refuse(500, std.text.show(why)).status }
     defer Engine.close(move e)
-    if command is .Some(c) { e.ask(parcel("p"), c).status } else { e.retire("inbox", owner()).status }
+    if command is .Some(c) { e.ask(parcel("p"), c).status } else { e.retire(t1("inbox"), owner()).status }
 }
 
 test "a read that waits for nothing is answered when its time is up, or its token's" {
@@ -198,12 +198,12 @@ test "a read that waits for nothing is answered when its time is up, or its toke
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        assert server.engine.admit(INBOX.replace("seconds(1)", "seconds(600)")).status == 200
+        assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
         let long = "Authorization: Bearer ${token(HS256, "{\"sub\":\"kim\",\"groups\":[\"staff\"],\"exp\":${wall_ms() / 1_000 + 600}}", "k")}"
-        send_text(client, sent("POST /apps/inbox/Parcel('p')/App.file", long, FILED))?
+        send_text(client, sent("POST /tenants/t1/apps/inbox/Parcel('p')/App.file", long, FILED))?
         assert has(hear(mut server, jobs, done, client, "}\n")?, ["HTTP/1.1 200 OK"])
 
         let start = elapsed_ms()
@@ -247,7 +247,8 @@ priv fn why_not(gate: Gate, token: str) -> str { if (try gate.read_token(token, 
 
 test "an ES256 token is read as others sign it, whatever its signature starts with" {
     let rfc = Gate { es256_key: read_es256_key(RFC_POINT) }
-    assert rfc.read_token(RFC_TOKEN, 0)? == Admitted { caller: Caller { issuer: .Some("joe") }, until_ms: .Some(1_300_819_380_000) }
+    // The signature holds, and so it is what the token says that is wrong: it names no tenant.
+    assert (try rfc.read_token(RFC_TOKEN, 0)) is .Err(BadToken { code: "no_tenant", .. })
     assert (try rfc.read_token(RFC_TOKEN, 1_300_819_380_000)) == .Err(BadToken { why: "the token has expired", code: "expired" })
 
     let gate = Gate { es256_key: read_es256_key(PEM), audience: .Some("inbox") }
@@ -259,8 +260,7 @@ test "an ES256 token is read as others sign it, whatever its signature starts wi
         "qcEF2Hwfw7kvjYZRzyuIPUhkCVU0y0K2dteFV3qh_zWEPFxNCLLFCOSPAZ3OWC-WERX8ItvfKTtn2wFnfJeVTA"
         "Xr5yX_8TFkj7WhlXHLNKDCPD-7W5u0IfigNN8Uni5oBnElA-DSlU6gLKlihTFymNzfH1yjHDXAXnqp_CuAkdpQ"
     ] {
-        // A program that acts for a person is not that person.
-        assert gate.read_token("$SIGNED.$sig", 99_999)?.caller.principal() == .Agent { actor: "desk", acting_for: "kim", kind: "judge" }
+        assert (try gate.read_token("$SIGNED.$sig", 99_999)) is .Err(BadToken { code: "no_tenant", .. })
         // Any other bit, and a tag of another length, is no signature.
         let raw = std.enc.base64_decode_vec(bytes(sig).view_of(), .UrlNoPad)?
         for at in [0u64, 31, 32, 63] {
@@ -286,8 +286,8 @@ test "each key is good for its own algorithm alone" {
     assert why_not(both, token("{\"alg\":\"ES256\"}", "{\"exp\":100}", "k")).contains("does not hold") && why_not(both, token("{\"alg\":\"none\"}", "{\"exp\":100}", "k")).contains("HS256 or ES256")
     assert why_not(Gate { jwt_secret: .Some("k") }, RFC_TOKEN) == "the token should be signed with HS256"
     // With this key alone the headers are not believed, and a new automaton needs a token.
-    assert es.check(Request { method: "GET", path: "/apps/w/Probe/p", headers: [("X-Caller-Role", "owner")], body: [], keep_alive: true }, 0) == .Ok(Admitted { caller: Caller {} })
-    assert !passes(es, "POST", "/apps", "")
+    assert es.check(Request { method: "GET", path: "/tenants/t1/apps/w/Probe/p", headers: [("X-Caller-Role", "owner")], body: [], keep_alive: true }, 0) == .Ok(Admitted { caller: Caller {} })
+    assert !passes(es, "POST", "/tenants/t1/apps", "")
 }
 
 /// Who a token of kim's with `more` claims speaks for.
@@ -298,7 +298,7 @@ test "a token's agent and kind by either name" {
     assert says(",\"client_id\":\"desk\"")?.principal() == .Agent { actor: "desk", acting_for: "kim", kind: "" }
     assert says(",\"client_id\":\"desk\",\"agent\":\"a1\",\"kind\":\"x\",\"agent_kind\":\"judge\"")?.principal() == .Agent { actor: "a1", acting_for: "kim", kind: "judge" }
     let caller = says(",\"agent\":\"a1\",\"kind\":\"judge\",\"roles\":[\"owner\"],\"groups\":[\"staff\",\"ops\"]")?
-    assert caller == Caller { person: .Some("kim"), agent: .Some("a1"), agent_kind: .Some("judge"), roles: ["owner"], groups: ["staff", "ops"] }
+    assert caller == Caller { person: .Some("kim"), tenant: "t1", agent: .Some("a1"), agent_kind: .Some("judge"), roles: ["owner"], groups: ["staff", "ops"] }
 }
 
 test "what is no P-256 public key is not taken for one" {

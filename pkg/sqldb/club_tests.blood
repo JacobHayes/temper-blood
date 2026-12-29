@@ -69,7 +69,7 @@ priv fn club_on_server(mut s: PgAppStore, turn: Act) -> str needs { std.sys.Net,
             let .Ok(soon) = try s.agenda(1) else { return "no agenda" }
             worked_word(try s.fire_timer(soon.timers[0], NEXT_DAY))
         },
-        .Run { sql } => { match (try ask_server(mut s.conn, bare(sql.replace("@", "\"app_club_story\".")))) { .Ok(_) => "ran", .Err(_) => "did not run" } },
+        .Run { sql } => { match (try ask_server(mut s.conn, bare(sql.replace("@", "\"app_t1/club_story\".")))) { .Ok(_) => "ran", .Err(_) => "did not run" } },
     }
 }
 

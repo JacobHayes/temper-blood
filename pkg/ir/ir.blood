@@ -439,6 +439,10 @@ pub fn event_input(name: str) -> Option<FieldType> {
     if name == FROM_SEQ { .Some(.TInt) } else { .None }
 }
 
+/// The tenant of the automatons that an install has one of for all its tenants. A source names one of them
+/// `system/<name>`; it can name no other automaton that is not of its own tenant.
+pub const SYSTEM_TENANT: str = "system"
+
 /// How many automatons a move may be heard through, one after the other. A move that came about further down
 /// such a line than this is told to nobody, so automatons that listen to each other come to rest. Where one
 /// transaction tells many, the later ones count as further down the line.
@@ -459,8 +463,11 @@ pub enum Who {
     CallerPerson,
     CallerAgent,
     CallerAgentOfKind(str),
+    /// Any automaton of the same tenant.
     CallerApp,
-    /// The automaton of this name, of the same tenant.
+    /// Any automaton at all, of whichever tenant: what an automaton of the system tenant says of those that may send it.
+    CallerAppAnywhere,
+    /// The automaton of this name in the same tenant, or `system/<name>`.
     CallerAppNamed(str),
     CallerPlatform,
     CallerHook,

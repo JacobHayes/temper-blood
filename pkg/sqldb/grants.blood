@@ -29,12 +29,17 @@ pub struct Grant { pub id: str, pub ask: GrantAsk, pub granted_by: str, pub crea
 pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str>, pub lists: Vec<str> = [], pub alone: Vec<str> = [] }
 
 /// A field of one record of another automaton that maps people to roles: `automaton/Record/id.field`. A grant of it
-/// gives everyone whom the field names the role it names for them, for as long as it does.
+/// gives everyone whom the field names the role it names for them, for as long as it does. `app` is said as an import says
+/// it, so a list can be of the same tenant, or of `system/<automaton>`.
 @derive(Eq, Show)
 pub struct ListedIn { pub app: str, pub record: str, pub id: str, pub field: str }
 
 pub fn ListedIn.of(said: str) -> Option<ListedIn> {
     let parts: Vec<str> = [part.clone() for part in said.split("/")]
+    if parts.len() == 4 && parts[0] == SYSTEM {
+        let .Some(its) = ListedIn.of(said[SYSTEM.len() + 1..].clone()) else { return .None }
+        return .Some(ListedIn { app: "$SYSTEM/${its.app}", record: its.record.clone(), id: its.id.clone(), field: its.field.clone() })
+    }
     if parts.len() != 3 { return .None }
     let last: Vec<str> = [part.clone() for part in parts[2].split(".")]
     if last.len() < 2 { return .None }

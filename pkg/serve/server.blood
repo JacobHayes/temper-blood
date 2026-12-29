@@ -57,12 +57,13 @@ pre{margin:12px 0 0;overflow:auto;font-size:12px;max-height:420px}
 </section>
 </main>
 <script>
-var chosen = '';
+var chosen = '', tenant = '';
 function at(id) { return document.getElementById(id); }
-function choose(name) {
+function choose(of, name) {
+  tenant = of;
   chosen = name;
-  Array.from(at('automatons').children).forEach(function (b) { b.setAttribute('aria-pressed', b.textContent.split(' ')[0] === name); });
-  fetch('/automatons/' + name + '/sheet').then(function (r) { return r.text(); }).then(function (t) { at('sheet').textContent = t; });
+  Array.from(at('automatons').children).forEach(function (b) { b.setAttribute('aria-pressed', b.textContent.split(' ')[0] === of + '/' + name); });
+  fetch('/tenants/' + of + '/automatons/' + name + '/sheet').then(function (r) { return r.text(); }).then(function (t) { at('sheet').textContent = t; });
 }
 function refresh() {
   fetch('/status').then(function (r) { return r.json(); }).then(function (s) {
@@ -70,19 +71,19 @@ function refresh() {
     at('node').textContent = 'node ' + s.node + ' on ' + s.backend;
     at('automatons').replaceChildren.apply(at('automatons'), s.automatons.map(function (a) {
       var b = document.createElement('button');
-      b.textContent = a.name + ' v' + a.version;
-      b.setAttribute('aria-pressed', a.name === chosen);
-      b.onclick = function () { choose(a.name); };
+      b.textContent = a.tenant + '/' + a.name + ' v' + a.version;
+      b.setAttribute('aria-pressed', a.tenant === tenant && a.name === chosen);
+      b.onclick = function () { choose(a.tenant, a.name); };
       return b;
     }));
-    if (!s.automatons.length) { at('sheet').textContent = 'No automaton is here yet. POST its Blood source to /automatons.'; }
-    else if (!chosen) { choose(s.automatons[0].name); }
+    if (!s.automatons.length) { at('sheet').textContent = 'No automaton is here yet. POST its Blood source to /tenants/<tenant>/automatons.'; }
+    else if (!chosen) { choose(s.automatons[0].tenant, s.automatons[0].name); }
   }).catch(function () { at('node').textContent = 'the node does not answer'; });
 }
 at('look').onsubmit = function (e) {
   e.preventDefault();
   var parts = at('record').value.split('/');
-  fetch('/automatons/' + chosen + '/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts.slice(1).join('/')))
+  fetch('/tenants/' + tenant + '/automatons/' + chosen + '/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts.slice(1).join('/')))
     .then(function (r) { return r.json(); })
     .then(function (j) { at('shown').textContent = JSON.stringify(j, null, 2); });
 };
@@ -107,47 +108,47 @@ pub enum Call {
     /// What whoever runs this node asks, or who makes an automaton.
     Platform { work: PlatformWork, caller: Caller },
     /// What an automaton is at, once that is no longer what `after` names.
-    Standing { app: str, after: Option<str> = .None },
+    Standing { app: temper_sqldb.Address, after: Option<str> = .None },
     /// Deploy a bundle as the next version of `app`.
-    Bundle { app: str, ask: BundleAsk, caller: Caller },
+    Bundle { app: temper_sqldb.Address, ask: BundleAsk, caller: Caller },
     /// Deploy this source as a new automaton of `tenant`, with the modules that come as source.
-    Admit { source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str = "", caller: Caller = Caller {} },
+    Admit { source: str, modules: Vec<temper_admit.ModuleSource> = [], tenant: str, caller: Caller = Caller {} },
     /// Deploy it as the version of `app` after `base`.
-    Evolve { app: str, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false },
+    Evolve { app: temper_sqldb.Address, base: u64, source: str, caller: Caller, modules: Vec<temper_admit.ModuleSource> = [], break_imports: bool = false },
     /// The proof sheet, as text or as JSON lines.
-    Sheet { app: str, lines: bool = false },
-    OpenApi { app: str },
+    Sheet { app: temper_sqldb.Address, lines: bool = false },
+    OpenApi { app: temper_sqldb.Address },
     /// OData v4.01 `$metadata` CSDL XML document.
-    Metadata { app: str },
+    Metadata { app: temper_sqldb.Address },
     /// Retire the automaton for good.
-    Retire { app: str, caller: Caller },
+    Retire { app: temper_sqldb.Address, caller: Caller },
     /// The page the automaton shows to people.
     /// The page the automaton shows, or with `page` its page of that name.
-    GetSurface { app: str, page: Option<str> = .None },
-    Pages { app: str },
-    PutPage { app: str, caller: Caller, note: temper_sqldb.PageNote, content_type: Option<str>, body: Vec<u8> },
-    DropPage { app: str, page: str, caller: Caller },
-    PutSurface { app: str, caller: Caller, content_type: Option<str>, body: Vec<u8> },
-    Webhooks { app: str, caller: Caller, work: HookWork },
+    GetSurface { app: temper_sqldb.Address, page: Option<str> = .None },
+    Pages { app: temper_sqldb.Address },
+    PutPage { app: temper_sqldb.Address, caller: Caller, note: temper_sqldb.PageNote, content_type: Option<str>, body: Vec<u8> },
+    DropPage { app: temper_sqldb.Address, page: str, caller: Caller },
+    PutSurface { app: temper_sqldb.Address, caller: Caller, content_type: Option<str>, body: Vec<u8> },
+    Webhooks { app: temper_sqldb.Address, caller: Caller, work: HookWork },
     /// The rules put on the automaton while it runs.
-    Guardrails { app: str, caller: Caller, work: RuleWork },
+    Guardrails { app: temper_sqldb.Address, caller: Caller, work: RuleWork },
     /// Send the automaton's moves as they are made.
-    Watch { app: str, caller: Caller },
+    Watch { app: temper_sqldb.Address, caller: Caller },
     /// The same over a WebSocket, with new versions too. `key` is its handshake's, if the request is one.
-    Socket { app: str, caller: Caller, key: Option<str>, has_token: bool },
-    List { app: str, record: str, ask: ListAsk, caller: Caller },
+    Socket { app: temper_sqldb.Address, caller: Caller, key: Option<str>, has_token: bool },
+    List { app: temper_sqldb.Address, record: str, ask: ListAsk, caller: Caller },
     /// The records of a type as they change.
-    Changes { app: str, ask: ChangesAsk, caller: Caller },
+    Changes { app: temper_sqldb.Address, ask: ChangesAsk, caller: Caller },
     /// The roles and groups the automaton gives its callers.
-    Grants { app: str, caller: Caller, work: GrantWork },
+    Grants { app: temper_sqldb.Address, caller: Caller, work: GrantWork },
     /// The keys it is given.
-    Vault { app: str, caller: Caller, work: VaultWork },
+    Vault { app: temper_sqldb.Address, caller: Caller, work: VaultWork },
     /// Whether some moves could be made.
     Authorize { asked: MovesAsk, caller: Caller },
     /// Every version there was, going back to one, and making another automaton like this one.
-    Versions { app: str, caller: Caller },
-    Rewind { app: str, target: u64, caller: Caller, break_imports: bool = false },
-    Replicate { app: str, new_name: str, caller: Caller },
+    Versions { app: temper_sqldb.Address, caller: Caller },
+    Rewind { app: temper_sqldb.Address, target: u64, caller: Caller, break_imports: bool = false },
+    Replicate { app: temper_sqldb.Address, new_name: str, caller: Caller, tenant: Option<str> = .None },
     Knock { knock: Knock },
     /// With `unikon`, the answer is written the way UniKon reads a record.
     Tell { place: Place, command: Command, unikon: bool = false },
@@ -179,34 +180,33 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     }
     if parts.len() == 2 && parts[1] is "healthz" | "readyz" { return if r.method is "GET" | "HEAD" { .Ok(if parts[1] == "healthz" { .Alive } else { .Ready }) } else { .Err(wrong_method("GET")) } }
     if platform_in(r, query, parts, caller) is .Some(found) { return found }
-    // `parts[0]` is what comes before the first slash, which is nothing. Whether the automaton is that
-    // tenant's is for the engine to say.
-    let tenant: str = ""
+    // `parts[0]` is what comes before the first slash, which is nothing.
+    let of_path: Option<str> = .None
     if parts.len() >= 4 && parts[1] == "tenants" && is_automatons(parts[3]) {
-        tenant = parts[2].clone()
+        of_path = .Some(parts[2].clone())
         parts = parts.slice(2, parts.len())
-        if reach is .Some(its) && its.tenant != tenant { return .Err(coded(403, "names_another_tenant", "this token is for another tenant's automatons")) }
     }
     if parts.len() == 2 && parts[1] == "health" { return if r.method == "GET" { .Ok(.Health { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts.len() == 2 && parts[1] == "status" { return if r.method == "GET" { .Ok(.Status { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
-    if parts.len() >= 4 && parts[1] == "hooks" { return knock_in(r, parts[2], parts.slice(3, parts.len())) }
     if parts.len() == 3 && parts[1] == "api" && parts[2] == "authorize" {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
-        let asked = match asked_in(r.body) { .Ok(a) => a.clone(), .Err(a) => return .Err(a.clone()) }
-        if !is_name(asked.app) { return .Err(no_automaton(asked.app)) }
+        let tenant = match tenant_meant(.None, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
+        let asked = match asked_in(r.body, tenant) { .Ok(a) => a.clone(), .Err(a) => return .Err(a.clone()) }
+        if !is_name(asked.app.name) { return .Err(no_automaton(asked.app)) }
         return .Ok(.Authorize { asked, caller: caller.clone() })
     }
     if parts.len() < 2 || !is_automatons(parts[1]) { return .Err(no_path()) }
+    let tenant = match tenant_meant(of_path, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
     if parts.len() == 2 {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
-        if reach is .Some(its) { return make_in(r, its, caller) }
+        if reach is .Some(its) { return make_in(r, its, tenant, caller) }
         return match source_in(r.body) { .Ok(b) => .Ok(.Admit { source: b.source.clone(), modules: modules_in(b.modules), tenant, caller: caller.clone() }), .Err(a) => .Err(a.clone()) }
     }
     // An automaton and a record type are named by identifiers. Anything else can't be in the database, and
     // must not reach the name of a file or a table.
-    let app: str = parts[2].clone()
-    if !is_name(app) { return .Err(Answer.refuse(404, "there is no automaton `$app`")) }
-    if parts.len() == 3 { return if r.method == "DELETE" { .Ok(.Retire { app, caller: caller.clone() }) } else { .Err(if tenant.is_empty() { no_path() } else { wrong_method("DELETE") }) } }
+    let app = addressed(tenant, parts[2])
+    if !is_name(app.name) { return .Err(no_automaton(app)) }
+    if parts.len() == 3 { return if r.method == "DELETE" { .Ok(.Retire { app, caller: caller.clone() }) } else { .Err(wrong_method("DELETE")) } }
     if parts.len() == 4 && parts[3] is "sheet" | "$$sheet" | "openapi.json" | "$$metadata" | "stream" {
         if r.method != "GET" { return .Err(wrong_method("GET")) }
         return .Ok(match parts[3] {
@@ -248,7 +248,8 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts[3] == "grants" && (parts.len() == 4 || (parts.len() == 5 && parts[4] == "take")) { return grants_in(r, app, parts.len() == 5, caller, reach.is_some()) }
     if parts[3] == "vault" && parts.len() <= 5 { return vault_in(r, app, parts, caller) }
     if parts.len() == 4 && parts[3] == "bundles" { return bundle_in(r, query, app, caller) }
-    if !tenant.is_empty() && parts.len() >= 5 && parts[3] == "hooks" { return knock_in(r, app, parts.slice(4, parts.len())) }
+    // Whoever sends to a hook brings no token, so the path says which tenant it is for.
+    if of_path.is_some() && parts.len() >= 5 && parts[3] == "hooks" { return knock_in(r, app, parts.slice(4, parts.len())) }
     if parts.len() == 4 && parts[3] == "evolve" {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
         let body: EvolveBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } =>
@@ -260,7 +261,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts[3] == "policies" && parts.len() is 5 | 6 && parts[4] == "temporal" { return guardrails_in(r, app, parts, caller) }
     if unikon_in(r, query, caller, app, parts) is .Some(found) { return found }
     if parts.len() != 5 && parts.len() != 6 { return .Err(no_path()) }
-    if !is_name(parts[3]) { return .Err(Answer.refuse(404, "$app has no record type `${parts[3]}`")) }
+    if !is_name(parts[3]) { return .Err(Answer.refuse(404, "${app.name} has no record type `${parts[3]}`")) }
     if parts[4].is_empty() { return .Err(Answer.refuse(400, "the record's id is empty")) }
     let place = Place { app, record: parts[3].clone(), id: parts[4].clone() }
     if parts.len() == 5 { return if r.method == "GET" { .Ok(.Tell { place, command: .Read { caller: caller.clone() } }) } else { .Err(wrong_method("GET")) } }
@@ -275,38 +276,38 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
 /// Whether this part of a path stands for the automatons. `apps` is what clients from before that name say.
 priv fn is_automatons(part: str) -> bool { part is "automatons" | "apps" }
 
-/// What only whoever runs the node may ask: `/tenants`, `/tenants/<tenant>/issuers`, `/status/<automaton>`, and `hold` and
-/// `serve` under a tenant's automaton. `.None` for any other path.
+/// What only whoever runs the node may ask: `/tenants`, `/tenants/<tenant>/issuers`, `/tenants/<tenant>/status/<automaton>`,
+/// and `hold` and `serve` under a tenant's automaton. `.None` for any other path.
 priv fn platform_in(r: Request, query: str, parts: Vec<str>, caller: Caller) -> Option<Result<Call, Answer>> {
-    let asks_status = parts.len() == 3 && parts[1] == "status"
     let of_tenants = parts.len() > 1 && parts[1] == "tenants"
+    let asks_status = of_tenants && parts.len() == 5 && parts[3] == "status"
     let holds = of_tenants && parts.len() == 6 && is_automatons(parts[3]) && parts[5] is "hold" | "serve"
     if !(asks_status || holds || of_tenants && (parts.len() == 2 || parts.len() == 4 && parts[3] == "issuers")) { return .None }
     if !caller.is_platform { return .Some(.Err(only_platform())) }
     let right = if asks_status { "GET" } else { "POST" }
     if r.method != right { return .Some(.Err(wrong_method(right))) }
-    if asks_status { return .Some(if is_name(parts[2]) { .Ok(.Standing { app: parts[2].clone(), after: query_part(query, "after") }) } else { .Err(no_automaton(parts[2])) }) }
+    if asks_status { return .Some(if is_name(parts[4]) { .Ok(.Standing { app: addressed(parts[2], parts[4]), after: query_part(query, "after") }) } else { .Err(no_automaton(addressed(parts[2], parts[4]))) }) }
     if parts.len() == 2 { return .Some(.Ok(.Platform { work: .AddTenant { key: r.header("Idempotency-Key") }, caller: caller.clone() })) }
-    if holds { return .Some(if is_name(parts[4]) { .Ok(.Platform { work: .Hold { app: parts[4].clone(), held: parts[5] == "hold" }, caller: caller.clone() }) } else { .Err(no_automaton(parts[4])) }) }
+    if holds { return .Some(if is_name(parts[4]) { .Ok(.Platform { work: .Hold { app: addressed(parts[2], parts[4]), held: parts[5] == "hold" }, caller: caller.clone() }) } else { .Err(no_automaton(addressed(parts[2], parts[4]))) }) }
     if !is_id(parts[2]) { return .Some(.Err(coded(404, "no_such_tenant", "there is no such tenant", parts[2]))) }
     .Some(match binding_in(r.body, parts[2]) { .Ok(binding) => .Ok(.Platform { work: .Bind { binding: binding.clone() }, caller: caller.clone() }), .Err(a) => .Err(a.clone()) })
 }
 
 /// `POST /automatons` from someone that a tenant's issuer signed in: an automaton with a name and no version yet.
-priv fn make_in(r: Request, reach: Reach, caller: Caller) -> Result<Call, Answer> {
+priv fn make_in(r: Request, reach: Reach, tenant: str, caller: Caller) -> Result<Call, Answer> {
     if !reach.manages_apps { return .Err(coded(403, "not_allowed", "this token makes no automatons")) }
     let key = match key_in(r) { .Ok(key) => key.clone(), .Err(a) => return .Err(a.clone()) }
     let bad = malformed("a JSON object with a readable_name")
     let body: MakeBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(bad) }
     if !is_id(body.readable_name) { return .Err(bad) }
-    .Ok(.Platform { work: .Make { tenant: reach.tenant.clone(), readable_name: body.readable_name, key }, caller: caller.clone() })
+    .Ok(.Platform { work: .Make { tenant: tenant.clone(), readable_name: body.readable_name, key }, caller: caller.clone() })
 }
 
 /// The digest that whoever sends a bundle says it has.
 priv const CLAIMED: str = "x-temper-claimed-bundle"
 
 /// `/automatons/<automaton>/bundles`.
-priv fn bundle_in(r: Request, query: str, app: str, caller: Caller) -> Result<Call, Answer> {
+priv fn bundle_in(r: Request, query: str, app: temper_sqldb.Address, caller: Caller) -> Result<Call, Answer> {
     if r.method != "POST" { return .Err(wrong_method("POST")) }
     // A bundle that is sent twice is the same version, so its key is asked for and not kept.
     if key_in(r) is .Err(a) { return .Err(a.clone()) }
@@ -326,7 +327,7 @@ priv fn is_reserved(key: str) -> bool { key.starts_with(HOOK_PREFIX) }
 priv fn reserved_key() -> Answer { coded(400, "reserved_idempotency_key", "a key that starts with `$HOOK_PREFIX` is a hook's own", "Idempotency-Key") }
 
 /// `/automatons/<automaton>/webhooks`, and one of them under it by its id.
-priv fn webhooks_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
+priv fn webhooks_in(r: Request, app: temper_sqldb.Address, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
     if parts.len() == 5 { return if r.method == "DELETE" { .Ok(.Webhooks { app: app.clone(), caller: caller.clone(), work: .Drop { id: parts[4].clone() } }) } else { .Err(wrong_method("DELETE")) } }
     if r.method == "GET" { return .Ok(.Webhooks { app: app.clone(), caller: caller.clone(), work: .List }) }
     if r.method != "POST" { return .Err(wrong_method("GET or POST")) }
@@ -337,7 +338,7 @@ priv fn webhooks_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Re
 }
 
 /// `/automatons/<automaton>/policies/temporal`, and one of the live rules under it by its id.
-priv fn guardrails_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
+priv fn guardrails_in(r: Request, app: temper_sqldb.Address, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
     if parts.len() == 6 { return if r.method == "DELETE" { .Ok(.Guardrails { app: app.clone(), caller: caller.clone(), work: .Drop { id: parts[5].clone() } }) } else { .Err(wrong_method("DELETE")) } }
     if r.method == "GET" { return .Ok(.Guardrails { app: app.clone(), caller: caller.clone(), work: .List }) }
     if r.method != "POST" { return .Err(wrong_method("GET or POST")) }
@@ -349,7 +350,7 @@ priv fn guardrails_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> 
 }
 
 /// `/automatons/<automaton>/versions`, `rewind` and `replicate`.
-priv fn versions_in(r: Request, app: str, what: str, caller: Caller) -> Result<Call, Answer> {
+priv fn versions_in(r: Request, app: temper_sqldb.Address, what: str, caller: Caller) -> Result<Call, Answer> {
     if what == "versions" { return if r.method == "GET" { .Ok(.Versions { app: app.clone(), caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if r.method != "POST" { return .Err(wrong_method("POST")) }
     if what == "rewind" {
@@ -357,12 +358,13 @@ priv fn versions_in(r: Request, app: str, what: str, caller: Caller) -> Result<C
         return .Ok(.Rewind { app: app.clone(), target: body.target_version, caller: caller.clone(), break_imports: body.break_imports })
     }
     let body: ReplicateBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(coded(400, "malformed_body", "the body should be a JSON object with a new_name")) }
-    .Ok(.Replicate { app: app.clone(), new_name: body.new_name, caller: caller.clone() })
+    if body.tenant is .Some(tenant) && !temper_sqldb.is_tenant(tenant) { return .Err(coded(400, "bad_name", "no tenant can have this id", "tenant")) }
+    .Ok(.Replicate { app: app.clone(), new_name: body.new_name, caller: caller.clone(), tenant: body.tenant.clone() })
 }
 
 /// `/automatons/<automaton>/grants`, and with `take` the same path with `/take` at its end. `of_tenant` is whether a
 /// tenant's issuer signed the caller in.
-priv fn grants_in(r: Request, app: str, take: bool, caller: Caller, of_tenant: bool) -> Result<Call, Answer> {
+priv fn grants_in(r: Request, app: temper_sqldb.Address, take: bool, caller: Caller, of_tenant: bool) -> Result<Call, Answer> {
     if !take && r.method == "GET" { return .Ok(.Grants { app: app.clone(), caller: caller.clone(), work: .List }) }
     if r.method != "POST" { return .Err(wrong_method(if take { "POST" } else { "GET or POST" })) }
     let ask = match grant_in(r.body, caller, of_tenant) { .Ok(ask) => ask.clone(), .Err(a) => return .Err(a.clone()) }
@@ -370,7 +372,7 @@ priv fn grants_in(r: Request, app: str, take: bool, caller: Caller, of_tenant: b
 }
 
 /// `/automatons/<automaton>/vault`, and one of its keys under it by its name.
-priv fn vault_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
+priv fn vault_in(r: Request, app: temper_sqldb.Address, parts: Vec<str>, caller: Caller) -> Result<Call, Answer> {
     if parts.len() == 4 { return if r.method == "GET" { .Ok(.Vault { app: app.clone(), caller: caller.clone(), work: .List }) } else { .Err(wrong_method("GET")) } }
     // No such number is a version, so one that can't be read is as good as none.
     let version: Option<u64> = if r.header(VAULT_VERSION) is .Some(said) { (try std.num.parse_u64(said)).ok().filter({ n => n <= WHOLE_MAX }) } else { .None }
@@ -382,11 +384,11 @@ priv fn vault_in(r: Request, app: str, parts: Vec<str>, caller: Caller) -> Resul
     }
 }
 
-/// `/hooks/<automaton>/<route>`, or `hooks/<route>` under a tenant's automaton. A route may be named by its path, which can
+/// `hooks/<route>` under a tenant's automaton. A route may be named by its path, which can
 /// have slashes in it.
-priv fn knock_in(r: Request, app: str, route: Vec<str>) -> Result<Call, Answer> {
+priv fn knock_in(r: Request, app: temper_sqldb.Address, route: Vec<str>) -> Result<Call, Answer> {
     if r.method != "POST" { return .Err(wrong_method("POST")) }
-    if !is_name(app) { return .Err(no_automaton(app)) }
+    if !is_name(app.name) { return .Err(no_automaton(app)) }
     .Ok(.Knock { knock: Knock { app: app.clone(), route: std.text.join(route, "/"), path: r.path.clone(), headers: r.headers.clone(), body: r.body.clone() } })
 }
 
@@ -394,7 +396,7 @@ priv fn knock_in(r: Request, app: str, route: Vec<str>) -> Result<Call, Answer> 
 /// `$$history` and `$$value`, under the automaton or under its `tdata`. Under `tdata` a move that makes a record needs no
 /// id. `.None` for any other. Without `tdata` only a name with a capital is a
 /// list's, because the small ones under an automaton are this server's own.
-priv fn unikon_in(r: Request, query: str, caller: Caller, app: str, parts: Vec<str>) -> Option<Result<Call, Answer>> {
+priv fn unikon_in(r: Request, query: str, caller: Caller, app: temper_sqldb.Address, parts: Vec<str>) -> Option<Result<Call, Answer>> {
     let under = parts[3] == "tdata"
     let rest = parts.slice(if under { 4 } else { 3 }, parts.len())
     if rest.is_empty() || rest.len() > 2 { return .None }
@@ -416,7 +418,7 @@ priv fn unikon_in(r: Request, query: str, caller: Caller, app: str, parts: Vec<s
             .Err(a) => .Err(a.clone()),
         })
     }
-    if !is_name(record) { return .Some(.Err(Answer.refuse(404, "$app has no record type `$record`"))) }
+    if !is_name(record) { return .Some(.Err(Answer.refuse(404, "${app.name} has no record type `$record`"))) }
     if id.is_empty() { return .Some(.Err(Answer.refuse(400, "the record's id is empty"))) }
     let place = Place { app: app.clone(), record, id }
     if rest.len() == 1 {
@@ -455,8 +457,8 @@ priv fn told_in(r: Request, place: Place, move_name: str, key: Option<str>, call
 }
 
 /// The id of the record that this caller makes with this key.
-priv fn made_id(app: str, record: str, caller: Caller, key: str) -> str {
-    let all = array([std.json.encode(part) for part in [app.clone(), record.clone(), temper_policy.caller_id(caller.principal()), key.clone()]])
+priv fn made_id(app: temper_sqldb.Address, record: str, caller: Caller, key: str) -> str {
+    let all = array([std.json.encode(part) for part in [app.text(), record.clone(), temper_policy.caller_id(caller.principal()), key.clone()]])
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all))[0..16])
 }
 
@@ -579,9 +581,9 @@ priv enum Wait {
     /// Its record to reach a position, or the time to be up.
     Position { place: Place, caller: Caller, min_position: u64, until_ms: u64, keep_alive: bool },
     /// A record of the type that `ask` names to change, or the time to be up. Up to `seen` nothing is for the caller.
-    Changes { app: str, ask: ChangesAsk, seen: u64, caller: Caller, until_ms: u64, keep_alive: bool },
+    Changes { app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller, until_ms: u64, keep_alive: bool },
     /// An automaton to be at something else than what `after` names, or the time to be up.
-    Standing { app: str, after: str, until_ms: u64, keep_alive: bool },
+    Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
     /// A worker to judge what it would deploy.
     Deploy { id: u64, until_ms: u64, keep_alive: bool },
 }
@@ -596,7 +598,7 @@ priv fn is_early(engine: Engine, place: Place, answer: Answer, min_position: u64
 
 /// A connection that hears of an automaton's moves.
 priv struct Watcher {
-    app: str,
+    app: temper_sqldb.Address,
     caller: Caller,
     /// When the token it came with ends, by the wall clock.
     until_ms: Option<u64>,
@@ -627,7 +629,7 @@ priv linear struct Conn {
     waiting: Option<Wait>,
     watcher: Option<Watcher>,
     /// The automaton its request is about, whether it wants no body back, and the page that may read the answer.
-    about: str,
+    about: Option<temper_sqldb.Address>,
     extent: Extent,
     page: Option<str>,
     /// When it last did something.
@@ -757,7 +759,7 @@ priv fn Server.accept(mut s: Server) needs { std.sys.Clock, std.sys.Net, std.sys
             sent: 0,
             waiting: .None,
             watcher: .None,
-            about: "",
+            about: .None,
             extent: .Full,
             page: .None,
             active_ms: elapsed_ms(),
@@ -806,7 +808,7 @@ priv fn Server.answer_requests(mut s: Server, i: u64) needs { Outside } {
 /// Let a request in and start on it, or turn it away.
 priv fn Server.take_in(mut s: Server, i: u64, r: Request, query: str) needs { Outside } {
     let now = wall_ms()
-    s.conns[i].about = ""
+    s.conns[i].about = .None
     s.conns[i].extent = if r.method == "HEAD" { .HeadOnly } else { .Full }
     s.conns[i].page = s.engine.page_let_in(r, query, now)
     if r.method == "OPTIONS" { return s.reply(i, preflight(s.conns[i].page), r.keep_alive) }
@@ -821,7 +823,7 @@ priv fn Server.take_in(mut s: Server, i: u64, r: Request, query: str) needs { Ou
 /// Answer the request of connection `i`. What is said about an automaton says from which bundle it runs, a refusal too.
 priv fn Server.reply(mut s: Server, i: u64, answer: Answer, keep_alive: bool) {
     let its = answer.clone()
-    if its.bundle.is_empty() { its.bundle = s.engine.bundle_of(s.conns[i].about) }
+    if its.bundle.is_empty() { if s.conns[i].about.clone() is .Some(app) { its.bundle = s.engine.bundle_of(app) } }
     its.headers.append_cloned(s.conns[i].shared())
     write_response(mut s.conns[i].sending, its, keep_alive, s.conns[i].extent)
     if !keep_alive { s.conns[i].last = true }
@@ -864,7 +866,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
             .Err(answer) => answer,
         },
-        .Replicate { app, new_name, caller } => match move s.engine.replicate(app, new_name, caller) {
+        .Replicate { app, new_name, caller, tenant } => match move s.engine.replicate(app, new_name, caller, tenant) {
             .Ok(proposal) => return s.have_judged(i, proposal, keep_alive),
             .Err(answer) => answer,
         },
@@ -963,7 +965,7 @@ priv fn Server.have_judged(mut s: Server, i: u64, move proposal: Proposal, keep_
 }
 
 /// Retire an automaton, drop the work it asked for, and hang up on its watchers.
-priv fn Server.retire(mut s: Server, app: str, caller: Caller) -> Answer needs { Outside } {
+priv fn Server.retire(mut s: Server, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
     let answer = s.engine.retire(app, caller)
     if answer.status != 200 { return answer }
     s.backlog.drop_app(app)
@@ -975,7 +977,7 @@ priv fn Server.retire(mut s: Server, app: str, caller: Caller) -> Answer needs {
 
 /// Read again for each connection that waits for a record to move, or whose time is up. What it reads
 /// then is what it may see now.
-priv fn Server.read_again(mut s: Server, moved: Vec<str>) needs { Outside } {
+priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>) needs { Outside } {
     let start = elapsed_ms()
     let peeks = start >= s.peek_ms
     for i in 0..s.conns.len_linear() {
@@ -1004,15 +1006,15 @@ priv fn Server.read_again(mut s: Server, moved: Vec<str>) needs { Outside } {
 }
 
 /// Send each watcher the moves it may hear of, and let go of those whose token or automaton has ended.
-priv fn Server.tell_watchers(mut s: Server, moved: Vec<str>) needs { Outside } {
+priv fn Server.tell_watchers(mut s: Server, moved: Vec<temper_sqldb.Address>) needs { Outside } {
     let now = elapsed_ms()
-    let apps: Vec<str> = []
+    let apps: Vec<temper_sqldb.Address> = []
     for i in 0..s.conns.len_linear() {
         if s.conns[i].watcher is .Some(w) && !apps.contains(w.app) { apps.push(w.app.clone()) }
     }
     // Nobody hears of the others any more.
     s.engine.watch_only(apps)
-    let gone: Vec<str> = []
+    let gone: Vec<temper_sqldb.Address> = []
     // What this node did is told at once.
     let looks = now >= s.look_ms
     if looks { s.look_ms = now + if s.hears ?? false { HEARING_MS } else { LOOK_MS } }
@@ -1032,7 +1034,7 @@ priv fn Server.tell_watchers(mut s: Server, moved: Vec<str>) needs { Outside } {
         }
         let who: Option<Caller> = if news.any({ n => n.app == w.app }) { s.engine.held_now(w.app, w.caller) } else { .None }
         // So is whoever holds a token that a record stood behind and stands behind no more.
-        if looks && !s.engine.holds_still(w.app, w.caller) {
+        if looks && !s.engine.holds_still(w.caller) {
             if w.socket.take() is .Some(k) {
                 say_goodbye(mut s.conns[i].sending, mut k, NOT_ALLOWED)
                 w.socket = .Some(k)

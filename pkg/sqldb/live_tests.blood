@@ -341,7 +341,7 @@ test "a real Postgres numbers, grants and seals as SQLite does, and a follower l
                 if said != want { std.test.fail_msg("$said, and not $want: ${std.text.show(step)}") }
             }
             // From before changes had numbers.
-            for sql in ["DROP TABLE \"app_pads_story\".\"__changes\"", "DROP TABLE \"app_pads_story\".\"__sets\"", "UPDATE \"app_pads_story\".\"__meta\" SET \"value\" = '3' WHERE \"key\" = 'own'"] { let _ = ask_server(mut s.conn, bare(sql))? }
+            for sql in ["DROP TABLE \"app_t1/pads_story\".\"__changes\"", "DROP TABLE \"app_t1/pads_story\".\"__sets\"", "UPDATE \"app_t1/pads_story\".\"__meta\" SET \"value\" = '3' WHERE \"key\" = 'own'"] { let _ = ask_server(mut s.conn, bare(sql))? }
         }
         {
             let s = dial(config, pads("pads_story"))?

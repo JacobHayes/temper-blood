@@ -50,11 +50,11 @@ enum SimOrder {
     Tick,
     Ask { place: Place, command: Command },
     Admit { source: str, tenant: str },
-    Evolve { app: str, base: u64, source: str },
-    Settle { app: str, effect: temper_sqldb.Effect, outcome: Outcome, answer: str },
+    Evolve { app: temper_sqldb.Address, base: u64, source: str },
+    Settle { app: temper_sqldb.Address, effect: temper_sqldb.Effect, outcome: Outcome, answer: str },
     Overhear { words: Vec<temper_sqldb.Word> },
-    Rule { app: str, statement: str },
-    Whose { tenant: str, app: str },
+    Rule { app: temper_sqldb.Address, statement: str },
+    Whose { app: temper_sqldb.Address },
     Stop,
 }
 
@@ -278,11 +278,11 @@ priv fn carry_out_order(mut e: Engine, order: SimOrder) -> Option<Answer> needs 
     match order {
         .Tick => { e.tick(Room.all()); .None },
         .Ask { place, command } => .Some(e.ask(place, command)),
-        .Admit { source, tenant } => .Some(e.admit(source, [], tenant)),
+        .Admit { source, tenant } => .Some(e.admit(tenant, source)),
         .Evolve { app, base, source } => .Some(e.evolve(app, base, source, sim_owner())),
         .Settle { app, effect, outcome, answer } => { e.settle(app, effect, outcome, answer); .None },
         .Overhear { words } => { e.overhear(words); .None },
-        .Whose { tenant, app } => e.not_of(tenant, app),
+        .Whose { app } => .Some(e.sheet(app)),
         .Rule { app, statement } => .Some(e.guardrails(app, sim_owner(), .Put { ask: RuleAsk { statement: statement.clone(), id: .Some("cap") } })),
         _ => .None,
     }

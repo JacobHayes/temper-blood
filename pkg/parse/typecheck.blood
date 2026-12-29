@@ -412,7 +412,7 @@ priv fn node_type(known: Known, node: temper_ir.ExprNode) -> Ty fails { Clash } 
             reads_caller(known)?
             .One(.TId(""))
         },
-        .CtxSenderApp | .CtxAgentName => { reads_caller(known)?; .One(.TStr) },
+        .CtxSenderApp | .CtxSenderTenant | .CtxAgentName => { reads_caller(known)?; .One(.TStr) },
         .CtxOrigin(part) => {
             if !(known.stand is .Starts | .Moves) { fail clash("who began it is only for a move to read: it says who to name, and gives nobody leave") }
             if part is .Person { .Opt(.One(.TUser)) } else { .One(.TStr) }
@@ -753,14 +753,15 @@ pub struct ImportIssue { pub alias: str, pub record: str, pub move_name: str, pu
 
 /// Every way in which what `app` imports from `target`, and what it sends there, does not fit `target`'s moves.
 /// A message from another automaton is refused if it brings an input the move does not take or lacks one that
-/// it needs, so both count here, which they do not for a message inside one automaton.
-pub fn check_imports(app: temper_ir.AppIr, target: temper_ir.AppIr) -> Vec<ImportIssue> {
+/// it needs, so both count here, which they do not for a message inside one automaton. `said` is what `app` calls
+/// `target`: its name, or `system/<name>`.
+pub fn check_imports(app: temper_ir.AppIr, target: temper_ir.AppIr, said: str) -> Vec<ImportIssue> {
     let issues: Vec<ImportIssue> = []
     for i in app.imports {
-        if i.app != target.name { continue }
+        if i.app != said { continue }
         for m in i.moves {
             if imported_move(target, m.record, m.move_name) is .Some(_) { continue }
-            let message = "`${target.name}` has no move `${m.move_name}` of ${m.record}"
+            let message = "`$said` has no move `${m.move_name}` of ${m.record}"
             issues.push(ImportIssue { alias: i.alias.clone(), record: m.record.clone(), move_name: m.move_name.clone(), message })
         }
     }
@@ -769,7 +770,7 @@ pub fn check_imports(app: temper_ir.AppIr, target: temper_ir.AppIr) -> Vec<Impor
             let known = Known.new(app, rec, if m.from.has_row() { .Moves } else { .Starts })
             known.inputs = m.inputs.clone()
             known.entity_params = m.entity_params.clone()
-            check_sends(mut known, target, m.follow, "`${m.name}`", mut issues)
+            check_sends(mut known, target, said, m.follow, "`${m.name}`", mut issues)
         }
     }
     issues
@@ -781,12 +782,12 @@ priv fn imported_move(target: temper_ir.AppIr, record: str, move_name: str) -> O
 }
 
 priv fn check_sends(
-    mut known: Known, target: temper_ir.AppIr, follow: Vec<temper_ir.FollowOn>, place: str, mut issues: Vec<ImportIssue>,
+    mut known: Known, target: temper_ir.AppIr, said: str, follow: Vec<temper_ir.FollowOn>, place: str, mut issues: Vec<ImportIssue>,
 ) {
     for f in follow {
         match f {
             .SendToApp { alias, target_record, move_name, inputs, .. } => {
-                if !known.app.imports.any({ i => i.alias == alias && i.app == target.name }) { continue }
+                if !known.app.imports.any({ i => i.alias == alias && i.app == said }) { continue }
                 // One that isn't there is reported with the import that names it.
                 let .Some(mv) = imported_move(target, target_record, move_name) else { continue }
                 let mistyped: Vec<TypeIssue> = []
@@ -801,10 +802,10 @@ priv fn check_sends(
                 }
             },
             .If { then_f, else_f, .. } => {
-                check_sends(mut known, target, then_f, place, mut issues)
-                check_sends(mut known, target, else_f, place, mut issues)
+                check_sends(mut known, target, said, then_f, place, mut issues)
+                check_sends(mut known, target, said, else_f, place, mut issues)
             },
-            .ForEach { body, .. } => check_sends(mut known, target, body, place, mut issues),
+            .ForEach { body, .. } => check_sends(mut known, target, said, body, place, mut issues),
             _ => {},
         }
     }

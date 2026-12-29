@@ -159,10 +159,10 @@ test "a module's call leaves through its egress with the egress's secret, and th
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
         let lines: Vec<Line> = [
-            Line { text: sent("POST /apps", "", PARCELS) }
-            Line { text: sent("POST /apps/parcels/Parcel/p1/send", OWNER, "{\"place\":\"the sea\"}") }
-            Line { text: sent("GET /apps/parcels/Parcel/p1", OWNER, ""), want: "\"pending_effects\":0" }
-            Line { text: sent("GET /apps/parcels/Parcel/p1/events", OWNER, "") }
+            Line { text: sent("POST /tenants/t1/apps", "", PARCELS) }
+            Line { text: sent("POST /tenants/t1/apps/parcels/Parcel/p1/send", OWNER, "{\"place\":\"the sea\"}") }
+            Line { text: sent("GET /tenants/t1/apps/parcels/Parcel/p1", OWNER, ""), want: "\"pending_effects\":0" }
+            Line { text: sent("GET /tenants/t1/apps/parcels/Parcel/p1/events", OWNER, "") }
         ]
         let at = dir.join("one")?
         let (told, asked) = scope {
@@ -205,8 +205,8 @@ test "a run's calls are for its own destinations, and for whoever has its nonce"
             paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
         }
         let .Some(decl) = find_module(app, "carrier") else { std.test.fail_msg("no carrier"); return }
-        let reach = reach_of(app, edges.overrides, edges.vault, effect, decl)
-        let run = ModuleRun { app: "parcels", effect, decl, reach }
+        let reach = reach_of(t1("parcels"), app, edges.overrides, edges.vault, effect, decl)
+        let run = ModuleRun { app: t1("parcels"), effect, decl, reach }
         let runner: temper_modules.RunnerConfig = .Process { cmd: ["node", "-e", PRYING.clone(), "--"], wasm_dir: "", timeout_ms: 20_000, max_output_bytes: BODY_MAX }
         let ended = run_with_calls(runner, run, elapsed_ms() + 20_000)
         let .Ok(out) = ended.made else { std.test.fail_msg("it did not run"); return }
@@ -238,16 +238,16 @@ test "a module that may have made its calls once does not make them twice" {
         let e = Engine.open("a", .Files { dir: dir.path() }, courier_edges(9))?
         defer Engine.close(move e)
         let gate = Gate {}
-        assert web(mut e, gate, sent("POST /apps", "", PARCELS)).status == 200
-        assert web(mut e, gate, sent("POST /apps/parcels/Parcel/p1/send", OWNER, "{\"place\":\"the sea\"}")).status == 200
+        assert web(mut e, gate, sent("POST /tenants/t1/apps", "", PARCELS)).status == 200
+        assert web(mut e, gate, sent("POST /tenants/t1/apps/parcels/Parcel/p1/send", OWNER, "{\"place\":\"the sea\"}")).status == 200
         e.tick(Room.all())
         let runs = e.take_runs()
         assert runs.len() == 1 && runs[0].reach.len() == 1 && runs[0].calls_ms() == 10_000
         // Whoever had it is gone, and its claim has run out.
         let effect = temper_sqldb.Effect { again: true, ..runs[0].effect.clone() }
         let .Ok(app) = temper_parse.parse_spec(PARCELS, 1) else { return }
-        e.run_module(app, effect, Map.new())
-        assert e.take_runs().is_empty() && has(web(mut e, gate, sent("GET /apps/parcels/Parcel/p1", OWNER, "")).body, ["\"stage\":\"Unsure\""])
+        e.run_module(t1("parcels"), app, effect, Map.new())
+        assert e.take_runs().is_empty() && has(web(mut e, gate, sent("GET /tenants/t1/apps/parcels/Parcel/p1", OWNER, "")).body, ["\"stage\":\"Unsure\""])
     }
 }
 
@@ -261,7 +261,7 @@ priv fn heard_from(body: Vec<u8>, header: str = "") -> Option<str> {
     let effect = temper_sqldb.Effect {
         record: "Parcel", id: "p1", seq: 1, n: 0, kind: .RunModule, target: "", target_record: "", target_id: "", move_name: "", inputs: "{}", paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
-    let call = Outbound { app: "parcels", effect, site: "http://x", prefix: "", request: plain, keys, signer: .None, deadline_ms: 1 }
+    let call = Outbound { app: t1("parcels"), effect, site: "http://x", prefix: "", request: plain, keys, signer: .None, deadline_ms: 1 }
     without_keys(temper_remote.HttpResponse { status: 200, headers: [temper_remote.Header { name: "X-Said", value: header.clone() }], body: body.clone() }, call, signed)
 }
 

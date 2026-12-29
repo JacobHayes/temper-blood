@@ -310,7 +310,7 @@ test "in Postgres a move that looks back takes its turn before anything else, an
         std.test.assert_eq("the story", told_steps(said?), told_steps([want.clone() for (_, want) in steps]))
 
         let sql = only_sql(log)
-        let turn = "SELECT \"value\" FROM \"app_deals\".\"__meta\" WHERE \"key\" = 'app' FOR UPDATE"
+        let turn = "SELECT \"value\" FROM \"app_t1/deals\".\"__meta\" WHERE \"key\" = 'app' FOR UPDATE"
         for i in 0..sql.len() {
             if sql[i] == turn { assert sql[i - 1] == "BEGIN" || sql[i - 1].contains("'rules'") || sql[i - 1].contains("\"Deal\"") }
             // Whatever is read from the log for a policy is read in turn.
@@ -321,7 +321,7 @@ test "in Postgres a move that looks back takes its turn before anything else, an
             }
         }
         // The first is an owner opening a deal, which no clause is about.
-        let opened = sql.find_index({ q => q.starts_with("INSERT INTO \"app_deals\".\"Deal\"") }) ?? 0
+        let opened = sql.find_index({ q => q.starts_with("INSERT INTO \"app_t1/deals\".\"Deal\"") }) ?? 0
         assert !sql.slice(0, opened).contains(turn)
     }
 }
@@ -343,8 +343,8 @@ test "a real Postgres decides by the past as SQLite does" {
             defer s.close()
             for i in 0..6 { let _ = s.apply_move("Deal", "d$i", "open", [], owner(1), .None)? }
             for i in 0..5 { let _ = s.apply_move("Deal", "d$i", "approve", [], bot("a", 2), .None)? }
-            let _ = ask_server(mut s.conn, bare("ALTER TABLE \"app_deals_story\".\"__events\" DROP COLUMN \"place\""))?
-            let _ = ask_server(mut s.conn, bare("UPDATE \"app_deals_story\".\"__meta\" SET \"value\" = '2' WHERE \"key\" = 'own'"))?
+            let _ = ask_server(mut s.conn, bare("ALTER TABLE \"app_t1/deals_story\".\"__events\" DROP COLUMN \"place\""))?
+            let _ = ask_server(mut s.conn, bare("UPDATE \"app_t1/deals_story\".\"__meta\" SET \"value\" = '2' WHERE \"key\" = 'own'"))?
         }
         let s = dial(config, deals("deals_story"))?
         defer s.close()
@@ -394,7 +394,7 @@ test "agents that race on a real Postgres never get past a cap" {
                 [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c), std.tasks.Task.join_ok(move d)]
             }
             assert done[0] + done[1] + done[2] + done[3] == 5
-            let counted = ask_server(mut s.conn, bare("SELECT COUNT(*) FROM \"app_deals_race\".\"__events\" WHERE \"move_name\" = 'approve'"))?
+            let counted = ask_server(mut s.conn, bare("SELECT COUNT(*) FROM \"app_t1/deals_race\".\"__events\" WHERE \"move_name\" = 'approve'"))?
             assert cell_int(counted[0], 0)? == 5
             let versions = scope {
                 let a = fork { evolve_many_there(config, app, 5) }
@@ -427,9 +427,9 @@ test "a live rule on a real Postgres holds for the messages of moves that race, 
         let s = dial(config, app)?
         defer s.close()
         let _ = s.apply_move("Match", "m", "open", [words_in("name", "m"), input("hall", .VId("first"))], person("mira", 1, []), .None)?
-        let heard = cell_text(ask_server(mut s.conn, bare("SELECT \"move_name\" FROM \"app_arena_rule\".\"__events\" WHERE \"record\" = 'Hall'"))?[0], 0)?
+        let heard = cell_text(ask_server(mut s.conn, bare("SELECT \"move_name\" FROM \"app_t1/arena_rule\".\"__events\" WHERE \"record\" = 'Hall'"))?[0], 0)?
         let rule = Guardrail { id: "r", statement: "forbid person on Hall move [$heard] when temporal count(Hall.$heard, within 1h) >= 7", asked_by: "", since_ms: 0 }
-        let _ = ask_server(mut s.conn, bare("INSERT INTO \"app_arena_rule\".\"__meta\" VALUES ('rules', '${std.json.encode([rule].to_vec()).replace("'", "''")}')"))?
+        let _ = ask_server(mut s.conn, bare("INSERT INTO \"app_t1/arena_rule\".\"__meta\" VALUES ('rules', '${std.json.encode([rule].to_vec()).replace("'", "''")}')"))?
         let done = scope {
             let a = fork { open_mine_there(config, app, "mira", 12) }
             let b = fork { open_mine_there(config, app, "joel", 12) }
@@ -437,7 +437,7 @@ test "a live rule on a real Postgres holds for the messages of moves that race, 
             [std.tasks.Task.join_ok(move a), std.tasks.Task.join_ok(move b), std.tasks.Task.join_ok(move c)]
         }
         assert done == [12, 12, 12]
-        let counted = ask_server(mut s.conn, bare("SELECT COUNT(*) FROM \"app_arena_rule\".\"__events\" WHERE \"record\" = 'Hall'"))?
+        let counted = ask_server(mut s.conn, bare("SELECT COUNT(*) FROM \"app_t1/arena_rule\".\"__events\" WHERE \"record\" = 'Hall'"))?
         assert cell_int(counted[0], 0)? == 7
         clear(config, "arena_rule")?
     }

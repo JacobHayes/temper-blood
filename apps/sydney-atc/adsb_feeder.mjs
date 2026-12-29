@@ -1,14 +1,14 @@
 // Brings the aircraft around Sydney Airport to Sector('SYD'), every 15 seconds.
 //
-//   node adsb_feeder.mjs --node http://127.0.0.1:4100 [--app sydney_atc] [--sector SYD] [--every 15]
-//                        [--curfew auto|on|off] [--offline] [--once]
+//   node adsb_feeder.mjs --node http://127.0.0.1:4100 --tenant lab [--app sydney_atc] [--sector SYD]
+//                        [--every 15] [--curfew auto|on|off] [--offline] [--once]
 //
 // They come from adsb.fi's open data. While that doesn't answer, a real picture of Sydney from 26 December 2026
 // (sydney_snapshot.json) is flown on from where it stood, and the Sector is told that it is a recording.
 //
 // A node that asks for tokens gets one from TEMPER_FEEDER_TOKEN, or one signed here with TEMPER_GATEWAY_KEY_HEX,
 // the private key its public half was given for. TEMPER_JWT_AUDIENCE says who it is for ("records" if unset).
-import { createECDH, createPrivateKey, sign } from 'node:crypto'
+import { createECDH, createPrivateKey, randomUUID, sign } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -110,23 +110,23 @@ export function tokenOf(keyHex, claims) {
   return `${text}.${b64(sign('sha256', Buffer.from(text), { key, dsaEncoding: 'ieee-p1363' }))}`
 }
 
-export function feederHeaders() {
-  const token = process.env.TEMPER_FEEDER_TOKEN ?? (process.env.TEMPER_GATEWAY_KEY_HEX && tokenOf(process.env.TEMPER_GATEWAY_KEY_HEX, { sub: 'adsb-feeder', roles: ['feeder'] }))
-  return token ? { authorization: `Bearer ${token}` } : { 'x-caller-person': 'adsb-feeder', 'x-caller-role': 'feeder' }
+export function feederHeaders(tenant) {
+  const token = process.env.TEMPER_FEEDER_TOKEN ?? (process.env.TEMPER_GATEWAY_KEY_HEX && tokenOf(process.env.TEMPER_GATEWAY_KEY_HEX, { sub: 'adsb-feeder', tenant, roles: ['feeder'] }))
+  return token ? { authorization: `Bearer ${token}` } : { 'x-caller-tenant': tenant, 'x-caller-person': 'adsb-feeder', 'x-caller-role': 'feeder' }
 }
 
 /// Push one picture, and open the sector if this is its first.
-export async function push({ node, app, sector }, picture, curfew) {
-  const at = `${node}/apps/${app}/tdata/Sector('${encodeURIComponent(sector)}')`
+export async function push({ node, tenant, app, sector }, picture, curfew) {
+  const at = `${node}/tenants/${tenant}/apps/${app}/tdata/Sector('${encodeURIComponent(sector)}')`
   const move = async (name, input) => {
     const answer = await fetch(`${at}/App.${name}`, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...feederHeaders() }, body: JSON.stringify(input), signal: AbortSignal.timeout(10_000),
+      method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...feederHeaders(tenant) }, body: JSON.stringify(input), signal: AbortSignal.timeout(10_000),
     })
     return { status: answer.status, body: await answer.json().catch(() => ({})) }
   }
   const input = sweepOf(picture, curfew)
   let done = await move('sweep', input)
-  if (done.status !== 200 && (await fetch(at, { headers: feederHeaders(), signal: AbortSignal.timeout(10_000) })).status === 404) {
+  if (done.status !== 200 && (await fetch(at, { headers: feederHeaders(tenant), signal: AbortSignal.timeout(10_000) })).status === 404) {
     const { planes_json, picture_source, plane_count, radar_ts } = input
     const opened = await move('open_sector', { planes_json, picture_source, plane_count, radar_ts: radar_ts - 1 })
     if (opened.status !== 200) return opened
@@ -137,7 +137,8 @@ export async function push({ node, app, sector }, picture, curfew) {
 
 async function main() {
   const flag = (name, otherwise) => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? otherwise : process.argv[at + 1] }
-  const to = { node: flag('node', 'http://127.0.0.1:4100').replace(/\/$/, ''), app: flag('app', 'sydney_atc'), sector: flag('sector', 'SYD') }
+  const to = { node: flag('node', 'http://127.0.0.1:4100').replace(/\/$/, ''), tenant: flag('tenant'), app: flag('app', 'sydney_atc'), sector: flag('sector', 'SYD') }
+  if (!to.tenant) { console.error('adsb_feeder.mjs needs --tenant, whose sydney_atc it is'); process.exit(2) }
   const every = Number(flag('every', '15')) * 1000
   const curfew = flag('curfew', 'auto')
   const once = process.argv.includes('--once')

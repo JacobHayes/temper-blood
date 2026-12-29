@@ -39,7 +39,7 @@ impl Gate {
 "
 
 priv fn gate_passes(mut e: Engine, kind: str, n: i64) -> u64 needs { Outside } {
-    make(mut e, Place { app: "gates", record: "Gate", id: "g" }, "pass", "", "{\"kind\":\"$kind\",\"n\":$n}").status
+    make(mut e, Place { app: t1("gates"), record: "Gate", id: "g" }, "pass", "", "{\"kind\":\"$kind\",\"n\":$n}").status
 }
 
 test "a fail under several ifs refuses the move when all of them hold, and no other" {
@@ -47,12 +47,12 @@ test "a fail under several ifs refuses the move when all of them hold, and no ot
         set_clock()
         let e = engine("a")?
         defer Engine.close(move e)
-        assert e.admit(GATES).status == 200
-        assert make(mut e, Place { app: "gates", record: "Gate", id: "g" }, "open", "", "{}").status == 200
+        assert e.admit("t1", GATES).status == 200
+        assert make(mut e, Place { app: t1("gates"), record: "Gate", id: "g" }, "open", "", "{}").status == 200
         std.test.assert_eq("a within its bound", gate_passes(mut e, "a", 2), 200)
         assert gate_passes(mut e, "a", 5) >= 400 && gate_passes(mut e, "b", 1) >= 400
         std.test.assert_eq("another kind, over a's bound", gate_passes(mut e, "c", 9), 200)
-        let shown = e.ask(Place { app: "gates", record: "Gate", id: "g" }, .Read { caller: owner() }).body
+        let shown = e.ask(Place { app: t1("gates"), record: "Gate", id: "g" }, .Read { caller: owner() }).body
         assert has(shown, ["\"count\":11"])
     }
 }

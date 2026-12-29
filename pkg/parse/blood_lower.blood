@@ -697,6 +697,14 @@ priv fn bl_attr_request_part(v: BAttrVal, pos: Pos) -> temper_ir.RequestPart fai
     fail wrong(pos, "expected `header(\"...\")` or `body(\"/...\")`")
 }
 
+/// A source can name an automaton of its own tenant, `lunch`, and one that is there for every tenant, `system/lunch`.
+/// It has no way to name one of another tenant, so nothing it says can reach there.
+fn check_app_name(name: str, pos: Pos) fails { ParseError } {
+    let parts = name.split("/")
+    let ok = !parts.any({ p => p.is_empty() }) && (parts.len() == 1 || parts.len() == 2 && parts[0] == temper_ir.SYSTEM_TENANT)
+    if !ok { fail wrong(pos, "`$name` names no automaton. Say `<name>` for one of the same tenant, or `system/<name>` for one that every tenant has") }
+}
+
 priv fn bl_lower_import(a: BAttr) -> temper_ir.ImportDecl fails { ParseError } {
     let alias_opt: Option<str> = match battr_named(a, "alias") {
         .Some(v) => bval_as_name(v),
@@ -705,6 +713,7 @@ priv fn bl_lower_import(a: BAttr) -> temper_ir.ImportDecl fails { ParseError } {
     let .Some(alias) = alias_opt else { fail wrong(a.pos, "`@temper.import` requires `alias`") }
     let app_opt: Option<str> = match battr_named(a, "automaton") { .Some(v) => bval_as_name(v), .None => .None }
     let .Some(app) = app_opt else { fail wrong(a.pos, "`@temper.import` requires `automaton`") }
+    check_app_name(app, a.pos)?
     let moves: Vec<temper_ir.ImportedMove> = []
     if battr_named(a, "moves") is .Some(v) {
         let .Some(items) = bval_as_str_list(v) else { fail wrong(a.pos, "`moves` must be a list of `Record.move` strings") }
@@ -726,6 +735,7 @@ priv fn bl_lower_subscribe(a: BAttr) -> temper_ir.SubscribeDecl fails { ParseErr
         names.push(name)
     }
     let (app, record, to) = (names[0].clone(), names[1].clone(), names[2].clone())
+    if app.contains("/") { fail wrong(a.pos, "an automaton listens only to others of its own tenant, and `$app` is of another") }
     let parts = to.split(".")
     if parts.len() != 2 { fail wrong(a.pos, "`to` must be `Record.move`, and is `$to`") }
     let moves: Vec<str> = []
@@ -4351,6 +4361,7 @@ priv fn bl_lower_call(
                 "own_id" => return l.push(.CtxOwnId, pos)?,
                 "sender" => return l.push(.CtxSender, pos)?,
                 "sender_automaton" => return l.push(.CtxSenderApp, pos)?,
+                "sender_tenant" => return l.push(.CtxSenderTenant, pos)?,
                 "agent_name" => return l.push(.CtxAgentName, pos)?,
                 "origin_user" => return l.push(.CtxOrigin(.Person), pos)?,
                 "origin_agent" => return l.push(.CtxOrigin(.Agent), pos)?,
@@ -4682,7 +4693,7 @@ priv fn bl_lower_policy_term(
                 "role" | "HasRole" => { if !l.explicit_roles { l.ensure_role(arg_s) }; who = .Some(.HasRole(arg_s.clone())); continue },
                 "group" | "InGroup" => { l.ensure_group(arg_s); who = .Some(.InGroup(arg_s.clone())); continue },
                 "agent_kind" | "CallerAgentOfKind" => { l.ensure_agent_kind(arg_s); who = .Some(.CallerAgentOfKind(arg_s.clone())); continue },
-                "automaton" | "CallerAppNamed" => { who = .Some(.CallerAppNamed(arg_s.clone())); continue },
+                "automaton" | "CallerAppNamed" => { if arg_s != "*" { check_app_name(arg_s, pos)? }; who = .Some(if arg_s == "*" { .CallerAppAnywhere } else { .CallerAppNamed(arg_s.clone()) }); continue },
                 _ => {},
             }
         }

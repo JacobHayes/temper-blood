@@ -222,8 +222,8 @@ priv fn run_list<E>(
     let count: u64 = 0
 
     if sight.exact {
-        let page = page_query(here.app.name, rec, here.dialect, wanted, std.u64.saturating_add(top, 1), to_skip)
-        let counted = ask(count_query(here.app.name, rec, here.dialect, wanted))?
+        let page = page_query(here.space.to_owned(), rec, here.dialect, wanted, std.u64.saturating_add(top, 1), to_skip)
+        let counted = ask(count_query(here.space.to_owned(), rec, here.dialect, wanted))?
         count = cell_int(counted[0], 0)?.to_u64()
         let found = ask(page)?
         more = found.len() > top
@@ -243,7 +243,7 @@ priv fn run_list<E>(
             let scan = wanted.clone()
             if counting { scan.after = .None }
             loop {
-                let found = ask(page_query(here.app.name, rec, here.dialect, scan, SCAN_ROWS))?
+                let found = ask(page_query(here.space.to_owned(), rec, here.dialect, scan, SCAN_ROWS))?
                 for cells in found {
                     let s = read_stored(rec, cells)?
                     let allowed = readable_by(here.app, rec, s.id, s.row, readers)

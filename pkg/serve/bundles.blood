@@ -126,7 +126,7 @@ pub fn Bundle.read(bytes: Vec<u8>) -> Bundle fails { BadBundle } {
 
 /// How a version came: as a source, or as a bundle.
 @derive(Eq, Show)
-pub enum Came { AsSource, AsBundle { app: str, digest: str, check_only: bool, skipped: Vec<str> } }
+pub enum Came { AsSource, AsBundle { app: temper_sqldb.Address, digest: str, check_only: bool, skipped: Vec<str> } }
 
 /// Someone sends a version of an automaton that was made for them. `claimed` is the digest they say it has, and with
 /// `check_only` they want to hear what would come of it.
@@ -135,7 +135,7 @@ pub struct BundleAsk { pub bytes: Vec<u8>, pub claimed: Option<str> = .None, pub
 
 /// Propose a bundle as the next version of `app`, if this caller may. The automaton's maker sends the first one, and from
 /// then on its own policy says who may.
-pub fn Engine.propose_bundle(mut e: Engine, app: str, ask: BundleAsk, caller: Caller) -> Result<Proposal, Answer> needs { Outside } {
+pub fn Engine.propose_bundle(mut e: Engine, app: temper_sqldb.Address, ask: BundleAsk, caller: Caller) -> Result<Proposal, Answer> needs { Outside } {
     for _ in 0..TURNS {
         return .Ok(e.propose_bundle_once(app, ask, caller) catch {
             Turned { answer } => return .Err(answer),
@@ -143,10 +143,10 @@ pub fn Engine.propose_bundle(mut e: Engine, app: str, ask: BundleAsk, caller: Ca
             why => return .Err(e.answer_new(app, why)),
         })
     }
-    .Err(Answer.retry("the automaton $app is being changed"))
+    .Err(Answer.retry("the automaton ${app.name} is being changed"))
 }
 
-priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, caller: Caller) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.propose_bundle_once(mut e: Engine, app: temper_sqldb.Address, ask: BundleAsk, caller: Caller) -> Proposal needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let .Some(row) = e.stores.find(app)? else { fail Turned { answer: no_automaton(app) } }
     if row.deleted { fail Turned { answer: retired(app) } }
     let digest = bundle_digest(ask.bytes)
@@ -154,7 +154,7 @@ priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, call
     let is_first = row.version == 0
     let served: str = ""
     if is_first {
-        if !caller.is_platform && (row.maker.is_empty() || caller.principal().acting_for() != .Some(row.maker.clone())) { fail Turned { answer: coded(403, "not_allowed", "only who made $app may send its first version") } }
+        if !caller.is_platform && (row.maker.is_empty() || caller.principal().acting_for() != .Some(row.maker.clone())) { fail Turned { answer: coded(403, "not_allowed", "only who made ${app.name} may send its first version") } }
     } else {
         let i = e.load(app)?
         if e.kept_from(i, if ask.check_only { [.AppPropose] } else { [.AppPropose, .AppDeploy] }, caller)? is .Some(answer) { fail Turned { answer } }
@@ -166,11 +166,11 @@ priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, call
     if digest == served && !ask.check_only { fail Turned { answer: e.bundle_deployed(app, bundle.skipped)? } }
     let over = bundle.parent ?? ""
     if over != served {
-        let why = if is_first { "$app has no version yet, so its first one has no `parent`" } else { "`parent` should be the version of $app that is served, $served" }
+        let why = if is_first { "${app.name} has no version yet, so its first one has no `parent`" } else { "`parent` should be the version of ${app.name} that is served, $served" }
         fail Turned { answer: coded(422, "new_version_not_checked_yet", why, "parent") }
     }
     // An automaton is called by its id, whatever its source calls it. A source that can't be read is refused with the rest.
-    let source = match temper_parse.renamed(bundle.source, app) { .Ok(text) => text.clone(), .Err(_) => bundle.source.clone() }
+    let source = match temper_parse.renamed(bundle.source, app.name) { .Ok(text) => text.clone(), .Err(_) => bundle.source.clone() }
     let p = Proposal { came: came.with_skipped(bundle.skipped), break_imports: ask.break_imports, ..e.propose(source, bundle.modules, row.tenant, caller) }
     if is_first { return p }
     let i = e.load(app)?
@@ -180,7 +180,7 @@ priv fn Engine.propose_bundle_once(mut e: Engine, app: str, ask: BundleAsk, call
         let keeps = source.contains("\"@${m.file}\"") || source.contains("\"${temper_admit.module_sha256(m.source)}\"")
         if !modules.any({ s => s.file == m.file }) && keeps { modules.push(m.clone()) }
     }
-    let pins = e.pins_of(e.loaded[i].admitted.clone())?
+    let pins = e.pins_of(app, e.loaded[i].admitted.clone())?
     Proposal { modules, old: .Some(e.loaded[i].admitted.app.clone()), base: row.version, pins, ..p }
 }
 
@@ -237,7 +237,7 @@ fn Candidate.checked(c: Candidate) -> Answer {
 }
 
 /// The answer to a bundle that is served now. Every node asks the registry before each request, so all of them serve it.
-fn Engine.bundle_deployed(mut e: Engine, app: str, skipped: Vec<str>) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+fn Engine.bundle_deployed(mut e: Engine, app: temper_sqldb.Address, skipped: Vec<str>) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let at = e.standing_of(app)?
     let not_shown = [name.clone() for (name, outcome) in rules_shown(e.loaded[i].admitted) if outcome != .Some("shown")]

@@ -50,7 +50,7 @@ struct SimJob {
 
 /// An automaton as the registry and its tables have it.
 /// The other desk listens to it once `listened` says so.
-struct SimApp { name: str, tenant: str, version: u64 = 0, bundle: str = "", tables: u64 = 0, changes: u64 = 0, pays: Vec<i64> = [], listened: bool = false }
+struct SimApp { name: str, version: u64 = 0, bundle: str = "", tables: u64 = 0, changes: u64 = 0, pays: Vec<i64> = [], listened: bool = false }
 
 struct Book {
     asks: Vec<SimAsk> = [],
@@ -68,7 +68,7 @@ struct Book {
 }
 
 priv fn new_book() -> Book {
-    Book { jobs: Map.new(), apps: [SimApp { name: "desk_a", tenant: "tenant-a" }, SimApp { name: "desk_b", tenant: "tenant-a" }], sent_to: Map.new(), claims: Map.new(), holders: Map.new() }
+    Book { jobs: Map.new(), apps: [SimApp { name: DESKS[0].clone() }, SimApp { name: DESKS[1].clone() }], sent_to: Map.new(), claims: Map.new(), holders: Map.new() }
 }
 
 fn Book.must(mut b: Book, holds: bool, what: str) { if !holds { b.wrong.push(what.clone()) } }
@@ -99,7 +99,7 @@ fn Book.read(mut b: Book, t: SimKept) {
             b.must(version >= b.apps[app].tables.to_i64() && version <= b.apps[app].version.to_i64(), "the tables of $name went from version ${b.apps[app].tables} to $version, and the registry has ${b.apps[app].version}")
             b.apps[app].tables = std.num.max(version, 0).to_u64()
         }
-        if w.sql.starts_with("INSERT") && parts[1] == "__meta" && w.params.len() == 2 && w.params[0] == .Some("subscribers") { b.apps[app].listened = (w.params[1].clone() ?? "").contains(other_desk(name)) }
+        if w.sql.starts_with("INSERT") && parts[1] == "__meta" && w.params.len() == 2 && w.params[0] == .Some("subscribers") { b.apps[app].listened = (w.params[1].clone() ?? "").contains(other_desk(name).split("/")[1]) }
         // No desk is out of reach for as long as it takes to give up telling it something.
         if w.sql.starts_with("INSERT") && parts[1] == "__meta" && w.params.len() == 2 && w.params[0] == .Some("missed") { b.wrong.push("a payment of $name was given up, and the other desk is never told of it: ${w.params[1].clone() ?? ""}") }
         if w.sql.starts_with("INSERT") && parts[1] == "__outbox" { b.claims.insert("$name ${effect_key(w.params, 0)}", 0) }
@@ -132,12 +132,10 @@ fn Book.claimed(mut b: Book, app: str, params: Vec<Option<str>>, node: u64) {
 
 /// A row of the registry: `name version bundle_hash spec_source admitted_at deleted tenant ..`.
 fn Book.deployed(mut b: Book, params: Vec<Option<str>>) {
-    let name = params[0].clone() ?? ""
+    let name = "${params[6].clone() ?? ""}/${params[0].clone() ?? ""}"
     let version = std.num.max(whole(params[1]), 0).to_u64()
-    let tenant = params[6].clone() ?? ""
-    let .Some(i) = b.app(name) else { b.apps.push(SimApp { name, tenant, version, bundle: params[2].clone() ?? "" }); return }
+    let .Some(i) = b.app(name) else { b.apps.push(SimApp { name, version, bundle: params[2].clone() ?? "" }); return }
     b.must(version == b.apps[i].version + 1, "$name went from version ${b.apps[i].version} to $version")
-    b.must(tenant == b.apps[i].tenant, "$name of ${b.apps[i].tenant} was deployed by $tenant")
     b.apps[i].version = version
     b.apps[i].bundle = params[2].clone() ?? ""
 }
@@ -171,7 +169,7 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
         if b.asks.find_index({ a => a.tag.to_i64() == tag }) is .Some(i) {
             let a = b.asks[i].clone()
             b.must(a.kept.is_none(), "$what is request $tag, which was made before as #${if a.kept is .Some(k) { k.0 } else { 0 }}")
-            b.must(a.place.app == name && a.place.id == p[1] && a.move_name == p[5], "$what is not what request $tag asked for")
+            b.must(a.place.app.text() == name && a.place.id == p[1] && a.move_name == p[5], "$what is not what request $tag asked for")
             b.must(!a.stranger, "$what is request $tag, from someone who may not")
             b.must(!(a.done && a.told != .Some(200)), "$what is request $tag, which was refused")
             b.asks[i].kept = .Some((next.seq, next.hash.clone()))
@@ -231,7 +229,7 @@ fn Book.event(mut b: Book, app: u64, params: Vec<Option<str>>) {
 }
 
 /// The desk that `name` writes and listens to.
-priv fn other_desk(name: str) -> str { if name == "desk_a" { "desk_b" } else { "desk_a" } }
+priv fn other_desk(name: str) -> str { DESKS[if name == DESKS[0] { 1u64 } else { 0 }].clone() }
 
 priv fn number_in_text(text: str, name: str) -> i64 {
     let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return -1 }
@@ -241,7 +239,7 @@ priv fn number_in_text(text: str, name: str) -> i64 {
 /// A client was told `answer` to request `i`.
 fn Book.told(mut b: Book, i: u64, answer: Answer) {
     let a = b.asks[i].clone()
-    let what = "request ${a.tag}, ${a.move_name} on ${a.place.app}:${a.place.id},"
+    let what = "request ${a.tag}, ${a.move_name} on ${a.place.app.text()}:${a.place.id},"
     b.asks[i].out = false
     b.asks[i].told = .Some(answer.status)
     if answer.status == 503 { return }
@@ -262,7 +260,7 @@ fn Book.told(mut b: Book, i: u64, answer: Answer) {
 /// What a read of a job says is some state the job was in, and none from before the read began.
 fn Book.shown(mut b: Book, place: Place, from: u64, answer: Answer) {
     if answer.status == 503 { return }
-    let key = "${place.app}:${place.id}"
+    let key = "${place.app.text()}:${place.id}"
     let j = b.job(key)
     if answer.status == 404 { b.must(from == 0, "$key was not found, and was at #$from"); return }
     b.must(answer.status == 200, "a read of $key was answered with ${answer.status} ${answer.body}")
@@ -270,5 +268,5 @@ fn Book.shown(mut b: Book, place: Place, from: u64, answer: Answer) {
     let seq = std.num.max(whole(.Some(member(answer.body, "event_seq"))), 0).to_u64()
     b.must(seq >= from && seq <= j.seq, "a read of $key says #$seq, and the job went from #$from to #${j.seq}")
     if seq >= 1 && seq <= j.seq { b.must(member(answer.body, "event_hash") == j.hashes[seq - 1], "a read of $key says another #$seq than was kept") }
-    for a in b.apps { if a.name != place.app && answer.body.contains("mark-${a.name}") { b.wrong.push("a read of $key shows what is of ${a.name}") } }
+    for a in b.apps { if a.name != place.app.text() && answer.body.contains("mark-${a.name}") { b.wrong.push("a read of $key shows what is of ${a.name}") } }
 }

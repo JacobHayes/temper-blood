@@ -17,17 +17,17 @@ test "a move that a message set off is told which automaton sent it, and a polic
         defer Engine.close(move e)
         // `hears` lets `friend` alone. `friend` and `stranger` both write to it.
         for (name, other, lets) in [("hears", "friend", "automaton(friend)"), ("friend", "hears", "automaton"), ("stranger", "hears", "automaton")] {
-            std.test.assert_eq("$name is deployed", e.admit(sender_cards(name, other, lets), [], "").status, 200)
-            std.test.assert_eq("$name has a card", make(mut e, card_of(name), "open", "", "{}").status, 200)
+            std.test.assert_eq("$name is deployed", e.admit("t1", sender_cards(name, other, lets)).status, 200)
+            std.test.assert_eq("$name has a card", make(mut e, card_of("t1/$name"), "open", "", "{}").status, 200)
         }
-        card_written(mut e, "stranger")
-        let first = card_seen(mut e, "hears")
+        card_written(mut e, "t1/stranger")
+        let first = card_seen(mut e, "t1/hears")
         std.test.assert_eq("a stranger is not heard: $first", first.contains("\"heard\":0"), true)
-        assert card_seen(mut e, "stranger").contains("\"untold\":1")
-        card_written(mut e, "friend")
-        let then = card_seen(mut e, "hears")
+        assert card_seen(mut e, "t1/stranger").contains("\"untold\":1")
+        card_written(mut e, "t1/friend")
+        let then = card_seen(mut e, "t1/hears")
         std.test.assert_eq("the friend is, by name: $then", then.contains("\"heard\":1") && then.contains("\"from\":\"friend\""), true)
         // A caller's own move is no message, and has no sender to name.
-        std.test.assert_eq("asked by a person", make(mut e, card_of("hears"), "hear", "", "{}").status >= 400, true)
+        std.test.assert_eq("asked by a person", make(mut e, card_of("t1/hears"), "hear", "", "{}").status >= 400, true)
     }
 }
