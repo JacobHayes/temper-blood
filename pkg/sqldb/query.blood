@@ -481,7 +481,8 @@ priv fn write_filter(mut w: Writer, rec: temper_ir.RecordIr, f: Filter) {
             // In SQLite `LIKE` takes no notice of case. In Postgres only this one does not.
             w.push(if func is .Contains && w.dialect is .Postgres { " ILIKE " } else { " LIKE " })
             w.bind(.Text(like_pat))
-            w.push(" ESCAPE '\\')")
+            // SQLite compares one character after the other once an escape is named, which takes it several times as long.
+            w.push(if escaped == sought { ")" } else { " ESCAPE '\\')" })
         },
         .In { on, values } => {
             w.push("(")
