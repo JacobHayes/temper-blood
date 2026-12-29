@@ -698,7 +698,7 @@ test "a real Postgres tells the same story" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "blood_temper_story")?
-        let text = source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module blood_temper_story")
+        let text = source("fixtures/bloody_temper.blood")?.replace("name: \"blood_temper\"", "name: \"blood_temper_story\"")
         let got = match (try story(config, text)) { .Ok(said) => said.clone(), .Err(why) => [std.text.show(why)].to_vec() }
         assert std.text.join(got, "\n") == std.text.join(story_told(), "\n")
         clear(config, "blood_temper_story")?
@@ -746,7 +746,7 @@ test "a real Postgres takes every real automaton, and the next version of each" 
 test "stores that race on a real Postgres lose no move and make no record twice" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
-        let app = parsed(source("fixtures/arena.blood")?.replace("module arena", "module arena_race"))
+        let app = parsed(source("fixtures/arena.blood")?.replace("name: \"arena\"", "name: \"arena_race\""))
         clear(config, "arena_race")?
         // They race to make the tables too.
         let done = scope {
@@ -772,7 +772,7 @@ test "a real Postgres gives up a statement that waits too long, and the store go
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "slow_story")?
-        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module slow_story"))
+        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("name: \"blood_temper\"", "name: \"slow_story\""))
         {
             let s = dial(config, app, 300)?
             defer s.close()
@@ -809,7 +809,7 @@ test "a listener on a real Postgres hears of moves and of deploys once they are 
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { return }
         clear(config, "heard_story")?
-        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("module blood_temper", "module heard_story"))
+        let app = parsed(source("fixtures/bloody_temper.blood")?.replace("name: \"blood_temper\"", "name: \"heard_story\""))
         {
             let conn = pg.connect(config)?
             let ear = PgListener.open(move conn)?

@@ -43,7 +43,7 @@ pub linear struct Stores {
     book: Vec<temper_sqldb.SqliteRegistry>,
     lines: Vec<temper_sqldb.PgAppStore>,
     line_book: Vec<temper_sqldb.PgRegistry>,
-    /// The digest of the version that the connection is turned to, and of those whose tables are known to be there.
+    /// The version that the connection is turned to, and those whose tables are known to be there, as `version_at` has them.
     turned_to: str = "",
     made: Vec<str> = [],
     /// Until when the server is not dialled again.
@@ -245,23 +245,27 @@ priv fn Stores.turn(mut s: Stores, a: temper_admit.AdmittedApp) -> Option<u64> n
         return .Some(s.files.len_linear() - 1)
     }
     if s.lines.len_linear() == 1 && s.lines[0].is_closed() && s.lines.try_remove(0) is .Some(old) { old.close() }
-    let is_new = !s.made.contains(a.bundle_hash)
+    let version = version_at(a)
+    let is_new = !s.made.contains(version)
     if s.lines.len_linear() == 0 {
         let conn = s.dial()?
         s.lines.push_linear(temper_sqldb.PgAppStore.open_app(move conn, a.app, s.timeout_ms())?)
     } else if is_new {
         s.lines[0].evolve(a.app)?
-    } else if s.turned_to != a.bundle_hash {
+    } else if s.turned_to != version {
         s.lines[0].turn_to(a.app, a.bundle_hash)
     }
-    if is_new { s.made.push(a.bundle_hash.clone()) }
-    s.turned_to = a.bundle_hash.clone()
+    if is_new { s.made.push(version.clone()) }
+    s.turned_to = version
     .None
 }
 
+/// A version of an automaton. A later one may have the source of an earlier one again, and is another all the same.
+priv fn version_at(a: temper_admit.AdmittedApp) -> str { "${a.app.name}@${a.app.version}/${a.bundle_hash}" }
+
 /// Forget what is known of an automaton's tables, because it is retired or another node changed them.
-pub fn Stores.forget(mut s: Stores, name: str, bundle: str) needs { Outside } {
-    s.made.retain { b => b != bundle }
+pub fn Stores.forget(mut s: Stores, name: str) needs { Outside } {
+    s.made.retain { v => !v.starts_with("$name@") }
     for i in 0..s.files.len_linear() {
         if s.files[i].name != name { continue }
         if s.files.try_remove(i) is .Some(x) { x.close() }

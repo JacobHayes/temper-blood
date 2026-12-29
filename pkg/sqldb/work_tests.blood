@@ -291,7 +291,7 @@ test "on a real Postgres no timer fires twice and no call is claimed twice" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
         let text = source("fixtures/watchloop.blood")?
-        let app = parsed(text.replace("module watchloop", "module watchloop_shared"))
+        let app = parsed(text.replace("name: \"watchloop\"", "name: \"watchloop_shared\""))
         clear(config, app.name)?
         {
             let conn = pg.connect(config)?

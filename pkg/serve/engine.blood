@@ -229,7 +229,7 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
 fn Engine.drop(mut e: Engine, name: str) needs { Outside } {
     e.broken.retain { b => b.row.name != name }
     let .Some(i) = e.place_of(name) else { return }
-    e.stores.forget(name, e.loaded[i].admitted.bundle_hash)
+    e.stores.forget(name)
     let _ = e.loaded.try_remove(i)
     e.calls.retain { c => c.app != name }
     e.runs.retain { r => r.app != name }
