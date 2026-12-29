@@ -829,17 +829,33 @@ priv fn compare_record(was: RecordIr, now: RecordIr, mut errors: Vec<EvolveError
 }
 
 /// Whether every value of `was` is one of `now` and is kept the same way: the same type, or an enum that has more
-/// cases after the ones it had, by itself or as what may be missing or the items of a list.
-priv fn grows_to(was: FieldType, now: FieldType) -> bool {
+/// cases after the ones it had, by itself or as what may be missing or the items of a list. What an enum is called is in
+/// no stored value, so it may be called something else.
+priv fn grows_to(was: FieldType, now: FieldType) -> bool { unnamed(was).grows_to_unnamed(unnamed(now)) }
+
+priv fn FieldType.grows_to_unnamed(was: FieldType, now: FieldType) -> bool {
     if was == now { return true }
     match (was, now) {
-        (.TSum { name: a, cases: old }, .TSum { name: b, cases: new }) => {
-            if a != b || new.len() < old.len() { return false }
+        (.TSum { name: _, cases: old }, .TSum { name: _, cases: new }) => {
+            if new.len() < old.len() { return false }
             for i in 0..old.len() { if old[i] != new[i] { return false } }
             true
         },
-        (.TOpt(a), .TOpt(b)) | (.TList(a), .TList(b)) => grows_to(a, b),
+        (.TOpt(a), .TOpt(b)) | (.TList(a), .TList(b)) => a.grows_to_unnamed(b),
         _ => false,
+    }
+}
+
+/// `ty` without what its enums are called.
+priv fn unnamed(ty: FieldType) -> FieldType {
+    match ty {
+        .TOpt(inner) => .TOpt(unnamed(inner)),
+        .TList(item) => .TList(unnamed(item)),
+        .TSet(item) => .TSet(unnamed(item)),
+        .TMap(key, val) => .TMap(unnamed(key), unnamed(val)),
+        .TSum { name: _, cases } => .TSum { name: "", cases: [SumCase { tag: c.tag.clone(), payload: if c.payload is .Some(inner) { .Some(unnamed(inner)) } else { .None } } for c in cases] },
+        .TRecord(fields) => .TRecord([FieldDecl { name: f.name.clone(), ty: unnamed(f.ty) } for f in fields]),
+        _ => ty.clone(),
     }
 }
 

@@ -952,6 +952,16 @@ test "the same automaton, a new move, a new status and a new record type may rep
     assert refusals(now, next, 7).is_empty()
 }
 
+priv fn held(called: str, tags: Vec<str>) -> FieldType {
+    .TMap(.TStr, .TRecord([field("state", .TSum { name: called.clone(), cases: [SumCase { tag: t.clone(), payload: .None } for t in tags] })]))
+}
+
+test "an enum may be called something else, wherever it is in a field, and keeps its cases" {
+    let now = with_added_field(held("AskState", ["Waiting", "Done"]), .None)
+    assert refusals(now, with_added_field(held("RequestState", ["Waiting", "Done"]), .None), 7).is_empty()
+    assert refusals(now, with_added_field(held("RequestState", ["Waiting", "Over"]), .None), 7).len() == 1
+}
+
 test "an added field needs an initial value of its type" {
     let now = shows_app()
     assert refusals(now, with_added_field(.TInt, .Some(.VInt(0))), 7).is_empty()
