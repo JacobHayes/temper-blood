@@ -1,0 +1,209 @@
+/// Which addresses a request may go to, for one whose address was chosen by somebody other than whoever runs the program.
+///
+/// A name is looked up once. Each address it has is judged, and the connection is made to one of those that were judged,
+/// so a name that leads elsewhere a moment later changes nothing. A redirect is an answer like any other and is not
+/// followed, so whoever goes where it points is judged again.
+namespace temper_remote
+
+@derive(Eq, Show)
+pub enum Bounds {
+    /// Wherever the address points. For addresses that whoever runs the program chose.
+    Anywhere,
+    /// Addresses of the public internet that are not this machine's own, on ports that no other protocol is known by, and
+    /// what is listed.
+    Public { but: Vec<Listed> },
+}
+
+/// One line of a list of addresses that may be reached although they are not public: for one tenant, or for all of them
+/// where `tenant` is empty, and on one port or on any.
+@derive(Eq, Show)
+pub struct Listed { pub tenant: str, pub site: Site, pub port: Option<u16> }
+
+@derive(Eq, Show)
+pub enum Site {
+    /// A host by its name, in small letters. Wherever it leads is fine then.
+    Name { name: str },
+    /// Every address that has the same first `bits` as this one. An IPv4 address is kept as `::ffff:a.b.c.d`.
+    Net { first: Words, bits: u64 },
+}
+
+/// An address as the two halves of its IPv6 form.
+@derive(Copy, Eq, Show)
+pub struct Words { pub hi: u64, pub lo: u64 }
+
+/// A list, and each of its lines that says nothing this can use, with why.
+@derive(Eq, Show)
+pub struct ReadList { pub all: Vec<Listed>, pub wrong: Vec<str> }
+
+/// Read a list. A line is `<address> [<tenant>]`, and what follows a `#` is for people. The address is a host's name, an IP
+/// address or a range such as `10.0.0.0/8`, each with `:<port>` after it or not. An IPv6 one with a port is in brackets.
+pub fn read_list(text: str) -> ReadList {
+    let out = ReadList { all: [], wrong: [] }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let words = [w.clone() for w in lines[i].split("#")[0].replace("\t", " ").split(" ") if !w.is_empty()]
+        if words.is_empty() { continue }
+        let site = site_of(words[0])
+        if words.len() > 2 || site is .None { out.wrong.push("line ${i + 1} should be an address, as in 192.168.1.20:8123, 10.0.0.0/8 or home.lan, and may have a tenant after it"); continue }
+        if site is .Some((at, port)) { out.all.push(Listed { tenant: if words.len() == 2 { words[1].clone() } else { "" }, site: at, port }) }
+    }
+    out
+}
+
+/// Bounds with the lines of a list that count for `tenant`.
+pub fn Bounds.public_for(all: Vec<Listed>, tenant: str) -> Bounds { .Public { but: [l.clone() for l in all if l.tenant.is_empty() || l.tenant == tenant] } }
+
+/// What a line's address says, and its port.
+priv fn site_of(text: str) -> Option<(Site, Option<u16>)> {
+    let (host, rest): (str, str) = if text.starts_with("[") {
+        let end = std.bytes.find_byte(text, 0, text.len(), ']')
+        if end == text.len() { return .None }
+        (text[1..end].clone(), text[end + 1..].clone())
+    } else if text.split(":").len() == 2 {
+        let colon = std.bytes.find_byte(text, 0, text.len(), ':')
+        (text[0..colon].clone(), text[colon..].clone())
+    } else { (text.clone(), "") }
+    let port: Option<u16> = .None
+    if !rest.is_empty() {
+        if !rest.starts_with(":") { return .None }
+        let n = (try std.num.parse_u64(rest[1..])).ok()?
+        if n == 0 || n > 65_535 { return .None }
+        port = .Some(n.to_u16())
+    }
+    let parts = host.split("/")
+    if (try std.sys.IpAddr.parse(parts[0])) is .Ok(ip) {
+        let most: u64 = if ip is .V4(_) { 32 } else { 128 }
+        let bits: u64 = if parts.len() == 1 { most } else { (try std.num.parse_u64(parts[1])).ok()? }
+        if parts.len() > 2 || bits > most { return .None }
+        return .Some((.Net { first: plain(words_of(ip)), bits: bits + 128 - most }, port))
+    }
+    let .Ok(.Dns { name }) = try tls.ServerName.parse(host) else { return .None }
+    .Some((.Name { name: name.clone() }, port))
+}
+
+/// Where a request to `url` may be connected to, each address with whether it is there because it is listed. A name is
+/// looked up for it.
+pub fn judged(url: str, bounds: Bounds) -> Vec<(str, bool)> needs { std.sys.Dns, std.sys.Net } fails { HttpError } {
+    let to = parse_url(url)?
+    let all = addresses(to)?
+    if all.is_empty() { fail .Dns { host: to.host.clone(), reason: "it has no address" } }
+    for a in all { if refusal(to.host, to.port, a.ip(), bounds) is .Some(reason) { fail .NotAllowed { host: to.host.clone(), reason } } }
+    [(a.ip().text(), bounds is .Public { but } && lists(but, to.host, to.port, .Some(plain(words_of(a.ip()))))) for a in all]
+}
+
+/// Why no request may ever go to `url` within `bounds`, for one that says so by itself: with an IP address, `localhost` or
+/// its port. A host's name is not looked up, so `.None` is no promise.
+pub fn never_allowed(url: str, bounds: Bounds) -> Option<str> {
+    let to = (try parse_url(url)).ok()?
+    let at: Option<std.sys.IpAddr> = if to.host == "localhost" { .Some(.V4(std.sys.Ipv4Addr.LOCALHOST)) } else { (try std.sys.IpAddr.parse(to.host)).ok() }
+    if at is .Some(ip) { return bounds_refusal(to.host, to.port, ip, bounds) }
+    // The name may lead to a range that is listed with this port.
+    if bounds is .Public { but } && is_other_port(to.port) && !but.any({ l => l.port.is_none() || l.port == .Some(to.port) }) { .Some(other_port(to.port)) } else { .None }
+}
+
+/// Why a connection to `ip` for `host` is outside `bounds`.
+priv fn refusal(host: str, port: u16, ip: std.sys.IpAddr, bounds: Bounds) -> Option<str> needs { std.sys.Net } {
+    let .Public { but } = bounds else { return .None }
+    if bounds_refusal(host, port, ip, bounds) is .Some(why) { return .Some(why) }
+    // What else runs here is behind this machine's firewall for everybody but this machine.
+    if !lists(but, host, port, .Some(plain(words_of(ip)))) && is_own(ip) { return .Some("`$host` is the server that this runs on itself$ASK") }
+    .None
+}
+
+priv fn bounds_refusal(host: str, port: u16, ip: std.sys.IpAddr, bounds: Bounds) -> Option<str> {
+    let .Public { but } = bounds else { return .None }
+    let at = plain(words_of(ip))
+    if lists(but, host, port, .Some(at)) { return .None }
+    if !is_public(at) { return .Some("`$host` is not on the public internet: it is this server itself, or something on a private network$ASK") }
+    if is_other_port(port) { return .Some(other_port(port)) }
+    .None
+}
+
+priv const ASK: str = ". Whoever runs the server can allow it, by listing it"
+
+priv fn other_port(port: u16) -> str { "port $port is for something other than web requests$ASK" }
+
+/// Whether the list has this host, or this address if there is one, on this port.
+priv fn lists(but: Vec<Listed>, host: str, port: u16, at: Option<Words>) -> bool {
+    but.any { l =>
+        (l.port.is_none() || l.port == .Some(port)) && match l.site {
+            .Name { name } => name == host,
+            .Net { first, bits } => at is .Some(ip) && within(ip, first, bits),
+        }
+    }
+}
+
+/// Whether this machine has the address on an interface of its own.
+priv fn is_own(ip: std.sys.IpAddr) -> bool needs { std.sys.Net } {
+    if ip is .V4(v4) && (try std.sys.Net.local_addrs()) is .Ok(own) { return own.contains(v4) }
+    // The system lists only the IPv4 ones. A socket can be bound to an address only where it is.
+    let fd = std.sys.Net.socket(ip.family(), .Datagram) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Net.close_quiet(move fd)
+    (try std.sys.Net.bind(fd, std.sys.SocketAddr.from_ip(ip, 0))).is_ok()
+}
+
+// ---- Addresses
+
+priv fn words_of(ip: std.sys.IpAddr) -> Words {
+    match ip {
+        .V4(v4) => mapped(v4.bits().to_u64()),
+        .V6(v6) => {
+            let hi: u64 = 0
+            let lo: u64 = 0
+            let bytes = v6.octets()
+            for i in 0..8 { hi = (hi << 8) | bytes[i].to_u64(); lo = (lo << 8) | bytes[i + 8].to_u64() }
+            Words { hi, lo }
+        },
+    }
+}
+
+/// `::ffff:a.b.c.d`, for the 32 bits of an IPv4 address.
+priv fn mapped(v4: u64) -> Words { Words { hi: 0, lo: 0xffff_0000_0000 | v4 } }
+
+/// An address where its packets go in the end: one in `64:ff9b::/96` is an IPv4 one, by way of a NAT64.
+priv fn plain(w: Words) -> Words { if w.hi == 0x0064_ff9b_0000_0000 && w.lo >> 32 == 0 { mapped(w.lo) } else { w } }
+
+/// Whether the first `bits` of the two are the same.
+priv fn within(w: Words, first: Words, bits: u64) -> bool {
+    if bits <= 64 { same_start(w.hi, first.hi, bits) } else { w.hi == first.hi && same_start(w.lo, first.lo, bits - 64) }
+}
+
+priv fn same_start(a: u64, b: u64, bits: u64) -> bool { bits == 0 || (a ^ b) >> (64 - bits) == 0 }
+
+/// What IANA keeps for something other than hosts of the public internet, and Azure's address for the machines it runs.
+/// https://www.iana.org/assignments/iana-ipv4-special-registry
+priv const NOT_PUBLIC_V4: [(u64, u64); 16] = [
+    (0x0000_0000, 8), // this network
+    (0x0a00_0000, 8), // private
+    (0x6440_0000, 10), // shared by a provider's customers, and Tailscale
+    (0x7f00_0000, 8), // this machine
+    (0xa83f_8110, 32), // 168.63.129.16
+    (0xa9fe_0000, 16), // link-local, and what clouds tell a machine about itself at
+    (0xac10_0000, 12), // private
+    (0xc000_0000, 24), // protocols
+    (0xc000_0200, 24), // documentation
+    (0xc058_6300, 24), // 6to4 relays
+    (0xc0a8_0000, 16), // private
+    (0xc612_0000, 15), // benchmarks
+    (0xc633_6400, 24), // documentation
+    (0xcb00_7100, 24), // documentation
+    (0xe000_0000, 4), // multicast
+    (0xf000_0000, 4), // reserved, and broadcast
+]
+
+/// Whether a host of the public internet can have the address. Of IPv6 only `2000::/3` is given out, and in it some ranges
+/// are for documentation, or have an IPv4 address inside that this would have to trust.
+priv fn is_public(at: Words) -> bool {
+    if at.hi == 0 && at.lo >> 32 == 0xffff { return !NOT_PUBLIC_V4.any({ net => within(at, mapped(net.0), net.1 + 96) }) }
+    at.hi >> 61 == 1 && !(at.hi >> 41 == 0x2001_0000 >> 9 || at.hi >> 32 == 0x2001_0db8 || at.hi >> 48 == 0x2002 || at.hi >> 44 == 0x3fff0)
+}
+
+/// Ports that belong to another protocol, whose servers might take a request's body for commands. The list is the one that
+/// browsers keep: https://fetch.spec.whatwg.org/#port-blocking
+priv const OTHER_PORTS: [u16; 83] = [
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119,
+    123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
+    993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]
+
+priv fn is_other_port(port: u16) -> bool { OTHER_PORTS.any({ p => p == port }) }

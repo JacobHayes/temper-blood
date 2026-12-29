@@ -57,6 +57,32 @@ priv fn run_hold_ms(app: temper_ir.AppIr) -> u64 {
 
 // ---- Egresses
 
+/// Where automatons may reach on a node that lists nothing.
+priv const PUBLIC_ONLY: temper_remote.Bounds = .Public { but: [] }
+
+/// Where the automatons of a tenant may reach now. The list is read each time, so a change of it counts for the next call. One
+/// that can't be read lists nothing.
+fn Engine.bounds_for(mut e: Engine, tenant: str) -> temper_remote.Bounds needs { Outside } {
+    if e.edges.outbound_allow.is_empty() { return PUBLIC_ONLY }
+    let text = std.sys.Fs.read_text(e.edges.outbound_allow) catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+        e.troubles.push("the list ${e.edges.outbound_allow} can't be read, so no private address is allowed")
+        return PUBLIC_ONLY
+    } }
+    let list = temper_remote.read_list(text)
+    for why in list.wrong { e.troubles.push("${e.edges.outbound_allow}: $why") }
+    temper_remote.Bounds.public_for(list.all, tenant)
+}
+
+/// What is wrong with the egresses of an automaton whose address nobody of its tenant may reach, as far as the address says it.
+priv fn out_of_bounds(app: temper_ir.AppIr, overrides: Map<str, Origin>, bounds: temper_remote.Bounds) -> Vec<str> {
+    let found: Vec<str> = []
+    for g in app.egresses {
+        if overrides.contains(g.name) { continue }
+        if temper_remote.never_allowed("${g.scheme}://${g.host}:${g.port}/", bounds) is .Some(why) { found.push("A call through the egress `${g.name}` is refused as things are: $why.") }
+    }
+    found
+}
+
 /// Where this node's egresses lead, and the secrets it holds for them. A secret's value goes into a request
 /// and nowhere else: not into a log, an error or a record. So this has no `Show`.
 pub struct Edges {
@@ -72,6 +98,8 @@ pub struct Edges {
     pub compiler: Option<temper_modules.Compiler> = .None,
     /// The cvc5 that has to prove a version before it is deployed, and what checks its proofs, if one has to.
     pub prover: Option<temper_admit.Prover> = .None,
+    /// A file that lists the addresses which automatons may reach although they are not public: `temper_remote.read_list`.
+    pub outbound_allow: str = "",
     /// The commit that this node was built from, as whoever built it says.
     pub commit: str = "",
 }
@@ -137,6 +165,8 @@ pub struct Outbound {
     pub keys: Map<str, str>,
     /// The module that signs it first, with those keys.
     pub signer: Option<Signer>,
+    /// Where it may be connected to.
+    pub bounds: temper_remote.Bounds,
     pub deadline_ms: u64,
     /// Optional JSON path extraction specs applied to a 2xx response before settling.
     pub extract: Vec<temper_ir.ConfigParam> = [],
@@ -178,12 +208,13 @@ pub struct Way {
     priv keys: Map<str, str>,
     priv signer: Option<Signer>,
     priv params: Map<str, str>,
+    priv bounds: temper_remote.Bounds,
     priv deadline_ms: u64,
 }
 
-/// The way through the egress `name`, for an effect of `app`. `overrides` is of `Edges`, and `vault` has the automaton's
-/// secrets.
-priv fn way_through(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str) -> Way fails { CannotCall } {
+/// The way through the egress `name`, for an effect of `app`. `overrides` is of `Edges`, `vault` has the automaton's
+/// secrets, and `bounds` is where the automaton may reach.
+priv fn way_through(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, name: str, bounds: temper_remote.Bounds) -> Way fails { CannotCall } {
     let .Some(egress) = find_egress(app, name) else { fail CannotCall { why: "the automaton has no egress `$name`" } }
     let params = params_map(egress.params)
     let signer: Option<Signer> = .None
@@ -203,6 +234,8 @@ priv fn way_through(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: M
         keys,
         signer,
         params,
+        // Whoever runs this node said where the others go.
+        bounds: if overrides.contains(name) { .Anywhere } else { bounds.clone() },
         deadline_ms: egress.deadline_ms,
     }
 }
@@ -257,21 +290,22 @@ fn Way.request(w: Way, ask: EgressAsk, once: str) -> Outbound fails { CannotCall
         request: wire_req,
         keys: w.keys.clone(),
         signer: w.signer.clone(),
+        bounds: w.bounds.clone(),
         deadline_ms: w.deadline_ms,
         extract: ask.extract.clone(),
     }
 }
 
 /// The request that an effect makes through its egress. `overrides` is of `Edges`, and `vault` has the automaton's secrets.
-pub fn outbound(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect) -> Outbound fails { CannotCall } {
+pub fn outbound(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, bounds: temper_remote.Bounds = PUBLIC_ONLY) -> Outbound fails { CannotCall } {
     let ask = read_ask(effect.inputs)?
-    way_through(at, app, overrides, vault, effect, effect.target)?.request(ask, effect_name(at, effect))?
+    way_through(at, app, overrides, vault, effect, effect.target, bounds)?.request(ask, effect_name(at, effect))?
 }
 
 /// The ways to the destinations that a module is declared for, and to no other.
-priv fn reach_of(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, decl: temper_ir.ModuleDecl) -> Vec<WayTo> {
+priv fn reach_of(at: temper_sqldb.Address, app: temper_ir.AppIr, overrides: Map<str, Origin>, vault: Map<str, str>, effect: temper_sqldb.Effect, decl: temper_ir.ModuleDecl, bounds: temper_remote.Bounds = PUBLIC_ONLY) -> Vec<WayTo> {
     let .Calling(destinations) = decl.form else { return [] }
-    [WayTo { name: name.clone(), way: try way_through(at, app, overrides, vault, effect, name) } for name in destinations]
+    [WayTo { name: name.clone(), way: try way_through(at, app, overrides, vault, effect, name, bounds) } for name in destinations]
 }
 
 priv fn find_module(app: temper_ir.AppIr, name: str) -> Option<temper_ir.ModuleDecl> {

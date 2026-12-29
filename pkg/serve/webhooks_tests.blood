@@ -170,6 +170,8 @@ test "over real sockets, an address hears of each move until it says that it has
         let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/in?from=album"
         let edges = Edges.none()
         edges.vault.insert("probe_token", "s3cret")
+        edges.outbound_allow = dir.join("allow")?
+        std.sys.write_text(edges.outbound_allow, "127.0.0.1 t1\n")?
         let lines: Vec<Line> = [
             Line { text: sent("POST /tenants/t1/apps", "", fixture("album")?) }
             Line { text: sent("POST /tenants/t1/apps/album/webhooks", SIGNER, asks_for(url, "")) }

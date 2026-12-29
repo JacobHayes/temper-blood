@@ -861,7 +861,8 @@ priv fn why_json(why: str, code: str) -> str { "{\"why\":${std.json.encode(why)}
 priv fn Engine.call_out(mut e: Engine, app: temper_sqldb.Address, ir: temper_ir.AppIr, x: temper_sqldb.Effect, keys: Map<str, str>) needs { Outside } {
     // Whoever had it before may have made the call, and this egress is not to be called twice.
     if x.again && find_egress(ir, x.target) is .Some(d) && d.at_most_once { e.settle(app, x, .Unknown, "{}"); return }
-    match move (try outbound(app, ir, e.edges.overrides, keys, x)) {
+    let bounds = e.bounds_for(app.tenant)
+    match move (try outbound(app, ir, e.edges.overrides, keys, x, bounds)) {
         .Ok(call) => e.calls.push(call),
         .Err(CannotCall { why }) => {
             e.troubles.push("${effect_name(app, x)}: $why")
@@ -874,7 +875,8 @@ fn Engine.run_module(mut e: Engine, app: temper_sqldb.Address, ir: temper_ir.App
     if find_module(ir, x.target) is .Some(decl) {
         // Whoever had it before may have made its calls, and one of its egresses is not to be called twice.
         if x.again && decl.form is .Calling(names) && names.any({ n => find_egress(ir, n) is .Some(d) && d.at_most_once }) { e.settle(app, x, .Unknown, "{}"); return }
-        let reach = reach_of(app, ir, e.edges.overrides, keys, x, decl)
+        let bounds = e.bounds_for(app.tenant)
+        let reach = reach_of(app, ir, e.edges.overrides, keys, x, decl, bounds)
         e.runs.push(ModuleRun { app: app.clone(), effect: x.clone(), decl, reach })
         return
     }

@@ -114,6 +114,8 @@ priv fn ask(method: str, url: str, headers: Vec<(str, str)>, body: Vec<u8>, ms: 
         body: body.clone(),
         timeout_ms: ms,
         max_response_bytes: ANSWER_MAX,
+        // Whoever runs this gateway said where its Temper is.
+        bounds: .Anywhere,
     }) catch { e => fail Unanswered { why: "$e" } }
 }
 

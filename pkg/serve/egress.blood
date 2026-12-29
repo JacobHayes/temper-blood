@@ -144,6 +144,7 @@ priv fn call_for(runner: temper_modules.RunnerConfig, run: ModuleRun, body: Vec<
             .None => ("\"Unknown\"", .Some(run.said("$through: its answer repeats a key, so the module was not given it"))),
         },
         .Err(.TooLarge { status, bytes, .. }) => ("{\"TooLarge\":{\"status\":$status,\"bytes\":$bytes}}", .None),
+        .Err(.NotAllowed { reason, .. }) => ("\"Refused\"", .Some(run.said("$through: $reason"))),
         .Err(e) => (if e.may_have_happened() { "\"Unknown\"" } else { "{\"Failed\":0}" }, .Some(run.said("$through: $e"))),
     }
 }

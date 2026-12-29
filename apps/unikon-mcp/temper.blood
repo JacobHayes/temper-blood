@@ -54,6 +54,8 @@ pub fn Temper.ask(t: Temper, call: Call) -> Reply needs { Reach } fails { Stop }
         body: std.bytes.of_str(call.body),
         timeout_ms: call.ms,
         max_response_bytes: ANSWER_MAX,
+        // Whoever runs this connector said where its Temper is.
+        bounds: .Anywhere,
     }) catch { e => {
         // The error names Temper's own address, which is for whoever runs this and not for the caller.
         std.sys.Stdio.eprintln("unikon-mcp: ${call.method} got no answer: $e")

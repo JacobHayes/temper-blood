@@ -3,8 +3,7 @@
 /// Each request has a connection of its own and says `Connection: close`. Over `https://` that is TLS
 /// 1.3, and the server's certificate must lead to an anchor in the trust store and carry the host's
 /// name. A redirect is handed back like any other answer, so a header never follows one to another
-/// server. This connects wherever the address points, private networks included. Whoever takes
-/// addresses from others has to judge them first.
+/// server. Where it may connect to is the request's `bounds`, which every caller has to say.
 ///
 /// An `HttpError` can end up in a log. It names the host and never holds the rest of the address, a
 /// header's value or a body, because those can be secrets. The request types have no `Show` for the
@@ -26,6 +25,8 @@ pub struct HttpRequest {
     pub timeout_ms: u64,
     /// The longest body to take.
     pub max_response_bytes: u64,
+    /// Where it may go. Whoever takes addresses from others says `.Public`.
+    pub bounds: Bounds,
 }
 
 @derive(Eq)
@@ -44,6 +45,8 @@ pub enum HttpError {
     /// The method or a header would not read as HTTP.
     InvalidRequest { reason: str },
     Dns { host: str, reason: str },
+    /// It leads outside the request's bounds. Nothing was connected to. The reason is a sentence for whoever chose the address.
+    NotAllowed { host: str, reason: str },
     Connect { host: str, reason: str },
     Tls { host: str, reason: str, sent: bool },
     Timeout { host: str, sent: bool },
@@ -57,7 +60,7 @@ pub enum HttpError {
 /// Whether the server may have done what was asked. If not, it is safe to ask again.
 pub fn HttpError.may_have_happened(e: HttpError) -> bool {
     match e {
-        .InvalidUrl { .. } | .InvalidRequest { .. } | .Dns { .. } | .Connect { .. } => false,
+        .InvalidUrl { .. } | .InvalidRequest { .. } | .Dns { .. } | .NotAllowed { .. } | .Connect { .. } => false,
         .Tls { sent, .. } | .Timeout { sent, .. } | .Cut { sent, .. } => sent,
         .TooLarge { .. } | .BadResponse { .. } => true,
     }
@@ -88,7 +91,7 @@ pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResp
     let poller = std.sys.Poll.open() catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false } }
     defer close_poller(mut poller)
     let until = deadline(std.sys.Clock.now(), req.timeout_ms)
-    let fd = dial(url, mut poller, until)?
+    let fd = dial(url, req.bounds, mut poller, until)?
     if url.secure {
         talk_tls(move fd, url, roots, bytes, mut poller, until, mut reply)?
     } else {
@@ -225,8 +228,10 @@ priv fn wait_to_talk(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, writing:
 
 /// Connect to the first of the host's addresses that answers. Each gets an even share of the time that
 /// is left, so one that is silent does not use up the others'.
-priv fn dial(url: Url, mut poller: std.sys.Poller, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll } fails { HttpError } {
+priv fn dial(url: Url, bounds: Bounds, mut poller: std.sys.Poller, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll } fails { HttpError } {
     let all = addresses(url)?
+    // One that is outside spoils them all: a name with a public address and a private one is no accident.
+    for a in all { if refusal(url.host, url.port, a.ip(), bounds) is .Some(reason) { fail .NotAllowed { host: url.host.clone(), reason } } }
     let why: HttpError = .Dns { host: url.host.clone(), reason: "it has no address" }
     for i in 0..all.len() {
         let now = std.sys.Clock.now()

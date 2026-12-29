@@ -489,7 +489,8 @@ priv fn Engine.crossed(mut e: Engine, c: Candidate) -> Crossed needs { Outside }
     let all = e.beside(app)?
     let old: Option<temper_ir.AppIr> = .None
     if e.stores.standing(app)? is .Some(row) && c.was == .Some(row.version) { old = e.other(row) }
-    let crossed = Crossed {}
+    let bounds = e.bounds_for(app.tenant)
+    let crossed = Crossed { notes: out_of_bounds(next, e.edges.overrides, bounds) }
     let wrong: Vec<Issue> = []
     let seen: Vec<str> = []
     for i in next.imports {

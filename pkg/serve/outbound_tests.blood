@@ -1,0 +1,103 @@
+/// Where automatons may reach, over real sockets: a stand-in for a service of this machine hears nothing of an automaton
+/// that calls it, unless whoever runs the node listed it.
+namespace temper_serve
+
+priv const CALLS_NEAR: str = r#"
+@temper.automaton(name: "caller", roles: ["owner"])
+@temper.egress(name: "near", scheme: "http", host: "HOST", port: PORT, path_prefix: "", deadline_ms: 5000, idempotent: true, at_most_once: false)
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Ask moves [ask]")
+@temper.statement("permit itself on Ask moves [got, lost, turned]")
+@temper.statement("permit role(owner) on Ask read *")
+
+pub enum Came { Asked, Got, Lost, Turned }
+
+@derive(temper.Entity)
+pub struct Ask { pub came: Came, pub why: String, pub code: String }
+
+@derive(temper.Transitions)
+impl Ask {
+    @temper.action
+    pub fn ask(path: String) -> Ask {
+        temper.call_egress("near", { method: "GET", path: path, body: "" }, applied: ["got"], failed: ["lost"], unknown: ["lost"], refused: ["turned"])
+        Ask { came: Came.Asked, why: "", code: "" }
+    }
+
+    @temper.action
+    pub fn got(mut self) { if self.came != Came.Asked { fail "no" } self.came = Came.Got }
+
+    @temper.action
+    pub fn lost(mut self) { if self.came != Came.Asked { fail "no" } self.came = Came.Lost }
+
+    @temper.action
+    pub fn turned(mut self, why: String, code: String) {
+        if self.came != Came.Asked { fail "no" }
+        self.came = Came.Turned
+        self.why = why
+        self.code = code
+    }
+}
+"#
+
+priv fn calls_near(host: str, port: u16) -> str { CALLS_NEAR.replace("HOST", host).replace("PORT", "$port") }
+
+/// What the automaton of `tenant` is told of a call to `host`, with this list. The first is the answer to its deploy.
+priv fn call_told(dir: str, tenant: str, list: str, host: str, port: u16) -> Vec<str> needs { Abroad, std.tasks.Tasks } fails { temper_sqldb.StoreError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/allow", list)?
+    converse("$dir/sql", Edges { outbound_allow: "$dir/allow", ..Edges.none() }, temper_modules.RunnerConfig.Disabled, [
+        Line { text: sent("POST /tenants/$tenant/apps", OWNER, calls_near(host, port)), want: "200 OK" }
+        Line { text: sent("POST /tenants/$tenant/apps/caller/Ask/a/ask", OWNER, "{\"path\":\"/admin\"}"), want: "200 OK" }
+        Line { text: sent("GET /tenants/$tenant/apps/caller/Ask/a", OWNER, ""), want: "\"pending_effects\":0" }
+    ])?
+}
+
+test "an automaton's call to this machine is refused and says why, unless it is listed for its tenant" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-outbound")?
+        defer std.r#test.TempDir.close(move dir)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let list = "127.0.0.1:$port oak\n"
+        let (all, seen) = scope {
+            let mock = fork { serve_scripted(listener, [http_reply("200 OK", "application/json", "{}")]) }
+            let all: Vec<Option<Vec<str>>> = []
+            for (tenant, host, at) in [("elm", "127.0.0.1", "one"), ("elm", "localhost", "two"), ("oak", "127.0.0.1", "three")] { all.push((try call_told("${dir.path()}/$at", tenant, list, host, port)).ok()) }
+            (all, std.tasks.Task.join_ok(move mock))
+        }
+        for i in 0..2 {
+            let .Some(heard) = all[i] else { std.test.fail_msg("the node did not run"); return }
+            // Whoever deploys it hears of it then already.
+            assert has(heard[0], ["egress `near`"])
+            assert has(heard[2], ["\"came\":\"Turned\"", "\"code\":\"address_not_allowed\""]) && !heard[2].contains("\"why\":\"\"")
+        }
+        let .Some(heard) = all[2] else { std.test.fail_msg("the node did not run"); return }
+        assert !heard[0].contains("egress `near`") && has(heard[2], ["\"came\":\"Got\""])
+        // Of the three, only the listed one was made.
+        assert seen.len() == 1 && seen[0].target == "/admin"
+    }
+}
+
+test "a webhook to a private address is refused when it is named, and not sent once the address is off the list" {
+    let source = provide { std.sys.Host } { fixture("album")? }
+    let told = provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", source).status == 200
+        for url in ["http://127.0.0.1:9/in", "https://localhost/in", "http://[::ffff:10.0.0.1]/in", "https://100.100.1.1/in", "https://hear.test:22/in"] {
+            std.test.assert_eq(url, hooks(mut a, "POST", "", SIGNER, asks_for(url, "")).status, 400)
+        }
+        a.edges.outbound_allow = "allow"
+        std.sys.write_text("allow", "127.0.0.1 t1\n")?
+        assert hooks(mut a, "POST", "", SIGNER, asks_for("http://127.0.0.1:9/in", "")).status == 200
+        // The list counts as it is when the notice goes.
+        std.sys.write_text("allow", "127.0.0.1 t2\n")?
+        album(mut a, "Memo('m')/App.keep", "{\"text\":\"x\"}")
+        next_tellings(mut a)
+    }
+    assert told.len() == 1
+    provide { std.sys.Host } { assert has(tell_address(told[0], 5_000) ?? "", ["127.0.0.1", "public"]) }
+}

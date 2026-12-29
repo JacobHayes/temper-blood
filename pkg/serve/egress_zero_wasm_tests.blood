@@ -278,7 +278,7 @@ test "non-2xx error_answer scrubs raw and JSON-escaped secrets and truncates UTF
         paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
     let req = temper_modules.WireRequest { method: "DELETE", path: "/sandboxes/s1", headers: [], body: "" }
-    let call = Outbound { app: t1("tl_demo"), effect, site: "http://x", prefix: "", request: req.clone(), keys, signer: .None, deadline_ms: 1 }
+    let call = Outbound { app: t1("tl_demo"), effect, site: "http://x", prefix: "", request: req.clone(), keys, signer: .None, bounds: PUBLIC_ONLY, deadline_ms: 1 }
 
     // Raw secret in 404 body is scrubbed to [redacted].
     let ans404 = error_answer(temper_remote.HttpResponse { status: 404, headers: [], body: bytes("gone for $TL_SECRET!") }, call, req)

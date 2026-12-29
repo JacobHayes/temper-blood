@@ -102,6 +102,10 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 ### Egress, ingress, secrets and modules
 
 - An egress goes to the address it declares, over `http` or `https`. `--egress-override <egress>=http[s]://<host>[:<port>]` sends it elsewhere.
+- What an automaton calls, through an egress or a webhook, has to be on the public internet. Every address that its host has is judged, and the connection is made to one of those, without looking the name up again. This machine, private and link-local ranges, `100.64.0.0/10` (Tailscale's), what clouds tell a machine about itself at, this machine's own public address and the ports of other protocols are refused, also where an IPv6 address has the IPv4 one inside. A redirect is not followed: the answer is handed back.
+- `--outbound-allow <file>` lists what may be reached besides, a line each: `192.168.1.20:8123`, `10.0.0.0/8`, `[fd00::/8]:443` or `home.lan`, and after a space the tenant it is for, or none for all of them. It is read at each call. What `--egress-override` names goes anywhere.
+- A refused call goes to `refused`, or to `failed` if the call names no such move, and tells a move that takes `why` and `code` the reason and `address_not_allowed`. An egress whose address can never be allowed is in the `advisories` of a deploy, and such a webhook is a 400.
+- `temper-blood outbound [--allow <file>] [--tenant <tenant>] <url>` says where a request may be connected to by the same rule, for a program beside the node that sends requests for others.
 - `--wasm-dir <dir>` runs `<dir>/<module>.wasm` with `node tools/wasm_runner.mjs`, a process for each run. That path is relative to where the node starts. `--module-runner-cmd <path>` names another program.
 - `--module-runner-url http://127.0.0.1:<port>/run` uses a runner that stays up: `node tools/wasm_runner.mjs --serve 127.0.0.1:<port> <dir>`.
 - A `RunModule` hands the module its input, and the module's output is what the `applied` move takes its inputs from. A module that fails goes to `failed`.
@@ -588,7 +592,7 @@ The disk sets the pace of a move. A real flush of this drive takes about 4 ms, a
 - Nodes' clocks should agree. One that is more than 5 seconds behind can make moves that the streams of other nodes miss, and it does timers late.
 - A node that can't reach its database when it starts exits. Something has to start it again.
 - TLS is 1.3 only, and the server's certificate has to lead to one of the system's roots. A target that speaks only 1.2 can't be called.
-- An egress goes wherever its automaton says, private addresses included. Whoever may deploy can reach what the node can reach.
+- A neighbour of this machine that has a public address is on the public internet for an egress, also where a firewall lets only the neighbourhood in. This machine's own services are not.
 - Looking up a name can't be cut short. It holds one of the 16 workers for as long as the system takes, and nothing else.
 - Modules run outside the node. `tools/wasm_runner.mjs` gives them no clock, files or network, and needs `node`. A module gets 10 seconds, with the time it waits for its turn, and one that makes calls gets as much more as its slowest egress's `deadline`.
 - If a module's `source_hash` is not the start of its file's BLAKE3, it does not run.

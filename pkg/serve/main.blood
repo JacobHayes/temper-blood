@@ -22,6 +22,7 @@ temper-blood: runs automatons written in Blood
                      [--maker-roles system/<name>/<Record>.<field>=<role>[,<role>]]
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
+                     [--outbound-allow <file>]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
       do the work it left. Each node needs a name of its own, and all of them the same overrides, keys,
@@ -85,6 +86,18 @@ temper-blood: runs automatons written in Blood
       reach every tenant's automatons, and only they, and whoever runs a node for tenants, make automatons of `system`.
       One that is only for some automatons or some moves is no installer's. Where callers need no token, one that names
       no tenant is one.
+
+      What automatons call, through an egress or a webhook, has to be on the public internet. A private address, one of
+      this machine's own and a port of another protocol are refused, whatever name leads there. --outbound-allow names a
+      file of what they may reach besides, a line each: a host's name, an IP address or a range such as 10.0.0.0/8, with
+      :<port> after it or for any port, and after a space the tenant it is for, or none for all. It is read at each call.
+      What --egress-override says is whoever runs the node's own word, and goes anywhere.
+
+  temper-blood outbound [--allow <file>] [--tenant <tenant>] [<url>]
+      Say where a request to the url may be connected to by that rule, as {"addresses":["<ip>"],"listed":<bool>}, or
+      as {"refused":"<why>"} with the status 1. For a program beside the node that sends requests for others: it has
+      to connect to one of these addresses, and not look the name up again. `listed` says that the file has them.
+      With a file and no url, say what is wrong in the file, with the status 1 if anything is.
 
   temper-blood --help
 """
@@ -181,6 +194,7 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
                 if !fits_header(secret) { fail BadArgs { why: "--vault-key $key has a character that can't go in a header" } }
                 s.edges.vault.insert(key, secret)
             },
+            "--outbound-allow" => { s.edges.outbound_allow = value },
             "--vault-file" => { s.vault_file = .Some(value) },
             "--vault-master-key" => {
                 let .Some(key) = master_key(value) else { fail BadArgs { why: "--vault-master-key should be 64 hex digits" } }
@@ -302,6 +316,41 @@ priv fn prove(app: temper_ir.AppIr, keep: Option<str>) -> u8 needs { std.sys.Env
     if broken { 1 } else { 0 }
 }
 
+/// Say where one request may go, for a program that sends it itself.
+priv fn outbound_to(args: Vec<str>) -> u8 needs { std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let (allow, tenant, urls): (str, str, Vec<str>) = ("", "", [])
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] is "--allow" | "--tenant" && i + 1 < args.len() {
+            if args[i] == "--allow" { allow = args[i + 1].clone() } else { tenant = args[i + 1].clone() }
+            i += 1
+        } else { urls.push(args[i].clone()) }
+        i += 1
+    }
+    let only_list = urls.is_empty() && !allow.is_empty()
+    if !only_list && (urls.len() != 1 || urls[0].starts_with("--")) { return complain("outbound takes one url, and may take --allow <file> and --tenant <tenant>") }
+    let list: Vec<temper_remote.Listed> = []
+    if !allow.is_empty() {
+        let read = temper_remote.read_list(std.sys.Fs.read_text(allow) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("cannot read $allow as text") })
+        for why in read.wrong { std.sys.Stdio.eprintln("temper-blood: $allow: $why") }
+        if only_list { return if read.wrong.is_empty() { 0 } else { 1 } }
+        list = read.all
+    }
+    let why = match (try temper_remote.judged(urls[0], temper_remote.Bounds.public_for(list, tenant))) {
+        .Ok(found) => {
+            let (addresses, listed) = ([std.json.encode(a.0) for a in found], found.all({ a => a.1 }))
+            std.sys.Stdio.write_out("{\"addresses\":[${std.text.join(addresses, ",")}],\"listed\":$listed}\n") ?? ()
+            return 0
+        },
+        .Err(.NotAllowed { reason, .. }) => reason.clone(),
+        .Err(.Dns { host, reason }) => "`$host` can't be looked up: $reason",
+        .Err(.InvalidUrl { reason }) => "that is not an address a request can go to: $reason",
+        .Err(e) => "$e",
+    }
+    std.sys.Stdio.write_out("{\"refused\":${std.json.encode(why)}}\n") ?? ()
+    1
+}
+
 /// The first of `names` that is on the PATH.
 priv fn find_program(names: [str]) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let dirs = (std.sys.Env.var_non_empty("PATH") ?? "").split(":")
@@ -405,6 +454,10 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     }
     let compiler = s.compiler()
     let Serve { node, bind, port, edges, wasm_dir, shared, .. } = move s
+    if !edges.outbound_allow.is_empty() {
+        let text = std.sys.Fs.read_text(edges.outbound_allow) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("cannot read ${edges.outbound_allow} as text") }
+        for why in temper_remote.read_list(text).wrong { return complain("${edges.outbound_allow}: $why") }
+    }
     edges.wasm_dir = wasm_dir
     edges.compiler = compiler
     edges.prover = prover
@@ -479,6 +532,7 @@ pub fn main() -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio } {
             let s = read_flags(args.slice(1, args.len())) catch { BadArgs { why } => return complain(why) }
             provide { std.tasks.PoolTasks } { serve(move s) }
         },
+        "outbound" => outbound_to(args.slice(1, args.len())),
         "--help" | "-h" | "help" => {
             std.sys.Stdio.write_out("$HELP\n") ?? ()
             0

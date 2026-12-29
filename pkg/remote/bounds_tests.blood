@@ -1,0 +1,85 @@
+/// Where a request may go: what counts as public, what a list adds, and that no name leads around either.
+namespace temper_remote
+
+priv fn is_listed_public(address: str) -> bool needs { std.test.Asserts } {
+    match (try std.sys.IpAddr.parse(address)) { .Ok(ip) => is_public(plain(words_of(ip))), .Err(_) => { std.test.fail_msg("$address is no address"); false } }
+}
+
+test "only hosts of the public internet are public, however an address is written" {
+    for a in ["0.0.0.0", "10.1.2.3", "100.64.0.1", "100.100.100.200", "100.127.255.255", "127.0.0.1", "127.9.9.9", "168.63.129.16", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+        "192.0.0.192", "192.0.2.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.251", "240.0.0.1", "255.255.255.255",
+        "::", "::1", "::ffff:10.0.0.1", "::ffff:7f00:1", "::ffff:169.254.169.254", "::10.0.0.1", "64:ff9b::10.0.0.1", "64:ff9b::7f00:1", "64:ff9b:1::1", "100::1", "fc00::1", "fd00:ec2::254", "fd7a:115c:a1e0::1",
+        "fe80::1", "fec0::1", "ff02::1", "2001::1", "2001:db8::1", "2002:7f00:1::1", "3fff::1", "4000::1"] {
+        std.test.assert_eq(a, is_listed_public(a), false)
+    }
+    for a in ["1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.1", "100.63.255.255", "100.128.0.1", "126.255.255.255", "128.0.0.1", "168.63.129.17", "169.253.255.255", "172.15.0.1", "172.32.0.1", "192.167.1.1", "192.169.0.1", "223.255.255.255",
+        "::ffff:1.1.1.1", "64:ff9b::1.1.1.1", "2001:200::1", "2001:4860:4860::8888", "2606:4700:4700::1111", "2a00:1450::1", "3ffe::1"] {
+        std.test.assert_eq(a, is_listed_public(a), true)
+    }
+}
+
+/// Whether a request of `tenant` to this address is refused for what it says by itself.
+priv fn is_out(list: str, tenant: str, url: str) -> bool { never_allowed(url, Bounds.public_for(read_list(list).all, tenant)).is_some() }
+
+test "a list adds a host, an address or a range, on one port or any, for one tenant or all" {
+    let list = "# mine\nhome.lan:8123 oak\n192.168.1.20\t# the printer\n10.0.0.0/8:443\n[fd00::/8]:80 elm\nfe80::1\nmail.example.com:25\nlocalhost:3000 oak\n"
+    assert read_list(list).wrong.is_empty() && read_list(list).all.len() == 7
+    for (tenant, url) in [("oak", "http://192.168.1.20/"), ("elm", "http://192.168.1.20:9/"), ("oak", "https://10.200.0.1/"), ("elm", "http://[fd12::1]/"), ("oak", "https://[fe80::1]:99/"), ("oak", "http://MAIL.example.com:25/"), ("oak", "http://localhost:3000/"), ("oak", "http://home.lan:8123/"), ("oak", "http://[::ffff:192.168.1.20]/")] {
+        std.test.assert_eq("$tenant $url", is_out(list, tenant, url), false)
+    }
+    for (tenant, url) in [("oak", "http://192.168.1.21/"), ("oak", "http://10.200.0.1/"), ("oak", "http://[fd12::1]/"), ("elm", "http://[fd12::1]:81/"), ("elm", "http://localhost:3000/"), ("oak", "http://127.0.0.1:3000/")] {
+        std.test.assert_eq("$tenant $url", is_out(list, tenant, url), true)
+    }
+    assert is_out("10.0.0.0/8:443", "oak", "http://mail.example.com:25/") && !is_out("", "oak", "http://mail.example.com:8080/")
+    let bad = read_list("10.0.0.0/33\nhome.lan:0\nhome.lan oak elm\n[::1\n10.0.0.1:80:80\n192.168.1.1/a\nfine.lan\n")
+    assert bad.wrong.len() == 6 && bad.all.len() == 1
+}
+
+test "a name that leads to a private address, or to a public one and a private one, is not connected to" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Memory } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = port_of(listener)
+        std.sys.DnsTable.set("near.test", ["127.0.0.1"])
+        std.sys.DnsTable.set("both.test", ["1.1.1.1", "::ffff:127.0.0.1"])
+        for host in ["near.test", "both.test", "localhost", "127.0.0.1", "[::ffff:7f00:1]"] {
+            let got = try send_http(HttpRequest { bounds: .Public { but: [] }, ..request("GET", "http://$host:$port/") })
+            std.test.assert_eq(host, outcome(got), "NotAllowed")
+            if got is .Err(e) { assert !e.may_have_happened() }
+            std.test.assert_eq(host, outcome(try send_http(HttpRequest { bounds: .Public { but: [] }, ..request("GET", "https://$host:$port/") })), "NotAllowed")
+        }
+        let poller = std.sys.Poll.open()?
+        defer close_poller(mut poller)
+        assert !wait_for(mut poller, listener.borrow(), std.sys.Interest.of(.Readable), deadline(std.sys.Clock.now(), 50))?
+    }
+}
+
+test "a name that leads elsewhere the next time is connected to where it was judged, and is judged anew" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, std.sys.Dns.Memory } {
+        // Two servers of this machine, of which one is listed.
+        let listed = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 2]), 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listed)
+        let port = port_of(listed)
+        let bounds = Bounds.public_for(read_list("127.0.0.2:$port").all, "oak")
+        provide { TurningDns } {
+            std.sys.DnsTable.set("turns.test", ["127.0.0.2"])
+            let acts: Vec<Act> = [.Answer { pieces: ["HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/\r\nContent-Length: 0\r\n\r\n"] }]
+            let (got, asked) = scope {
+                let server = fork { act_out(listed, acts) }
+                let got = [outcome(try send_http(HttpRequest { bounds: bounds.clone(), ..request("GET", "http://turns.test:$port/") })) for _ in 0..2]
+                (got, std.tasks.Task.join_ok(move server))
+            }
+            // The redirect is handed back, and nobody went where it points.
+            assert got == ["302 ", "NotAllowed"] && asked.len() == 1
+        }
+    }
+}
+
+/// A name server that says another address each time after the first.
+priv layer TurningDns: std.sys.Dns needs { std.sys.DnsTable } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        let said = std.sys.DnsTable.lookup(host)?
+        std.sys.DnsTable.set(host, ["127.0.0.1"])
+        said
+    }
+}

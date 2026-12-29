@@ -64,6 +64,12 @@ A timer, a message to another record and the answer to an effect are done as the
 - For work that must go on whoever leaves, permit the automaton itself rather than a role.
 - To show that a firing was refused, name a move for it: `@temper.timer(name: "t", action: "run", refused: "missed")` with `permit itself on <Record> moves [missed]`. `missed` is made by the app when `run` was refused, and can count it or set a status. Give it `why: String` and `code: String` to keep the reason on the record. No second timer is needed.
 
+## Calls out of the server
+
+- An egress or a webhook reaches the public internet alone. An address of the server itself or of a private network (`localhost`, `10.x`, `192.168.x`, a name of the LAN) and a port of another protocol are refused, whatever name leads there, unless whoever runs the server listed it. The deploy's `advisories` say so where the address shows it. Tell the person which address the app needs; no change of the source gets around it.
+- A refused call makes the move that `refused` names. Give it `why: String` and `code: String` to keep the reason on the record: `address_not_allowed` is this one.
+- Another app's pages, records and hooks are not reached by calling the server. Send it a message instead.
+
 ## Secrets
 
 - A secret is named in the source (`@temper.secret("api_key")`) and set outside it. The source never sees its value; it only names which egress or ingress uses it.

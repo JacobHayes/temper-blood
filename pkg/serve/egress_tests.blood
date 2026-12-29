@@ -261,7 +261,7 @@ priv fn heard_from(body: Vec<u8>, header: str = "") -> Option<str> {
     let effect = temper_sqldb.Effect {
         record: "Parcel", id: "p1", seq: 1, n: 0, kind: .RunModule, target: "", target_record: "", target_id: "", move_name: "", inputs: "{}", paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
     }
-    let call = Outbound { app: t1("parcels"), effect, site: "http://x", prefix: "", request: plain, keys, signer: .None, deadline_ms: 1 }
+    let call = Outbound { app: t1("parcels"), effect, site: "http://x", prefix: "", request: plain, keys, signer: .None, bounds: PUBLIC_ONLY, deadline_ms: 1 }
     without_keys(temper_remote.HttpResponse { status: 200, headers: [temper_remote.Header { name: "X-Said", value: header.clone() }], body: body.clone() }, call, signed)
 }
 

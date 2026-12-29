@@ -187,6 +187,7 @@ priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_
         body,
         timeout_ms: time,
         max_response_bytes: BODY_MAX,
+        bounds: call.bounds.clone(),
     })?
 }
 
@@ -196,7 +197,11 @@ priv const ERROR_BODY_MAX: u64 = 1_024
 /// Have the request signed if its egress wants that, send it, and say what came of it.
 priv fn make_call(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
     let (request, until_ms) = signed_request(runner, call, end_ms) catch { Unsigned { outcome, why } => return ended(call, outcome, "{}", .Some(why)) }
-    let answer = send_through(call, request, until_ms) catch { e => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")) }
+    let answer = send_through(call, request, until_ms) catch {
+        // The move that hears of it is told why, as of a message that another automaton refused.
+        temper_remote.HttpError.NotAllowed { reason, .. } => return ended(call, .Refused, why_json(reason, "address_not_allowed"), .Some(reason.clone())),
+        e => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")),
+    }
     // Any other status is the egress's word that it did not do what was asked.
     if answer.status < 200 || answer.status >= 300 {
         return ended(call, .Failed, error_answer(answer, call, request), .None)

@@ -17,7 +17,7 @@ pub enum HookWork { List, Add { ask: HookAsk }, Drop { id: str } }
 
 /// One request to an address, for a worker to make. It holds a signature and no key.
 @derive(Eq, Show)
-pub struct Telling { pub app: temper_sqldb.Address, pub notice: temper_sqldb.Notice, pub signature: str, pub event_id: str, pub body: str }
+pub struct Telling { pub app: temper_sqldb.Address, pub notice: temper_sqldb.Notice, pub signature: str, pub event_id: str, pub body: str, pub bounds: temper_remote.Bounds }
 
 /// The one name of a notice, the same however often it is sent.
 fn Telling.name(t: Telling) -> str { "${t.app.text()}/${t.notice.hook.id}/${t.event_id}" }
@@ -75,6 +75,7 @@ priv fn Engine.webhooks_once(mut e: Engine, app: temper_sqldb.Address, caller: C
         .Add { ask } => {
             if !is_hook_url(ask.url) { return bad_option("url", "`url` should be http[s]://<host>[:<port>]/<path>") }
             if e.keys_of(app, its)?.get_view(ask.secret_key).is_none() { return bad_option("secret_key", "`secret_key` should name a key in this server's vault") }
+            if temper_remote.never_allowed(ask.url, e.bounds_for(app.tenant)) is .Some(why) { return bad_option("url", why) }
             let now = e.now()
             let who = e.granted(i, caller, now)?
             for name in ask.records {
@@ -110,6 +111,7 @@ fn Engine.claim_notices(mut e: Engine, app: temper_sqldb.Address, its: temper_ad
     let taken = e.stores.claim_notices(app, its, now.to_i64(), NOTICE_MS + CLAIM_MARGIN_MS)?
     if taken.is_empty() { return false }
     let keys = e.keys_of(app, its)?
+    let bounds = e.bounds_for(app.tenant)
     for n in taken {
         let h = n.about
         let caller: Caller = std.json.decode(n.hook.asked_by) catch { std.json.Bad { .. } => fail temper_sqldb.StoreError.Corrupt { what: "who asked for a webhook" } }
@@ -122,7 +124,7 @@ fn Engine.claim_notices(mut e: Engine, app: temper_sqldb.Address, its: temper_ad
         let .Some(shown) = shown_move(its.app, h, who, now) else { e.stores.told(app, its, n, .None)?; continue }
         let event_id: str = hex_sha256(std.bytes.of_str("${app.text()}/${h.record}/${h.id} ${h.seq}"))[0..32].clone()
         let body = "{\"event_id\":\"$event_id\",${shown[1..shown.len()]}"
-        let telling = Telling { app: app.clone(), notice: n.clone(), signature: "", event_id, body }
+        let telling = Telling { app: app.clone(), notice: n.clone(), signature: "", event_id, body, bounds: bounds.clone() }
         let .Some(secret) = keys.get_view(n.hook.secret_key).and_then({ move held => key_for(held.to_owned(), ["webhooks"]) }) else {
             e.not_told(its, telling, "`${n.hook.secret_key}` is not in this node's vault")?
             continue
@@ -183,6 +185,7 @@ fn tell_address(t: Telling, time_ms: u64) -> Option<str> needs { Abroad } {
         body: std.bytes.of_str(t.body),
         timeout_ms: time_ms,
         max_response_bytes: BODY_MAX,
-    }) catch { e => return .Some("it could not be asked: $e") }
+        bounds: t.bounds.clone(),
+    }) catch { temper_remote.HttpError.NotAllowed { reason, .. } => return .Some(reason.clone()), e => return .Some("it could not be asked: $e") }
     if answer.status >= 200 && answer.status < 300 { .None } else { .Some("it answered ${answer.status}") }
 }
