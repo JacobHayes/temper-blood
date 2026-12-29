@@ -107,8 +107,96 @@ test "a page of the automaton is its index, and a missing file is missing" {
         assert asset.status == 200 && asset.body == ['1'] && asset.headers == [("Cache-Control", "public, max-age=31536000, immutable")]
         for page in ["", "index.html", "games/a/b"] {
             let answer = ui_file(ui, page)
-            assert answer.status == 200 && answer.body == std.bytes.of_str("<p>") && answer.headers == [("Cache-Control", "no-cache")]
+            assert answer.status == 200 && answer.body == std.bytes.of_str("<p>") && answer.headers.contains(("Cache-Control", "no-cache"))
         }
         for missing in ["assets/x-2.js", "../secret.txt", "%2e%2e/secret.txt", "secret.txt"] { assert ui_file(ui, missing).status == 404 }
     }
+}
+
+/// What a header of an answer says, or nothing.
+priv fn header_said(a: Answer, name: str) -> str { if a.headers.find({ h => h.0 == name }) is .Some((_, value)) { value } else { "" } }
+
+test "a text file's packed copy is sent to a browser that reads gzip, and to no other" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("gateway")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let ui = dir.path()
+        std.sys.Fs.make_dir_all("$ui/assets")?
+        let page = std.bytes.of_str("<p>page</p>")
+        let packed = std.compress.gzip.compress(page)
+        for (name, bytes) in [("index.html", page.clone()), ("index.html.gz", packed.clone()), ("assets/a-1.js", page.clone()), ("assets/a-1.js.gz", packed.clone()), ("bare.css", page.clone()), ("x.png", page.clone()), ("x.png.gz", packed.clone())] {
+            std.sys.Fs.write_atomic("$ui/$name", bytes)?
+        }
+        for name in ["index.html", "assets/a-1.js", "deep/link"] {
+            let small = ui_file(ui, name, true)
+            assert small.status == 200 && small.body == packed && small.kind == ui_file(ui, name).kind
+            assert header_said(small, "Content-Encoding") == "gzip" && header_said(small, "Vary") == "Accept-Encoding"
+            let back: Vec<u8> = []
+            let _ = std.compress.gzip.decompress_into(small.body, 1_000, mut back)?
+            assert back == page
+            let plain = ui_file(ui, name, false)
+            assert plain.body == page && header_said(plain, "Content-Encoding") == "" && header_said(plain, "Cache-Control") == header_said(small, "Cache-Control")
+        }
+        // A file with no packed copy, and one that is no text, go as they are.
+        for name in ["bare.css", "x.png"] { assert ui_file(ui, name, true).body == page && header_said(ui_file(ui, name, true), "Content-Encoding") == "" }
+    }
+}
+
+test "a file that may change is not sent again to a browser that holds it, and one that never changes has no tag" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("gateway")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let ui = dir.path()
+        std.sys.Fs.make_dir_all("$ui/assets")?
+        for (name, text) in [("index.html", "<p>one</p>"), ("assets/a-1.js", "1")] { std.sys.Fs.write_atomic("$ui/$name", std.bytes.of_str(text))? }
+        let first = ui_file(ui, "")
+        let tag = header_said(first, "ETag")
+        assert !tag.is_empty() && header_said(ui_file(ui, "assets/a-1.js"), "ETag") == ""
+        for held in [tag.clone(), "W/$tag", "\"other\", $tag", "*"] {
+            let again = first.fitted(Wants { has: .Some(held.clone()) })
+            assert again.status == 304 && again.body.is_empty() && header_said(again, "ETag") == tag && header_said(again, "Cache-Control") == "no-cache"
+        }
+        assert first.fitted(Wants { has: .Some("\"other\"") }) == first && first.fitted(Wants {}) == first
+        // Once the file is another, the tag is too, and it is sent.
+        std.sys.Fs.write_atomic("$ui/index.html", std.bytes.of_str("<p>two</p>"))?
+        let second = ui_file(ui, "")
+        assert header_said(second, "ETag") != tag && second.fitted(Wants { has: .Some(tag.clone()) }).status == 200
+        let sent = std.bytes.Bytes.new()
+        write_answer(mut sent, first.fitted(Wants { has: .Some(tag) }), true)
+        assert !std.text.from_utf8_lossy(sent.view_of()).contains("Content-Length")
+    }
+}
+
+test "a long answer of text is packed for whoever reads gzip, and anything else is left as it is" {
+    let long = std.bytes.of_str(std.text.join(["{\"name\":\"a record\"}" for _ in 0u64..200], ","))
+    let page = Answer { status: 200, kind: "text/html; charset=utf-8", headers: [("Cache-Control", "no-store")], body: long.clone() }
+    let small = page.fitted(Wants { gzip: true })
+    assert small.status == 200 && small.kind == page.kind && small.body.len() < long.len() / 2
+    assert header_said(small, "Content-Encoding") == "gzip" && header_said(small, "Vary") == "Accept-Encoding" && header_said(small, "Cache-Control") == "no-store"
+    let back: Vec<u8> = []
+    let _ = std.compress.gzip.decompress_into(small.body, 1_000_000, mut back)?
+    assert back == long
+    assert Answer.json(200, std.text.from_utf8_lossy(long)).fitted(Wants { gzip: true }).body.len() < long.len() / 2
+    // Not for one who did not ask, nor what is short, packed already, no text, or no 200.
+    assert page.fitted(Wants {}) == page
+    let short = Answer.json(200, "{\"ok\":true}")
+    assert short.fitted(Wants { gzip: true }) == short
+    let picture = Answer { kind: "image/png", ..page.clone() }
+    assert picture.fitted(Wants { gzip: true }) == picture
+    assert small.fitted(Wants { gzip: true }) == small
+    let refusal = Answer { status: 422, ..page.clone() }
+    assert refusal.fitted(Wants { gzip: true }) == refusal
+    // A packed copy has a tag of its own, and a browser that holds either is not sent it again.
+    let tagged = Answer { headers: [("ETag", "\"abc\"")], ..page.clone() }
+    let its = header_said(tagged.fitted(Wants { gzip: true }), "ETag")
+    assert its != "\"abc\"" && tagged.fitted(Wants { gzip: true, has: .Some(its) }).status == 304
+}
+
+test "a request says whether it reads gzip" {
+    for (list, reads) in [("gzip", true), ("br, GZIP;q=0.8", true), ("deflate, br", false), ("gzip;q=0", false), ("identity", false)] {
+        let .Whole { request, .. } = parsed("GET / HTTP/1.1\r\nHost: a\r\nAccept-Encoding: $list\r\n\r\n") else { std.test.fail_msg("not read: $list"); continue }
+        assert request.wants().gzip == reads
+    }
+    let .Whole { request, .. } = parsed("GET / HTTP/1.1\r\nHost: a\r\nIf-None-Match: \"t\"\r\n\r\n") else { std.test.fail_msg("not read"); return }
+    assert request.wants() == Wants { has: .Some("\"t\"") }
 }

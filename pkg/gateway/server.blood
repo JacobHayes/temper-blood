@@ -102,6 +102,8 @@ priv linear struct Conn {
     is_socket: bool,
     /// Its request waits for Temper.
     waiting: bool,
+    /// How the request it sent last takes its answer.
+    wants: Wants = Wants {},
     /// Close it once everything is sent.
     last: bool,
     /// It has been told goodbye. Close it once its browser hangs up, or then at the latest.
@@ -418,6 +420,7 @@ priv fn Gateway.hear(mut g: Gateway, i: u64) needs { Loop } {
             .Bad { answer } => g.conns[i].answer(answer, false),
             .Whole { request, used } => {
                 g.conns[i].received.consume(used)
+                g.conns[i].wants = request.wants()
                 g.route(i, request)
             },
         }
@@ -425,7 +428,7 @@ priv fn Gateway.hear(mut g: Gateway, i: u64) needs { Loop } {
 }
 
 priv fn Conn.answer(mut c: Conn, a: Answer, keep_alive: bool) needs { std.sys.Clock } {
-    write_answer(mut c.sending, a, keep_alive)
+    write_answer(mut c.sending, a.fitted(c.wants), keep_alive)
     c.waiting = false
     // The answer may have taken longer than a connection may be quiet, and it has yet to leave.
     c.active_ms = elapsed_ms()
@@ -478,7 +481,7 @@ priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { 
     let .Some(dir) = g.ui_dir(parts[2]) else { return not_found() }
     // Without the slash the page's own links would lead beside its files and not to them.
     if parts.len() == 4 { return Answer.redirect(301, if r.query.is_empty() { "${r.path}/" } else { "${r.path}/?${r.query}" }) }
-    ui_file(dir, std.text.join(parts.slice(4, parts.len()), "/"))
+    ui_file(dir, std.text.join(parts.slice(4, parts.len()), "/"), r.wants().gzip)
 }
 
 // ---- Boards

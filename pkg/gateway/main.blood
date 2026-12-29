@@ -18,6 +18,9 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       Serve each automaton's built UI at /apps/<name>/ui/, sign guests in at POST /apps/<name>/auth/guest,
       and keep browsers up to date over WebSockets at /apps/<name>/ws/<Record>/<id>?token=<token>.
       --app names an automaton. It and --ui may be given more than once, and / leads to the first UI.
+      A browser that reads gzip is sent a text file's packed copy if the build left one beside it (<file>.gz),
+      and any other text answer of 1 KiB or more, a page or JSON from Temper too, is packed as it goes out.
+      A file outside assets/ carries an ETag, and a browser that still holds it gets a 304.
 
       A socket follows the record in its path, and up to 8 more that it asks for with SUBSCRIBE. It is shown
       each one by a read with its own token, and then sent the record's moves as --reader-subject may read

@@ -118,6 +118,54 @@ priv fn bad(status: u64, why: str) -> Parsed { .Bad { answer: Answer.refuse(stat
 @derive(Eq, Show)
 pub struct Answer { pub status: u64, pub kind: str, pub headers: Vec<(str, str)> = [], pub body: Vec<u8> }
 
+/// What a request says of the answer it would take: whether it reads gzip, and the tags of the copies it holds.
+@derive(Eq, Show)
+pub struct Wants { pub gzip: bool = false, pub has: Option<str> = .None }
+
+pub fn Request.wants(r: Request) -> Wants {
+    Wants { gzip: r.header("Accept-Encoding") is .Some(list) && list.split(",").any({ one => is_gzip(one) }), has: r.header("If-None-Match") }
+}
+
+/// Whether one word of `Accept-Encoding` asks for gzip, and not with a weight of nothing.
+priv fn is_gzip(one: str) -> bool {
+    let parts = one.split(";")
+    is_same(parts[0].trim(), "gzip") && !(parts.len() > 1 && parts[1].replace(" ", "") is "q=0" | "q=0.0" | "q=0.00" | "q=0.000")
+}
+
+/// An answer shorter than this is sent as it is: gzip would save next to nothing of it.
+priv const GZIP_MIN: u64 = 1_024
+
+/// Whether what is of this type gets smaller under gzip. Pictures and the like are packed already.
+pub fn is_text(kind: str) -> bool { kind.starts_with("text/") || ["json", "javascript", "xml", "wasm"].any({ word => kind.contains(word) }) }
+
+/// The tag of an answer's bytes, for `ETag`.
+pub fn tag_of(body: [u8]) -> str { "\"${std.enc.hex_str(std.crypto.sha256(body)[0..8])}\"" }
+
+/// A tag as it is compared: without the mark of a weak one, and without that of a copy this gateway packed itself.
+priv fn bare_tag(tag: str) -> str {
+    let t: str = tag.trim().clone()
+    if t.starts_with("W/") { t = t[2..t.len()].clone() }
+    t.replace("-gz\"", "\"")
+}
+
+/// The answer as whoever asked takes it. One they hold already is not sent again, and one that is text is packed
+/// with gzip for a browser that reads it. Only a 200 is touched.
+pub fn Answer.fitted(a: Answer, w: Wants) -> Answer {
+    if a.status != 200 { return a.clone() }
+    let tag = a.headers.find({ h => is_same(h.0, "ETag") })
+    if tag is .Some((_, mine)) && w.has is .Some(theirs) && (theirs.trim() == "*" || theirs.split(",").any({ one => bare_tag(one) == bare_tag(mine) })) {
+        return Answer { status: 304, kind: a.kind.clone(), headers: [h.clone() for h in a.headers if !is_same(h.0, "Content-Encoding")], body: [] }
+    }
+    if !w.gzip || a.body.len() < GZIP_MIN || !is_text(a.kind) || a.headers.any({ h => is_same(h.0, "Content-Encoding") }) { return a.clone() }
+    let packed = std.compress.gzip.compress(a.body)
+    if packed.len() >= a.body.len() { return a.clone() }
+    // A packed copy is another one to a cache, so its tag says so.
+    let headers: Vec<(str, str)> = [if is_same(h.0, "ETag") { (h.0.clone(), "${h.1[0..h.1.len() - 1]}-gz\"") } else { h.clone() } for h in a.headers]
+    headers.push(("Content-Encoding", "gzip"))
+    headers.push(("Vary", "Accept-Encoding"))
+    Answer { status: 200, kind: a.kind.clone(), headers, body: packed }
+}
+
 pub fn Answer.text(status: u64, text: str) -> Answer { Answer { status, kind: "text/plain; charset=utf-8", body: std.bytes.of_str(text) } }
 
 pub fn Answer.json(status: u64, text: str) -> Answer {
@@ -130,7 +178,10 @@ pub fn Answer.redirect(status: u64, to: str) -> Answer { Answer { headers: [("Lo
 
 /// The answer as bytes to send.
 pub fn write_answer(mut out: std.bytes.Bytes, a: Answer, keep_alive: bool) {
-    out.push_str("HTTP/1.1 ${a.status} ${phrase(a.status)}\r\nContent-Type: ${a.kind}\r\nContent-Length: ${a.body.len()}\r\nX-Content-Type-Options: nosniff\r\n")
+    out.push_str("HTTP/1.1 ${a.status} ${phrase(a.status)}\r\nContent-Type: ${a.kind}\r\n")
+    // A 304 has no body, and a length there would be read as that of the copy the browser holds.
+    if a.status != 304 { out.push_str("Content-Length: ${a.body.len()}\r\n") }
+    out.push_str("X-Content-Type-Options: nosniff\r\n")
     for (name, value) in a.headers { out.push_str("$name: $value\r\n") }
     if !keep_alive { out.push_str("Connection: close\r\n") }
     out.push_str("\r\n")
@@ -142,6 +193,7 @@ priv fn phrase(status: u64) -> str {
         200 => "OK",
         301 => "Moved Permanently",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
