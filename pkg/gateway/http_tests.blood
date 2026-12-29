@@ -109,6 +109,9 @@ test "a page of the automaton is its index, and a missing file is missing" {
             let answer = ui_file(ui, page)
             assert answer.status == 200 && answer.body == std.bytes.of_str("<p>") && answer.headers.contains(("Cache-Control", "no-cache"))
         }
+        // An index that may be kept is shown without asking, under every address that it stands for, and nothing else is.
+        for page in ["", "index.html", "games/a/b"] { assert header_said(ui_file(ui, page, false, 60), "Cache-Control") == "private, max-age=60" && !header_said(ui_file(ui, page, false, 60), "ETag").is_empty() }
+        assert ui_file(ui, "assets/x-1.js", false, 60).headers == asset.headers
         // Beside a UI a name with no file is one of its pages. Under /.well-known/ it is nothing.
         assert known_file(ui, "assets/x-1.js").body == asset.body
         for missing in ["", "somewhere", "../secret.txt", "%2e%2e/secret.txt"] { assert known_file(ui, missing).status == 404 }

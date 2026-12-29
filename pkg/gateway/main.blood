@@ -5,7 +5,7 @@ priv const HELP: str = """
 temper-blood-gateway: puts the automatons of a Temper in front of browsers
 
   temper-blood-gateway serve --temper <url> --issuer <url> --app <name>=<tenant>/<name at Temper>
-                             [--listen 127.0.0.1:8790] [--ui <name>=<dir>]
+                             [--listen 127.0.0.1:8790] [--ui <name>=<dir>] [--ui-keep-secs 0]
                              [--audience records] [--kid k1] [--reader-subject temper-gateway]
                              [--key-hex <64 hex digits>] [--pubkey-out <file>] [--print-pubkey]
                              [--well-known <name>=<JSON object>] [--well-known-dir <dir>]
@@ -24,6 +24,9 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       A browser that reads gzip is sent a text file's packed copy if the build left one beside it (<file>.gz),
       and any other text answer of 1 KiB or more, a page or JSON from Temper too, is packed as it goes out.
       A file outside assets/ carries an ETag, and a browser that still holds it gets a 304.
+      With --ui-keep-secs a browser shows the index.html it has for that long without asking first, so a UI opens at
+      once and without a network. Such a UI has to look for a newer one itself, with a fetch of its own address that asks
+      for no-cache, which puts what comes in the place of the old one.
 
       A socket follows the record in its path, and up to 8 more that it asks for with SUBSCRIBE. It is shown
       each one by a read with its own token, and then sent the record's moves as --reader-subject may read

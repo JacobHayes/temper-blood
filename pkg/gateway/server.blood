@@ -490,7 +490,7 @@ priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { 
     let .Some(dir) = g.ui_dir(parts[2]) else { return not_found() }
     // Without the slash the page's own links would lead beside its files and not to them.
     if parts.len() == 4 { return Answer.redirect(301, if r.query.is_empty() { "${r.path}/" } else { "${r.path}/?${r.query}" }) }
-    ui_file(dir, std.text.join(parts.slice(4, parts.len()), "/"), r.wants().gzip)
+    ui_file(dir, std.text.join(parts.slice(4, parts.len()), "/"), r.wants().gzip, g.config.ui_keep_secs)
 }
 
 /// What this address says of itself, and that it holds the key it names if it is given a nonce. It asks nobody.

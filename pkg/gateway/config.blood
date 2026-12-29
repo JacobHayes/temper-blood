@@ -14,6 +14,8 @@ pub struct Config {
     pub apps: Vec<Named> = [],
     /// The directory of each automaton's built UI.
     pub uis: Vec<Named> = [],
+    /// How long a browser may show the page of a UI that it has, before it asks whether there is a newer one.
+    pub ui_keep_secs: u64 = 0,
     pub realm: Realm = Realm { issuer: "", audience: "records", kid: "k1" },
     pub key_hex: Option<str> = .None,
     pub pubkey_out: Option<str> = .None,
@@ -95,6 +97,7 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
                 c.descriptors.push(Descriptor { name, says })
             },
             "--well-known-dir" => { c.well_known = .Some(value) },
+            "--ui-keep-secs" => { c.ui_keep_secs = number_in(flag, value)? },
             "--issuer" => { c.realm.issuer = value },
             "--audience" => { c.realm.audience = value },
             "--kid" => { c.realm.kid = value },
