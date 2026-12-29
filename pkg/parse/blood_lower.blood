@@ -34,6 +34,8 @@ The MCP tool `construction_manual` has a whole app and every part."
 
 priv struct BLower {
     priv pool: temper_ir.ExprPool,
+    /// Where the statement that is being lowered began, for what has no place of its own.
+    priv near: Pos = Pos { line: 1, col: 1 },
     priv depths: Vec<u64> = [],
     priv enums: Map<str, BEnumDef>,
     priv aliases: Map<str, BTypeAliasDef>,
@@ -1174,6 +1176,8 @@ priv fn bl_lower_entity(
                 )
                 let is_act = bl_has_attr2(m.attrs, "temper", "action")
                 if !is_rule && !is_first_m && !is_act {
+                    // It would change the record and is no move: nobody could ever make it.
+                    if m.receiver is .Some(.MutSelf) && m.attrs.is_empty() { fail wrong(m.pos, "`${m.name}` takes `mut self` and has no `@temper.action` on the line above it, so it would be no move. Put `@temper.action` there, or take `self` if it only reads the record") }
                     entity_helpers.insert(m.name.clone(), m.clone())
                 } else {
                     if bl_has_attr2(m.attrs, "temper", "predicate") {
@@ -1827,6 +1831,7 @@ priv fn bl_lower_first_move(
                 let t_ch: Vec<temper_ir.ChildWrite> = []
                 let t_sp: Vec<temper_ir.SpawnWrite> = []
                 let t_pu = BParamUpdates {}
+                l.near = pos
                 bl_collect_branch_assigns(mut l, then_block, eff_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut t_sp, mut t_pu, mut callback_moves)?
                 let e_st: Option<temper_ir.ExprId> = .None
                 let e_f = Map.new<str, temper_ir.ExprId>()
@@ -2103,6 +2108,7 @@ priv fn bl_lower_action_stmts(
                     let then_children: Vec<temper_ir.ChildWrite> = []
                     let then_spawns: Vec<temper_ir.SpawnWrite> = []
                     let then_pu = BParamUpdates {}
+                    l.near = pos
                     bl_collect_branch_assigns(mut l, then_block, env, mut then_st, mut then_fields, mut then_order, mut then_follow, mut then_children, mut then_spawns, mut then_pu, mut callback_moves)?
 
                     let else_st: Option<temper_ir.ExprId> = .None
@@ -2169,6 +2175,7 @@ priv fn bl_lower_action_stmts(
                             let arm_spawns: Vec<temper_ir.SpawnWrite> = []
                             let arm_pu = BParamUpdates {}
                             if arm.body is .Block(blk) {
+                                l.near = pos
                                 bl_collect_branch_assigns(mut l, blk, env, mut arm_st, mut arm_fields, mut arm_order, mut arm_follow, mut arm_children, mut arm_spawns, mut arm_pu, mut callback_moves)?
                             }
                             if arm_st is .Some(st_id) {
@@ -2285,7 +2292,8 @@ priv fn bl_collect_branch_assigns(
     let local_env = env.clone()
     let branch_stmts = blk.stmts.clone()
     if blk.tail_expr is .Some(te) {
-        branch_stmts.push(bl_tail_expr_to_stmt(te, Pos { line: 1, col: 1 }))
+        // What a block ends with has no place of its own, so it is said to be where its block began.
+        branch_stmts.push(bl_tail_expr_to_stmt(te, l.near))
     }
     for stmt in branch_stmts {
         match stmt {
@@ -2327,6 +2335,7 @@ priv fn bl_collect_branch_assigns(
                 let t_ch: Vec<temper_ir.ChildWrite> = []
                 let t_sp: Vec<temper_ir.SpawnWrite> = []
                 let t_pu = BParamUpdates {}
+                l.near = pos
                 bl_collect_branch_assigns(mut l, then_block, local_env, mut t_st, mut t_f, mut t_o, mut t_fol, mut t_ch, mut t_sp, mut t_pu, mut callback_moves)?
                 let e_st: Option<temper_ir.ExprId> = .None
                 let e_f = Map.new<str, temper_ir.ExprId>()
@@ -2400,7 +2409,7 @@ priv fn bl_collect_else_assigns(
     match eb {
         .Block(blk) => bl_collect_branch_assigns(mut l, blk, env, mut st, mut fields, mut order, mut follow, mut children, mut spawns, mut param_updates, mut callback_moves)?,
         .If { cond, then_block, else_branch } => {
-            let pos = Pos { line: 1, col: 1 }
+            let pos = l.near
             let cond_id = bl_lower_expr(mut l, cond, env, pos)?
             let t_st: Option<temper_ir.ExprId> = .None
             let t_f = Map.new<str, temper_ir.ExprId>()
@@ -2471,6 +2480,9 @@ priv fn bl_expr_as_name_list(e: BExpr, pos: Pos) -> Vec<str> fails { ParseError 
     }
 }
 
+/// What whoever gives a timer a wait that is worked out is told.
+priv const NO_FIXED_WAIT: str = "a timer's wait here is a number that is written out, like `seconds(30)` or `minutes(5) * 2`. For a wait that the record gives, say so where the timer is declared, `@temper.timer(name: \"t\", action: \"m\", wait_from_record: \"self.wait\")`, and arm it with `temper.arm_timer(\"t\")` alone"
+
 priv fn bl_eval_const_i64(e: BExpr, pos: Pos) -> i64 fails { ParseError } {
     match e {
         .IntLit(n) => n,
@@ -2483,7 +2495,7 @@ priv fn bl_eval_const_i64(e: BExpr, pos: Pos) -> i64 fails { ParseError } {
                 .Sub => a - b,
                 .Mul => a * b,
                 .Div => if b == 0 { fail wrong(pos, "division by zero") } else { a / b },
-                _ => fail wrong(pos, "expected constant integer duration"),
+                _ => fail wrong(pos, NO_FIXED_WAIT),
             }
         },
         .Call { callee: .Ident(fname), args } => {
@@ -2495,10 +2507,10 @@ priv fn bl_eval_const_i64(e: BExpr, pos: Pos) -> i64 fails { ParseError } {
                 "minutes" => v * 60_000,
                 "hours" => v * 3_600_000,
                 "days" => v * 86_400_000,
-                _ => fail wrong(pos, "expected constant integer duration, got `$fname`"),
+                _ => fail wrong(pos, NO_FIXED_WAIT),
             }
         },
-        _ => fail wrong(pos, "expected constant integer duration"),
+        _ => fail wrong(pos, NO_FIXED_WAIT),
     }
 }
 
@@ -3285,7 +3297,10 @@ priv fn bl_lower_action_follow(
     let cancel_timer_opt: Option<str> = .None
 
     if bl_find_attr2(m.attrs, "temper", "action") is .Some(aa) {
-        if battr_named(aa, "timer_after_ms") is .Some(v) { timer_ms = bval_as_int(v) }
+        if battr_named(aa, "timer_after_ms") is .Some(v) {
+            timer_ms = bval_as_int(v)
+            if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
+        }
         if battr_named(aa, "timer_action") is .Some(v) { timer_action = bval_as_name(v) }
         if battr_named(aa, "timer") is .Some(v) { timer_name_opt = bval_as_name(v) }
         if battr_named(aa, "cancel_timer") is .Some(v) { cancel_timer_opt = bval_as_name(v) }
@@ -3293,8 +3308,14 @@ priv fn bl_lower_action_follow(
         if on_enter_opt.is_none() && battr_named(aa, "on_enter_effect") is .Some(v) { on_enter_opt = bval_as_name(v) }
     }
     if bl_find_attr2(m.attrs, "temper", "timer") is .Some(ta) {
-        if timer_ms.is_none() && battr_named(ta, "after_ms") is .Some(v) { timer_ms = bval_as_int(v) }
-        if timer_ms.is_none() && battr_named(ta, "timer_after_ms") is .Some(v) { timer_ms = bval_as_int(v) }
+        if timer_ms.is_none() && battr_named(ta, "after_ms") is .Some(v) {
+            timer_ms = bval_as_int(v)
+            if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
+        }
+        if timer_ms.is_none() && battr_named(ta, "timer_after_ms") is .Some(v) {
+            timer_ms = bval_as_int(v)
+            if timer_ms.is_none() { fail wrong(m.pos, NO_FIXED_WAIT) }
+        }
         if timer_action.is_none() && battr_named(ta, "action") is .Some(v) { timer_action = bval_as_name(v) }
         if timer_action.is_none() && battr_named(ta, "timer_action") is .Some(v) { timer_action = bval_as_name(v) }
         if timer_name_opt.is_none() && battr_named(ta, "name") is .Some(v) { timer_name_opt = bval_as_name(v) }
@@ -3698,11 +3719,28 @@ priv fn bl_lower_helper_inline(
     res?
 }
 
+/// Whether a text reads as one that a value is to be put in: `$${...}`, or `$$name` for a name the move knows.
+priv fn bl_would_fill(s: str, env: BExprEnv) -> bool {
+    let parts: Vec<str> = s.split("$$")
+    for i in 1..parts.len() {
+        let rest = parts[i]
+        if rest.starts_with("{") && rest.contains("}") { return true }
+        let end: u64 = 0
+        while end < rest.len() && (rest.byte(end) == '_' || is_word_start(rest.byte(end)) || (end > 0 && is_digit(rest.byte(end)))) { end += 1 }
+        let name: str = rest[0..end].clone()
+        if name == "self" || name == env.ctx_name || env.inputs.contains(name) || env.locals.contains(name) || env.has_field(name) { return true }
+    }
+    false
+}
+
 priv fn bl_lower_expr(mut l: BLower, e: BExpr, env: BExprEnv, pos: Pos) -> temper_ir.ExprId fails { ParseError } {
     match e {
         .IntLit(n) => l.push(.Lit(.VInt(n)), pos)?,
         .BoolLit(b) => l.push(.Lit(.VBool(b)), pos)?,
-        .StrLit(s) => l.push(.Lit(.VStr(s.clone())), pos)?,
+        .StrLit(s) => {
+            if bl_would_fill(s, env) { fail wrong(pos, "a text is kept as it is written, so nothing would be put into `\"$s\"`. A move can't put texts together: take the whole text as an input, or keep the parts in fields of their own") }
+            l.push(.Lit(.VStr(s.clone())), pos)?
+        },
         .None => l.push(.Lit(.VNone), pos)?,
         .Some(inner) => {
             let v = bl_lower_expr(mut l, inner, env, pos)?
@@ -4229,6 +4267,7 @@ priv fn bl_lower_call(
                 "own_id" => return l.push(.CtxOwnId, pos)?,
                 "sender" => return l.push(.CtxSender, pos)?,
                 "sender_automaton" => return l.push(.CtxSenderApp, pos)?,
+                "agent_name" => return l.push(.CtxAgentName, pos)?,
                 "mint" => return l.push(.CtxMintedId, pos)?,
                 "by_timer" => return l.push(.CtxCauseIs(.ByTimer), pos)?,
                 "by_request" => return l.push(.CtxCauseIs(.ByRequest), pos)?,

@@ -66,8 +66,23 @@ fn BParser.expect_ident(mut p: BParser) -> str fails { ParseError } {
         .Needs => { let _ = p.bump(); "needs" },
         .Fails => { let _ = p.bump(); "fails" },
         .Match => { let _ = p.bump(); "match" },
-        _ => fail wrong(cur.pos, "expected identifier, found ${std.text.show(cur.kind)}"),
+        _ => {
+            if reserved_word(cur.kind) is .Some(word) { fail wrong(cur.pos, "`$word` is a word of the language and can't be a name here. Pick another, like `${word}_it`. The words are: $RESERVED_WORDS") }
+            fail wrong(cur.pos, "expected identifier, found ${std.text.show(cur.kind)}")
+        },
     }
+}
+
+/// The words that can't be a name. `type`, `in`, `needs`, `fails` and `match` are words too, and may be one.
+priv const RESERVED_WORDS: str = "pub, struct, enum, impl, fn, let, mut, if, else, where, fail, return, while, for, loop, true, false"
+
+/// The word a token is, if it is one that can't be a name.
+priv fn reserved_word(kind: BTokKind) -> Option<str> {
+    .Some(match kind {
+        .Pub => "pub", .Struct => "struct", .Enum => "enum", .Impl => "impl", .Fn => "fn", .Let => "let", .Mut => "mut", .If => "if", .Else => "else",
+        .Where => "where", .Fail => "fail", .Return => "return", .While => "while", .For => "for", .Loop => "loop", .True => "true", .False => "false",
+        _ => return .None,
+    })
 }
 
 priv fn bp_file(mut p: BParser) -> BFileAst fails { ParseError } {

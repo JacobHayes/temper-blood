@@ -1,0 +1,84 @@
+/// What builders of automatons met: an enum that grows, a move nobody may make, and the name of an agent.
+namespace temper_serve
+
+/// Slips of a kind, which whoever signs one leaves their agent's name on.
+priv const MET_SLIPS: str = r#"
+@temper.automaton(name: "slips", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Slip moves [cut, sign]")
+@temper.statement("permit role(owner) on Slip read *")
+
+pub enum SlipState {
+    Cut,
+}
+
+pub enum Kind {
+    Plain,
+    Lined,
+}
+
+@derive(temper.Entity)
+pub struct Slip {
+    pub state: SlipState,
+    pub kind: Kind,
+    pub kinds: Vec<Kind>,
+    pub by: String,
+}
+
+@derive(temper.Transitions)
+impl Slip {
+    @temper.action
+    pub fn cut(kind: Kind) -> Slip {
+        Slip { state: SlipState.Cut, kind: kind, kinds: [], by: "nobody" }
+    }
+
+    @temper.action
+    pub fn sign(mut self, ctx: temper.Context) {
+        self.by = ctx.agent_name()
+    }
+}
+"#
+
+test "an enum that records hold may have cases after the ones it had, and no others" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        assert e.admit(MET_SLIPS).status == 200
+        let rita = listed_as("rita", "owner")
+        assert web(mut e, Gate {}, sent("POST /automatons/slips/Slip/s1/cut", rita, "{\"kind\":\"Lined\"}")).status == 200
+        for other in ["    Lined,\n    Plain,\n", "    Plain,\n", "    Squared,\n    Plain,\n    Lined,\n"] {
+            assert e.evolve("slips", 1, MET_SLIPS.replace("    Plain,\n    Lined,\n", other), owner()).status == 422
+        }
+        let grown = e.evolve("slips", 1, MET_SLIPS.replace("    Lined,\n", "    Lined,\n    Squared,\n"), owner())
+        std.test.assert_eq(grown.body, grown.status, 200)
+        // The slip that was there is as it was, and one of the new kind is cut.
+        assert has(web(mut e, Gate {}, sent("GET /automatons/slips/Slip/s1", rita, "")).body, ["\"kind\":\"Lined\""])
+        assert web(mut e, Gate {}, sent("POST /automatons/slips/Slip/s2/cut", rita, "{\"kind\":\"Squared\"}")).status == 200
+    }
+}
+
+test "a move that no statement permits anybody is admitted, and said to be one nobody can make" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        assert !member(e.admit(MET_SLIPS).body, "advisories").contains("sign")
+        let unlet = e.evolve("slips", 1, MET_SLIPS.replace("moves [cut, sign]", "moves [cut]"), owner())
+        assert unlet.status == 200 && member(unlet.body, "advisories").contains("sign") && !member(unlet.body, "advisories").contains("`cut`")
+    }
+}
+
+test "a move is told the name of the agent that makes it, and nothing for a person" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        assert e.admit(MET_SLIPS).status == 200
+        let rita = listed_as("rita", "owner")
+        assert web(mut e, Gate {}, sent("POST /automatons/slips/Slip/s1/cut", rita, "{\"kind\":\"Plain\"}")).status == 200
+        assert has(web(mut e, Gate {}, sent("POST /automatons/slips/Slip/s1/sign", "$rita\r\nX-Caller-Agent: bot-1", "{}")).body, ["\"by\":\"bot-1\""])
+        assert has(web(mut e, Gate {}, sent("POST /automatons/slips/Slip/s1/sign", rita, "{}")).body, ["\"by\":\"\""])
+    }
+}

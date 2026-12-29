@@ -64,7 +64,7 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .CtxSender | .CtxSenderApp => { reads.sender = true },
             .CtxNow => { reads.clock = true },
             .CtxCauseIs(cause) => reads.causes.push(cause),
-            .CtxIsPerson | .CtxIsAgent => { reads.caller_type = true },
+            .CtxIsPerson | .CtxIsAgent | .CtxAgentName => { reads.caller_type = true },
             .CtxAgentKindIs(kind) => reads.agent_kinds.push(kind.clone()),
             .Unary { .. } | .Binary { .. } | .If { .. } | .OrElse { .. } => {},
             .Once { .. } | .Unwrap(_) | .MakeSum { .. } | .SumIs { .. } | .SumPayload { .. } | .Format { .. } | .AsText(_) | .Local { .. } => {},

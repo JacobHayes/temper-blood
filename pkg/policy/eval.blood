@@ -30,6 +30,18 @@ priv fn is_let_ask(app: temper_ir.AppIr, record_name: str, move_name: str, ctx: 
     named.contains("${app.name}/$record_name.$move_name") || named.contains("${app.name}/$record_name.*")
 }
 
+/// The moves that no statement of the automaton permits anybody, each as `Record.move`: nobody can make them.
+pub fn unpermitted_moves(app: temper_ir.AppIr) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for r in app.records {
+        for m in r.moves {
+            let let_by_some = app.statements.any({ s => s.decide is .Permit && s.what is .MovesOf { record, moves } && record == r.name && moves.contains(m.name) })
+            if !let_by_some { out.push((r.name.clone(), m.name.clone())) }
+        }
+    }
+    out
+}
+
 priv fn forbidden() -> Decision { .Deny { reason: "ExplicitForbid: this caller is kept from doing this." } }
 
 /// Whether `who` names the caller of `ctx`. An agent is never the person it acts for.

@@ -76,6 +76,7 @@ priv fn node_digest(n: ExprNode, exprs: Vec<str>) -> str {
         .CtxOwnId => put_str(mut c, "own_id"),
         .CtxSender => put_str(mut c, "sender"),
         .CtxSenderApp => put_str(mut c, "sender_automaton"),
+        .CtxAgentName => put_str(mut c, "agent_name"),
         .CtxMintedId => put_str(mut c, "minted_id"),
         .CtxCauseIs(cause) => { put_str(mut c, "cause_is"); put_str(mut c, cause_word(cause)) },
         .CtxIsPerson => put_str(mut c, "is_person"),
@@ -802,7 +803,7 @@ priv fn compare_record(was: RecordIr, now: RecordIr, mut errors: Vec<EvolveError
     }
     for field in now.fields {
         if was.find_field(field.name) is .Some(old) {
-            if old.ty != field.ty {
+            if !grows_to(old.ty, field.ty) {
                 errors.push(.IncompatibleFieldType {
                     record: was.name.clone(), field: field.name.clone(), was: old.ty.clone(), now: field.ty.clone(),
                 })
@@ -810,6 +811,21 @@ priv fn compare_record(was: RecordIr, now: RecordIr, mut errors: Vec<EvolveError
         } else {
             check_initial(now, field, mut errors)
         }
+    }
+}
+
+/// Whether every value of `was` is one of `now` and is kept the same way: the same type, or an enum that has more
+/// cases after the ones it had, by itself or as what may be missing or the items of a list.
+priv fn grows_to(was: FieldType, now: FieldType) -> bool {
+    if was == now { return true }
+    match (was, now) {
+        (.TSum { name: a, cases: old }, .TSum { name: b, cases: new }) => {
+            if a != b || new.len() < old.len() { return false }
+            for i in 0..old.len() { if old[i] != new[i] { return false } }
+            true
+        },
+        (.TOpt(a), .TOpt(b)) | (.TList(a), .TList(b)) => grows_to(a, b),
+        _ => false,
     }
 }
 

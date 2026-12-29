@@ -419,6 +419,7 @@ priv fn read(n: temper_ir.ExprNode, env: EvalEnv) -> temper_ir.Value fails { Eva
             // No automaton sent it: a move that both people and automatons make tells them apart by this.
             _ => .VStr(""),
         },
+        .CtxAgentName => match ctx_of(env)?.principal { .Agent { actor, .. } => .VStr(actor.clone()), _ => .VStr("") },
         .CtxMintedId => fail .NoValue,
         .CtxCauseIs(cause) => .VBool(ctx_of(env)?.cause == cause),
         .CtxIsPerson => .VBool(ctx_of(env)?.principal is .Person(_)),

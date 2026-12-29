@@ -136,6 +136,7 @@ priv fn expr_text(app: temper_ir.AppIr, id: temper_ir.ExprId) -> str {
         .ChildId { parent, part } => "child_id(${exprs_text(app, [parent, part])})",
         .CtxSender => "sender",
         .CtxSenderApp => "sender_automaton",
+        .CtxAgentName => "agent_name",
         .CtxMintedId => "minted_id",
         .Unwrap(arg) => "${expr_text(app, arg)}!",
         .ListAt { list, index } => "nth(${exprs_text(app, [list, index])})",

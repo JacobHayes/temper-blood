@@ -92,6 +92,9 @@ priv fn deployed(a: temper_admit.AdmittedApp, admit_ms: f64, smt: Vec<temper_adm
     }
     let advisories = a.advisories.clone()
     advisories.append_cloned(crossed.notes)
+    for (record, name) in temper_policy.unpermitted_moves(a.app) {
+        advisories.push("$record: no policy statement permits the move `$name`, so nobody can make it. Add `permit role(<role>) on $record moves [$name]`, or `permit automaton on $record moves [$name]` if only a timer or a message makes it.")
+    }
     let proofs = [ShownProof {
         record: p.record_name.clone(),
         states: p.states_explored,

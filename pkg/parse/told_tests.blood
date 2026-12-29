@@ -57,3 +57,29 @@ test "a fail that would say a variable's name, and a return that would be passed
     let early = told_of(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { if why != \"\" { self.text = why\n return }\n self.state = NoteState.Sealed }"))
     assert early.line > 1
 }
+
+test "what would be admitted and do nothing of what it says is refused where it stands" {
+    let sealing = "pub fn seal(mut self) { self.state = NoteState.Sealed }"
+    // A function that would change the record and is no move.
+    let helper = told_of(TOLD_NOTES.replace(sealing, "$sealing\n\n    pub fn blank(mut self) { self.text = \"\" }"))
+    assert helper.line > 1 && helper.message.contains("blank") && helper.message.contains("@temper.action")
+    // A text with a name in it that nothing would fill, and one with a dollar sign that names nothing.
+    for filled in ["\"$${why}!\"", "\"$$why\"", "\"$${self.text}\""] {
+        let told = told_of(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { self.text = $filled\n self.state = NoteState.Sealed }"))
+        assert told.line > 1
+    }
+    assert parse_spec(TOLD_NOTES.replace(sealing, "pub fn seal(mut self, why: String) { self.text = \"costs $$5 or $$USD\"\n self.state = NoteState.Sealed }"), 1) is .Ok(_)
+    // A word of the language as a move's name says which word it is.
+    let named = told_of(TOLD_NOTES.replace("pub fn seal(mut self)", "pub fn return(mut self)"))
+    assert named.message.contains("`return`") && named.message.contains("loop")
+}
+
+test "a timer's wait that is worked out is refused where it is, with the way to have the record give it" {
+    let sealing = "pub fn seal(mut self) { self.state = NoteState.Sealed }"
+    let timed = TOLD_NOTES.replace("pub struct Note", "@temper.timer(name: \"t\", action: \"seal\")\npub struct Note")
+    assert parse_spec(timed.replace(sealing, "pub fn seal(mut self, n: i64) {\n if n > 0 {\n if n > 1 {\n temper.arm_timer(\"t\", seconds(30))\n }\n }\n }"), 1) is .Ok(_)
+    for at in ["temper.arm_timer(\"t\", n)\n self.state = NoteState.Sealed", "if n > 0 {\n if n > 1 {\n temper.arm_timer(\"t\", seconds(n))\n }\n }"] {
+        let told = told_of(timed.replace(sealing, "pub fn seal(mut self, n: i64) {\n $at\n }"))
+        assert told.line > 1 && told.message.contains("wait_from_record")
+    }
+}
