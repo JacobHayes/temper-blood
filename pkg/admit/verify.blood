@@ -166,9 +166,11 @@ priv fn walk_record(
         for r in proof.rules { if !r.is_checked() { advisories.limits.push("${rec.name}: no run moved a record on, so the rule ${r.name} was not checked.") } }
     }
     // Only a walk that tried everything can say that the automaton itself keeps a status or a move out of reach.
+    // Who sends a message is one of a few that were tried, so a move that asks may still be made by another.
+    let by_sender = plans.any({ p => p.asks_sender })
     let missed: Vec<str> = ["${rec.name}: no run reached the status $s." for s in proof.unreachable_statuses]
     for m in proof.unreachable_moves { missed.push("${rec.name}: no run could make the move $m.") }
-    if exhaustive { advisories.fix.append_cloned(missed) } else { advisories.limits.append_cloned(missed) }
+    if exhaustive && !by_sender { advisories.fix.append_cloned(missed) } else { advisories.limits.append_cloned(missed) }
     for m in sampled { advisories.limits.push("${rec.name}: $m takes more mixes of input values than were tried.") }
     if w.full { advisories.limits.push("${rec.name}: the walk stopped at ${config.max_states_per_record} states.") }
     if deep { advisories.limits.push("${rec.name}: the walk stopped at runs of ${config.max_depth} moves.") }
@@ -316,7 +318,10 @@ priv fn sample_param_rows(app: temper_ir.AppIr, trec: temper_ir.RecordIr, param_
     let out: Vec<temper_step.ParamRow> = []
     let sample_id = "param_$param_name"
     let int_seeds: Vec<i64> = [0, 1, 2]
-    if trec.initial_row is .Some(init_row) {
+    if trec.initial_row is .Some(given) {
+        // It holds only the fields that start as something by themselves, and a move may read any.
+        let init_row = given.clone()
+        for f in trec.fields { if init_row.get(f.name).is_none() { init_row.set(f.name, sample_val_for(f.ty, trec, 0)) } }
         if temper_step.check_invariants(app, trec.name, init_row) is .Ok(b) && b.is_empty() {
             out.push(temper_step.ParamRow { param: param_name.clone(), record: trec.name.clone(), id: sample_id.clone(), row: init_row.clone() })
         }

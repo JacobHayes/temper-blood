@@ -1,4 +1,4 @@
-/// Moves that a message makes, and who else could make them.
+/// Moves that a message makes: that the walk finds them, and who else could make them.
 namespace temper_admit
 
 priv const KEYS: str = r#"
@@ -47,6 +47,19 @@ priv fn keys_admitted(who: str, guard: str) -> AdmittedApp needs { std.test.Asse
 
 priv const FROM_ITS_FORGE: str = "if !ctx.by_message() || as_text(ctx.sender()) != self.forge { fail \"Only its own forge.\" }"
 
+test "a move that takes a message only from the record whose id it keeps as text is one that a run makes" {
+    let a = keys_admitted("permit itself", FROM_ITS_FORGE)?
+    let .Some(key) = a.proofs.find({ p => p.record_name == "Key" }) else { std.test.fail_msg("no proof of Key"); return }
+    assert key.unreachable_moves.is_empty() && a.advisories.is_empty()
+}
+
+test "a move that no sender who was tried could make is said to be the checker's limit, and one that nobody could is the author's to mend" {
+    let hidden = keys_admitted("permit itself", "if format(\"at {}\", [as_text(ctx.sender())]) != self.forge { fail \"No.\" }")?
+    assert hidden.advisories.is_empty() && hidden.limits.any { line => line.contains("approve") }
+    let never = keys_admitted("permit itself", "if self.state == KeyState.Asked { fail \"Never.\" }")?
+    assert never.advisories.any { line => line.contains("approve") }
+}
+
 priv fn keys_told(a: AdmittedApp) -> bool { a.advisories.any { line => line.contains("permit itself on Key moves [approve]") } }
 
 test "whoever lets any automaton make a move that another one's message could is told, unless the move sees to it" {
@@ -66,4 +79,50 @@ test "`itself` is the automaton whose source says it, by whichever name" {
     assert copy.statements.any { s => s.who == .CallerAppNamed("copy") } && !copy.statements.any { s => s.who == .CallerAppNamed("keys") }
     // A rule put on a running automaton names it.
     assert temper_parse.parse_statement("forbid itself on Key moves [approve]").is_err()
+}
+
+priv const LENT: str = r#"
+@temper.automaton(name: "lent", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on Host moves [open]")
+@temper.statement("permit role(owner) on Room moves [offer]")
+
+pub enum HostState { Live }
+
+@derive(temper.Entity)
+pub struct Host {
+    pub state: HostState,
+    pub keeper: Option<User>,
+    pub title: String,
+    @temper.initial(0)
+    pub rooms: i64,
+}
+
+@derive(temper.Transitions)
+impl Host {
+    @temper.action
+    pub fn open(title: String, ctx: temper.Context) -> Host { Host { state: HostState.Live, keeper: Some(ctx.user()), title: title, rooms: 0 } }
+}
+
+pub enum RoomState { Open }
+
+@derive(temper.Entity)
+pub struct Room { pub state: RoomState, pub keeper: Option<User>, pub of: String }
+
+@derive(temper.Transitions)
+impl Room {
+    @temper.action
+    pub fn offer(host: Host) -> Room {
+        if host.rooms > 1 { fail "Full." }
+        Room { state: RoomState.Open, keeper: host.keeper, of: host.title }
+    }
+}
+"#
+
+test "a move may read any field of a record it is given, also where only some of them start as something" {
+    match admit_spec(LENT, 1, AdmitConfig.default()) {
+        .Ok(a) => { assert a.proofs.any { p => p.record_name == "Room" && p.unreachable_moves.is_empty() } },
+        .Err(e) => std.test.fail_msg(std.text.show(e)),
+    }
 }

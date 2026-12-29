@@ -202,6 +202,8 @@ priv fn add_follow_reads(pool: temper_ir.ExprPool, follow: Vec<temper_ir.FollowO
 priv struct MovePlan {
     priv callers: Vec<temper_ir.Ctx>,
     priv timeless: bool,
+    /// Whether it counts which record a message is from.
+    priv asks_sender: bool = false,
     priv inputs: Vec<Vec<temper_ir.FieldVal>>,
     priv sampled: bool,
     /// The values of each input, as `inputs` mixes them.
@@ -260,12 +262,16 @@ priv fn plan_moves(app: temper_ir.AppIr, rec: temper_ir.RecordIr, real: Option<R
         }
     }
     clocks.sort()
+    // A record may keep as text whose message it takes, and then a sender of that name has to come.
+    let texts: Vec<str> = []
+    if values_of(.TStr, rec.statuses, literals)[0] is .VStr(text) { texts.push(text.clone()) }
     let plans: Vec<MovePlan> = []
     for i in 0..rec.moves.len() {
         let mv = rec.moves[i]
-        let callers = [c.clone() for c in callers_for(reads[i], rules, clocks, real.is_some()) if !turned_away(app.exprs, mv, c)]
+        let callers = [c.clone() for c in callers_for(reads[i], rules, clocks, texts, real.is_some()) if !turned_away(app.exprs, mv, c)]
         let plan = plan_inputs(app.exprs, rec, rec.moves[i], reads[i], literals, callers)
         plan.timeless = !reads[i].clock && !rules.clock
+        plan.asks_sender = reads[i].sender
         plans.push(plan)
     }
     plans
@@ -334,13 +340,14 @@ priv fn rules_of(app: temper_ir.AppIr, rec: temper_ir.RecordIr) -> Vec<temper_ir
 /// isn't, two people where the person counts, and an agent of each kind named and one that isn't.
 /// Only a move that isn't a request can come from the platform. Where the time counts, each comes at
 /// every one of `times`. With `every_cause` each cause has its own callers, named or not.
-priv fn callers_for(reads: Reads, rules: Reads, times: Vec<i64>, every_cause: bool) -> Vec<temper_ir.Ctx> {
+priv fn callers_for(reads: Reads, rules: Reads, times: Vec<i64>, texts: Vec<str>, every_cause: bool) -> Vec<temper_ir.Ctx> {
     let kinds = reads.agent_kinds.clone()
     for k in rules.agent_kinds { kinds.push(k.clone()) }
     let by_person = reads.caller_person || rules.caller_person
     let by_type = by_person || reads.caller_type || rules.caller_type || !kinds.is_empty()
     kinds.push(unlike("other", kinds))
     let senders: Vec<str> = if reads.sender || rules.sender { ["id1", "id2"] } else { ["id2"] }
+    if reads.sender { senders.append_cloned(texts) }
     let users: Vec<str> = ["u1"]
     if by_person { users.push("u2") }
     let clocks: Vec<i64> = if reads.clock || rules.clock { times.clone() } else { [NOW_MS] }
