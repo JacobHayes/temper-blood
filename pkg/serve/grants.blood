@@ -142,7 +142,7 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
     for h in e.loaded[at].admitted.app.held.clone() {
         out = e.named_in(at, temper_sqldb.ListedIn { app: app.name.clone(), record: h.record.clone(), id: h.id.clone(), field: h.field.clone() }, out, [h.role.clone()], false, h.role)?
     }
-    if lists.is_empty() { return out }
+    if lists.is_empty() { return e.placed_public(app, at, out)? }
     let its = e.loaded[at].admitted.app
     let roles = [role.clone() for role in its.roles if its.grants_role(role)]
     // An automaton that is for the people on its lists alone has nobody else, whatever they hold and whoever they are,
@@ -152,13 +152,21 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
         let .Some(list) = temper_sqldb.ListedIn.of(said) else { continue }
         let .Some(lister) = temper_sqldb.meant_in(app.tenant, list.app) else { continue }
         // A change of the list is news for whoever watches this automaton.
-        if !e.listing.any({ pair => pair.0 == app && pair.1 == lister }) { e.listing.push((app.clone(), lister.clone())) }
+        e.follow_list(app, lister)
         // One that is not there names nobody.
         let j = e.load(lister) catch { Turned { .. } => continue }
         // Whoever asked knows this automaton by where it was.
         if e.place_of(app) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
         out = e.named_in(j, list, out, roles, alone.contains(said), list.role)?
     }
+    e.placed_public(app, at, out)?
+}
+
+/// `kept_public`, for the automaton that was at `at` before anything else was read.
+priv fn Engine.placed_public(mut e: Engine, app: temper_sqldb.Address, at: u64, c: Caller) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+    let out = e.kept_public(app, c)?
+    // Whoever asked knows this automaton by where it was.
+    if e.place_of(app) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
     out
 }
 

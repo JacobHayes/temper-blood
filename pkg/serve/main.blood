@@ -23,6 +23,7 @@ temper-blood: runs automatons written in Blood
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
                      [--outbound-allow <file>] [--all-private]
+                     [--public-apps system/<name>/<Record>.<field>[,system/<name>/<Record>/<id>.<field>]]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
       do the work it left. Each node needs a name of its own, and all of them the same overrides, keys,
@@ -96,6 +97,11 @@ temper-blood: runs automatons written in Blood
       With --all-private every automaton is private, whatever its source says: for a caller that its policy has no permit
       for there is none of its name, and nobody reads its page without a token. One for the public permits `anonymous`.
 
+      --public-apps says which automatons somebody who is not signed in may reach: every automaton is private, and what
+      a policy permits `anonymous` counts only while the <Record> whose id is the tenant's names the automaton in its
+      <field>. With a second record and field, that one has to be true besides, or no automaton is public. A tenant with
+      no such record has none. Both are read with each request.
+
   temper-blood outbound [--allow <file>] [--tenant <tenant>] [<url>]
       Say where a request to the url may be connected to by that rule, as {"addresses":["<ip>"],"listed":<bool>}, or
       as {"refused":"<why>"} with the status 1. For a program beside the node that sends requests for others: it has
@@ -168,6 +174,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--installers" => {
                 let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--installers should name callers as a policy does, like role(installer)" } }
                 s.installers = .Some(named.clone())
+            },
+            "--public-apps" => {
+                let .Some(rule) = PublicRule.of(value) else { fail BadArgs { why: "--public-apps should be system/<name>/<Record>.<field>, and after a comma system/<name>/<Record>/<id>.<field>" } }
+                s.edges.public_apps = .Some(rule.clone())
             },
             "--wasm-dir" => { s.wasm_dir = value },
             "--module-runner-cmd" => { s.runner_cmd = value },

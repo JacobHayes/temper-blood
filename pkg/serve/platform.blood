@@ -154,7 +154,7 @@ fn Engine.out_of_reach(mut e: Engine, who: Admitted, app: temper_sqldb.Address) 
 }
 
 /// Whether an automaton is private, by its own word or by that of whoever runs the node, which holds for all of them.
-fn Engine.keeps_private(e: Engine, row: temper_sqldb.Automaton) -> bool { row.is_private || e.edges.all_private }
+fn Engine.keeps_private(e: Engine, row: temper_sqldb.Automaton) -> bool { row.is_private || e.edges.all_private || e.edges.public_apps.is_some() }
 
 /// Whether a private automaton is not there for this caller: one that none of its permits counts for, with the roles
 /// and groups that they hold in it now. Whoever runs the node and whoever made it are never such a caller. One that is

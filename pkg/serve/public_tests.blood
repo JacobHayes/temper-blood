@@ -1,0 +1,174 @@
+/// People who are not signed in: what a policy's `anonymous` and `person` mean for them, and the record that says which
+/// automatons are open to them at all.
+namespace temper_serve
+
+/// Which automatons of each tenant are public, and whether any may be.
+priv const OPENINGS: str = """
+@temper.automaton(name: "openings", roles: ["keeper"])
+@temper.statement("permit role(keeper) on automaton propose")
+@temper.statement("permit role(keeper) on automaton deploy")
+@temper.statement("permit role(keeper) on Tenant moves [start, open, close]")
+@temper.statement("permit role(keeper) on House moves [found, turn]")
+pub enum TenantState { Here }
+pub enum HouseState { Stands }
+
+@derive(temper.Entity)
+pub struct Tenant { pub state: TenantState, pub apps: Set<str> }
+
+@derive(temper.Transitions)
+impl Tenant {
+    @temper.action
+    pub fn start(ctx: temper.Context) -> Tenant { Tenant { state: TenantState.Here, apps: Set() } }
+    @temper.action
+    pub fn open(mut self, app: str) { self.apps = self.apps.add(app) }
+    @temper.action
+    pub fn close(mut self, app: str) { self.apps = self.apps.exclude(Set(app)) }
+}
+
+@derive(temper.Entity)
+pub struct House { pub state: HouseState, pub lets: bool }
+
+@derive(temper.Transitions)
+impl House {
+    @temper.action
+    pub fn found(ctx: temper.Context) -> House { House { state: HouseState.Stands, lets: true } }
+    @temper.action
+    pub fn turn(mut self, lets: bool) { self.lets = lets }
+}
+"""
+
+/// Anyone may sign it, each reads what they wrote, and whoever is signed in reads all of it.
+priv const VISITORS: str = """
+@temper.automaton(name: "visitors", roles: ["owner"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit anonymous on Line moves [write]")
+@temper.statement("permit anonymous on Line read * when is_own")
+@temper.statement("permit person on Line moves [strike]")
+@temper.statement("permit person on Line read *")
+pub enum LineState { Written, Struck }
+
+@derive(temper.Entity)
+pub struct Line { pub state: LineState, pub text: str, pub writer: Option<User> }
+
+@derive(temper.Transitions)
+impl Line {
+    @temper.predicate
+    pub fn is_own(self, ctx: temper.Context) -> bool { self.writer.is_some() && self.writer == ctx.acting_for() }
+    @temper.action
+    pub fn write(ctx: temper.Context, text: str) -> Line { Line { state: LineState.Written, text, writer: ctx.acting_for() } }
+    @temper.action(from: [Written], to: Struck)
+    pub fn strike(mut self) {}
+}
+"""
+
+/// The token of a guest of `tenant`, as a gateway makes one.
+priv fn guest_of(tenant: str, name: str) -> str { token_for(tenant, ",\"guest\":true,\"only_automatons\":[\"visitors\"]", name) }
+
+priv fn line_of(tenant: str, id: str, move_name: str = "") -> str { "/tenants/$tenant/automatons/visitors/Line/$id${if move_name.is_empty() { "" } else { "/$move_name" }}" }
+
+priv fn visitors_gate() -> Gate { Gate { jwt_secret: .Some("k"), installers: .Some([.HasRole("installer")]) } }
+
+priv fn made_there(mut e: Engine, gate: Gate, tenant: str, who: str, source: str) needs { Outside, std.test.Asserts } {
+    let made = web(mut e, gate, sent("POST /tenants/$tenant/automatons", who, source))
+    std.test.assert_eq(made.body, made.status, 200)
+}
+
+test "a guest has a name of their own and is no person" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let e = engine("a")?
+        defer Engine.close(move e)
+        let gate = visitors_gate()
+        made_there(mut e, gate, "t1", token_for("t1", AS_OWNER), VISITORS)
+        let one = guest_of("t1", "guest-1")
+        std.test.assert_eq("a guest writes", status_of(mut e, gate, "POST ${line_of("t1", "a", "write")}", one, "{\"text\":\"hi\"}").0, 200)
+        std.test.assert_eq("and reads their own", status_of(mut e, gate, "GET ${line_of("t1", "a")}", one).0, 200)
+        std.test.assert_eq("another guest does not", status_of(mut e, gate, "GET ${line_of("t1", "a")}", guest_of("t1", "guest-2")).0, 403)
+        std.test.assert_eq("nor does nobody", status_of(mut e, gate, "GET ${line_of("t1", "a")}", "").0, 403)
+        std.test.assert_eq("what is for people is not for a guest", status_of(mut e, gate, "POST ${line_of("t1", "a", "strike")}", one, "{}").0, 403)
+        std.test.assert_eq("a person reads all of it", status_of(mut e, gate, "GET ${line_of("t1", "a")}", token_for("t1", "", "lee")).0, 200)
+        std.test.assert_eq("what is for strangers is not for a person", status_of(mut e, gate, "POST ${line_of("t1", "b", "write")}", token_for("t1", "", "lee"), "{\"text\":\"hi\"}").0, 403)
+    }
+}
+
+test "somebody who is not signed in reaches the automatons that their tenant's record names, while the switch is on" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-public")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("public")?)?
+        defer Engine.close(move e)
+        e.edges.public_apps = PublicRule.of("system/openings/Tenant.apps,system/openings/House/main.lets")
+        assert e.edges.public_apps.is_some()
+        let gate = visitors_gate()
+        let keeper: str = token_for("system", ",\"roles\":[\"owner\",\"keeper\",\"installer\"]")
+        let gil = guest_of("t1", "gil")
+        let sheet = "GET /tenants/t1/automatons/visitors/sheet"
+        let write = "POST ${line_of("t1", "a", "write")}"
+        let text = "{\"text\":\"hi\"}"
+        made_there(mut e, gate, "t1", token_for("t1", AS_OWNER), VISITORS)
+
+        // Before there is any record it is there for nobody, whatever its policy says.
+        for who in ["", gil.clone()] { std.test.assert_eq("no record, `$who`", status_of(mut e, gate, sheet, who).0, 404) }
+        made_there(mut e, gate, "system", keeper, OPENINGS)
+        let openings = "POST /automatons/openings"
+        for (move_name, body) in [("House/main/found", "{}"), ("Tenant/t1/start", "{}"), ("Tenant/t2/start", "{}"), ("Tenant/t2/open", "{\"app\":\"visitors\"}")] {
+            std.test.assert_eq(move_name, status_of(mut e, gate, "$openings/$move_name", keeper, body).0, 200)
+        }
+        // Another tenant's word opens none of this one's, and neither does the switch by itself.
+        for who in ["", gil.clone()] { std.test.assert_eq("not named, `$who`", status_of(mut e, gate, write, who, text).0, 404) }
+        // Whoever looks after the tenant is told which of its automatons ask for strangers, public or not.
+        assert web(mut e, gate, sent("GET /tenants/t1/status", token_for("t1", "", "lee"), "")).body.contains("\"for_anonymous\":true")
+        std.test.assert_eq("signed in, it is there", status_of(mut e, gate, sheet, token_for("t1", "", "lee")).0, 200)
+        let _ = e.take_relisted()
+
+        std.test.assert_eq("open", status_of(mut e, gate, "$openings/Tenant/t1/open", keeper, "{\"app\":\"visitors\"}").0, 200)
+        assert e.take_relisted().contains(t1("visitors"))
+        std.test.assert_eq("nobody finds it", status_of(mut e, gate, sheet, "").0, 200)
+        std.test.assert_eq("a guest writes", status_of(mut e, gate, write, gil, text).0, 200)
+        std.test.assert_eq("what is for people is still not theirs", status_of(mut e, gate, "POST ${line_of("t1", "a", "strike")}", gil, "{}").0, 403)
+        std.test.assert_eq("none of the tenant system is public", status_of(mut e, gate, "GET /tenants/system/automatons/openings/sheet", "").0, 404)
+
+        std.test.assert_eq("off", status_of(mut e, gate, "$openings/House/main/turn", keeper, "{\"lets\":false}").0, 200)
+        for who in ["", gil.clone()] { std.test.assert_eq("switched off, `$who`", status_of(mut e, gate, sheet, who).0, 404) }
+        std.test.assert_eq("signed in, it is as it was", status_of(mut e, gate, sheet, token_for("t1", "", "lee")).0, 200)
+        std.test.assert_eq("on", status_of(mut e, gate, "$openings/House/main/turn", keeper, "{\"lets\":true}").0, 200)
+        std.test.assert_eq("a guest reads theirs again", status_of(mut e, gate, "GET ${line_of("t1", "a")}", gil).0, 200)
+
+        std.test.assert_eq("closed", status_of(mut e, gate, "$openings/Tenant/t1/close", keeper, "{\"app\":\"visitors\"}").0, 200)
+        for who in ["", gil.clone()] { std.test.assert_eq("closed, `$who`", status_of(mut e, gate, sheet, who).0, 404) }
+    }
+}
+
+test "an automaton for the people on its lists alone is open to strangers once it is public" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-public-list")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("public")?)?
+        defer Engine.close(move e)
+        e.edges.public_apps = PublicRule.of("system/openings/Tenant.apps")
+        let gate = visitors_gate()
+        let keeper: str = token_for("system", ",\"roles\":[\"owner\",\"keeper\",\"installer\"]")
+        let giving = VISITORS.replace("@temper.statement(\"permit role(owner) on automaton deploy\")", "@temper.statement(\"permit role(owner) on automaton deploy\")\n@temper.statement(\"permit role(owner) on automaton give_grant\")")
+        for source in [OPENINGS, fixture("roster")?] { made_there(mut e, gate, "system", keeper, source) }
+        made_there(mut e, gate, "t1", token_for("t1", AS_OWNER), giving)
+        for (move_name, body) in [("roster/Crew/t1/muster", "{}"), ("roster/Crew/t1/enlist", on_crew("lee", "cook")), ("openings/Tenant/t1/start", "{}"), ("openings/Tenant/t1/open", "{\"app\":\"visitors\"}")] {
+            std.test.assert_eq(move_name, status_of(mut e, gate, "POST /automatons/$move_name", keeper, body).0, 200)
+        }
+        std.test.assert_eq("the list", status_of(mut e, gate, "POST /tenants/t1/automatons/visitors/grants", keeper, "{\"members\":\"system/roster/Crew/t1.hands\"}").0, 200)
+        let sheet = "GET /tenants/t1/automatons/visitors/sheet"
+        std.test.assert_eq("on the list", status_of(mut e, gate, sheet, token_for("t1", "", "lee")).0, 200)
+        std.test.assert_eq("signed in and on no list", status_of(mut e, gate, sheet, token_for("t1", "", "max")).0, 404)
+        std.test.assert_eq("a guest", status_of(mut e, gate, sheet, guest_of("t1", "gil")).0, 200)
+        std.test.assert_eq("closed", status_of(mut e, gate, "POST /automatons/openings/Tenant/t1/close", keeper, "{\"app\":\"visitors\"}").0, 200)
+        std.test.assert_eq("a guest of a closed one", status_of(mut e, gate, sheet, guest_of("t1", "gil")).0, 404)
+    }
+}
+
+test "where the public automatons are written is read, and nothing else is" {
+    assert PublicRule.of("system/openings/Tenant.apps") is .Some(its) && its.app == addressed("system", "openings") && its.record == "Tenant" && its.field == "apps" && its.switch.is_none()
+    assert PublicRule.of("system/openings/Tenant.apps, system/openings/House/main.lets") is .Some(its) && its.switch is .Some(at) && at.id == "main" && at.field == "lets"
+    for odd in ["", "system/openings/Tenant", "openings/Tenant.apps", "t1/openings/Tenant.apps", "system/openings/Tenant.apps,", "system/openings/Tenant.apps,openings/House/main.lets", "system/openings/Tenant.apps,system/openings/House.lets", "system/openings/Tenant.apps,system/openings/House/main.lets,x"] {
+        std.test.assert_eq(odd, PublicRule.of(odd) is .None, true)
+    }
+}

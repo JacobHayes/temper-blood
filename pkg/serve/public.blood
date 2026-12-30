@@ -1,0 +1,53 @@
+/// Which automatons are open to people who are not signed in. A policy says what somebody without an account may do, with
+/// `permit anonymous`; whoever runs a node of many tenants may keep it to a record who is let in at all. Without that word
+/// an automaton is as public as its own policy makes it.
+namespace temper_serve
+
+/// Where a node's public automatons are written: the record `record` of `app` whose id is the tenant's names them in its
+/// `field`. With `switch` that field of a record has to be true besides, for any of them.
+@derive(Eq, Show)
+pub struct PublicRule { pub app: temper_sqldb.Address, pub record: str, pub field: str, pub switch: Option<temper_sqldb.ListedIn> = .None }
+
+/// Read `system/<name>/<Record>.<field>`, and after a comma `system/<name>/<Record>/<id>.<field>`.
+pub fn PublicRule.of(said: str) -> Option<PublicRule> {
+    let sides: Vec<str> = said.split(",")
+    if sides.len() > 2 { return .None }
+    let (app, record, field) = tenants_field(sides[0].trim())?
+    if sides.len() == 1 { return .Some(PublicRule { app, record, field }) }
+    let switch = temper_sqldb.ListedIn.of(sides[1].trim())?
+    if !switch.app.starts_with("${temper_sqldb.SYSTEM}/") { return .None }
+    .Some(PublicRule { app, record, field, switch: .Some(switch) })
+}
+
+/// Whether the caller is nobody whom somebody vouches for: they brought no token, or one that was made for a guest.
+priv fn Caller.is_stranger(c: Caller) -> bool { !c.everywhere && c.principal() is .Anonymous | .Guest(_) }
+
+/// The caller with what the node's rule says of strangers, themselves and everyone they read for. One whom it lets in needs to be on no
+/// list. For one whom it does not, no permit counts, as for whoever is on none.
+fn Engine.kept_public(mut e: Engine, app: temper_sqldb.Address, c: Caller) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+    let .Some(rule) = e.edges.public_apps.clone() else { return c.clone() }
+    if !c.is_stranger() && !c.also.any({ other => other.is_stranger() }) { return c.clone() }
+    let is_open = e.is_public(rule, app) catch { Turned { .. } => false, why => fail why }
+    let out = c.clone()
+    if c.is_stranger() { out.outside = !is_open }
+    out.also = [Caller { outside: if other.is_stranger() { !is_open } else { other.outside }, ..other.clone() } for other in c.also]
+    out
+}
+
+/// Whether the rule's record names the automaton now. A record that is not there names none.
+priv fn Engine.is_public(mut e: Engine, rule: PublicRule, app: temper_sqldb.Address) -> bool needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    // A change of the record is news for whoever watches this automaton.
+    e.follow_list(app, rule.app)
+    if rule.switch is .Some(at) {
+        let .Some(its) = temper_sqldb.meant_in(app.tenant, at.app) else { return false }
+        e.follow_list(app, its)
+        let place = Place { app: its.clone(), record: at.record.clone(), id: at.id.clone() }
+        let i = e.load(its)?
+        if e.stores.field(e.loaded[i].admitted, place, at.field)? != .Some(.VBool(true)) { return false }
+    }
+    let i = e.load(rule.app)?
+    let named: Vec<str> = []
+    let place = Place { app: rule.app.clone(), record: rule.record.clone(), id: app.tenant.clone() }
+    if e.stores.field(e.loaded[i].admitted, place, rule.field)? is .Some(held) { names_of(held, mut named) }
+    named.contains(app.name)
+}

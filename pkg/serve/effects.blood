@@ -102,6 +102,8 @@ pub struct Edges {
     pub outbound_allow: str = "",
     /// Whether every automaton is private, whatever its source says.
     pub all_private: bool = false,
+    /// Which automatons people who are not signed in may reach, if not every policy says so for itself.
+    pub public_apps: Option<PublicRule> = .None,
     /// The commit that this node was built from, as whoever built it says.
     pub commit: str = "",
 }

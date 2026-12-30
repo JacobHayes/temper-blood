@@ -41,11 +41,17 @@ pub fn MakerRule.of(said: str) -> Option<MakerRule> {
     if sides.len() != 2 { return .None }
     let roles: Vec<str> = [role.trim().clone() for role in sides[1].split(",")]
     if roles.any({ role => role.is_empty() }) { return .None }
-    let parts: Vec<str> = sides[0].split("/")
+    let (app, record, field) = tenants_field(sides[0])?
+    .Some(MakerRule { app, record, field, roles })
+}
+
+/// Read `system/<name>/<Record>.<field>`: what a record of each tenant's, whose id is the tenant's, holds.
+fn tenants_field(said: str) -> Option<(temper_sqldb.Address, str, str)> {
+    let parts: Vec<str> = said.split("/")
     if parts.len() != 3 || parts[0] != temper_sqldb.SYSTEM || parts[1].is_empty() { return .None }
     let ends: Vec<str> = parts[2].split(".")
     if ends.len() != 2 || ends.any({ end => end.is_empty() }) { return .None }
-    .Some(MakerRule { app: temper_sqldb.Address { tenant: parts[0].clone(), name: parts[1].clone() }, record: ends[0].clone(), field: ends[1].clone(), roles })
+    .Some((temper_sqldb.Address { tenant: parts[0].clone(), name: parts[1].clone() }, ends[0].clone(), ends[1].clone()))
 }
 
 /// A caller the gate lets in, and when their token ends.
