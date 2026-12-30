@@ -49,7 +49,7 @@ pub fn run_tool(t: Temper, links: Links, ask: Ask) -> str needs { Reach, std.tas
         "app_history" => { takes(args, ["app", "record", "thing", "versions", "limit", "cursor"])?; app_history(t, ask.token, args)? },
         "replicate_app" => { takes(args, ["from", "name", "why"])?; replicate_app(t, links, ask.token, args)? },
         "delete_app" => { takes(args, ["app", "name", "said"])?; delete_app(t, ask.token, args)? },
-        "set_app_hook" => { takes(args, ["app", "hook", "secret", "why"])?; set_app_hook(t, ask.token, args)? },
+        "set_app_hook" => { takes(args, ["app", "hook", "secret", "why"])?; set_app_hook(t, links, ask.token, args)? },
         other => fail bad_input("There is no tool $other.", "tools/list names the tools."),
     }
 }
@@ -294,7 +294,7 @@ priv fn inspect_app(t: Temper, links: Links, token: str, args: std.json.DocNode)
     let app = app_named(args)?
     let thing = said(args, "thing")?
     let id = said(args, "id")?
-    if said(args, "part")? is .Some(part) { return inspect_part(t, token, app, part)? }
+    if said(args, "part")? is .Some(part) { return inspect_part(t, links, token, app, part)? }
     if thing is .Some(name) {
         let kind = thing_in(shape_of(t, token, app)?, name)?
         return if id is .Some(one) { read_record(t, token, app, kind, one)? } else { read_records(t, token, app, kind, args)? }
@@ -351,7 +351,7 @@ priv fn count_of(answer: std.Result<Reply, Stop>) -> Option<u64> {
     doc.root().get("count")?.as_u64()
 }
 
-priv fn inspect_part(t: Temper, token: str, app: str, part: str) -> str needs { Reach, std.tasks.Tasks } fails { Stop } {
+priv fn inspect_part(t: Temper, links: Links, token: str, app: str, part: str) -> str needs { Reach, std.tasks.Tasks } fails { Stop } {
     match part {
         "sheet" => object([
             ("sheet", quoted(t.ask(Call { path: "${at(app)}/sheet", token: token.clone() })?.body)),
@@ -371,7 +371,20 @@ priv fn inspect_part(t: Temper, token: str, app: str, part: str) -> str needs { 
             object([("interface", if is_name(page.surface_version) { page.surface_version } else { "null" }), ("page", quoted(page.body)), ("pages", member_of(named.root(), "pages")), ("next", quoted("Send a changed page whole with set_app_interface. pages are the named ones beside it."))])
         },
         "activity" => object([("activity", array(changes_in(t, token, shape_of(t, token, app)?)?)), ("next", quoted("Read a record with its thing and id."))]),
-        _ => fail bad_input("There is no part $part here.", "The parts are sheet, temper, surface and activity."),
+        "hooks" => {
+            let doc = doc_of(t.ask(Call { path: "${at(app)}/hooks", token: token.clone() })?.body)?
+            let hooks: Vec<str> = []
+            if doc.root().get("hooks") is .Some(all) {
+                let each = all.elems()
+                while each.next(all) is .Some(one) {
+                    let members = members_of(one)
+                    if links.hook_at(text_in(one, "path") ?? "") is .Some(address) { members.push(("address", quoted(address))) }
+                    hooks.push(object(members))
+                }
+            }
+            object([("hooks", array(hooks)), ("next", quoted("The other service sends its requests as POST to a hook's ${if links.hooks.is_empty() { "path, at the address where Temper is reached" } else { "address" }}. deliveries are what came since Temper started, the newest first, each with why it was turned away. A key that is not set is set with set_app_hook, or by whoever keeps the app's secrets."))])
+        },
+        _ => fail bad_input("There is no part $part here.", "The parts are sheet, temper, surface, activity and hooks."),
     }
 }
 
@@ -873,11 +886,12 @@ priv fn delete_app(t: Temper, token: str, args: std.json.DocNode) -> str needs {
 // ---- set_app_hook
 
 /// Seal the key that a route checks requests with. Which keys a route reads is in the app's own description.
-priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
+priv fn set_app_hook(t: Temper, links: Links, token: str, args: std.json.DocNode) -> str needs { Reach } fails { Stop } {
     let app = app_named(args)?
     let .Some(hook) = said(args, "hook")? else { fail bad_input("This call names no hook.", "Send hook: the name of an ingress of the app.") }
     let doc = doc_of(t.ask(Call { path: "${at(app)}/openapi.json", token: token.clone() })?.body)?
     let mine: Vec<str> = []
+    let pin = ""
     let hooks: Vec<str> = []
     let others: Vec<(str, str)> = []
     if doc.root().get("x-temper-vault") is .Some(entries) {
@@ -885,7 +899,7 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
         while each.next(entries) is .Some(one) {
             let key = text_in(one, "handle") ?? ""
             if text_in(one, "route") is .Some(route) {
-                if route == hook { mine.push(key); continue }
+                if route == hook { mine.push(key); pin = text_in(one, "for") ?? ""; continue }
                 if !hooks.contains(route) { hooks.push(route.clone()) }
                 others.push((key, route))
             } else if text_in(one, "destination") is .Some(egress) { others.push((key, egress)) }
@@ -896,27 +910,37 @@ priv fn set_app_hook(t: Temper, token: str, args: std.json.DocNode) -> str needs
     let key = mine.find({ k => !others.any({ o => o.0 == k }) }) ?? mine[0].clone()
     let shared = [o.1.clone() for o in others if o.0 == key]
     let given = said(args, "secret")?
+    let headers: Vec<(str, str)> = [("Content-Type", "application/octet-stream")]
+    // Kept for this hook alone, so that no later version of the app sends it anywhere.
+    if shared.is_empty() && !pin.is_empty() { headers.push((VAULT_FOR, pin)) }
     let secret = given ?? random_hex(32)?
-    let call = Call { method: "POST", path: "${at(app)}/vault/$key", token: token.clone(), headers: [("Content-Type", "application/octet-stream"), (VAULT_VERSION, "0")], body: secret.clone(), ms: CHANGE_MS }
+    let call = Call { method: "POST", path: "${at(app)}/vault/$key", token: token.clone(), headers: with_version(headers, "0"), body: secret.clone(), ms: CHANGE_MS }
     let replaced = false
     let reply = t.ask(call) catch { why => {
         // Temper replaces a key only for someone who says which version of it they replace.
         let .Some(version) = version_now(why) else { fail why }
         replaced = true
-        t.ask(Call { method: "POST", path: call.path.clone(), token: token.clone(), headers: [("Content-Type", "application/octet-stream"), (VAULT_VERSION, "$version")], body: secret.clone(), ms: CHANGE_MS })?
+        t.ask(Call { method: "POST", path: call.path.clone(), token: token.clone(), headers: with_version(headers, "$version"), body: secret.clone(), ms: CHANGE_MS })?
     } }
+    let path = "/tenants/${tenant_of(token, app)}/apps/${sides_of(app).1}/hooks/$hook"
     let members: Vec<(str, str)> = [
-        ("app", quoted(app)), ("hook", quoted(hook)), ("path", quoted("/tenants/${tenant_of(token, app)}/apps/${sides_of(app).1}/hooks/$hook")), ("key", quoted(key)),
+        ("app", quoted(app)), ("hook", quoted(hook)), ("path", quoted(path)), ("key", quoted(key)),
         ("version", member_of(doc_of(reply.body)?.root(), "version")), ("replaced", "$replaced"),
     ]
+    if links.hook_at(path) is .Some(address) { members.push(("address", quoted(address))) }
     if !shared.is_empty() { members.push(("also_read_by", array([quoted(name) for name in shared]))) }
     if given.is_none() { members.push(("secret", quoted(secret))) }
-    members.push(("next", quoted("${if given.is_none() { "Give the other service this secret now: it is sealed and is not shown again. " } else { "The secret is sealed. " }}The service sends its requests as POST to path, at the address where Temper is reached.")))
+    members.push(("next", quoted("${if given.is_none() { "Give the other service this secret now: it is sealed and is not shown again. " } else { "The secret is sealed. " }}The service sends its requests as POST to ${if links.hooks.is_empty() { "path, at the address where Temper is reached" } else { "address" }}. inspect_app with part hooks shows what came and why any was turned away.")))
     object(members)
 }
 
 /// The header that says which version of a key is replaced, 0 for none.
 priv const VAULT_VERSION: str = "x-temper-vault-version"
+
+priv fn with_version(headers: Vec<(str, str)>, version: str) -> Vec<(str, str)> { let all = headers.clone(); all.push((VAULT_VERSION.clone(), version.clone())); all }
+
+/// The header that says what a key is for.
+priv const VAULT_FOR: str = "x-temper-vault-for"
 
 /// The version a key is at, if that is why Temper refused.
 priv fn version_now(why: Stop) -> Option<u64> {

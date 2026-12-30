@@ -6,13 +6,15 @@ unikon-mcp-blood: UniKon for AI agents, as an MCP server in front of any Temper 
 
   unikon-mcp-blood serve --temper <url> [--listen 127.0.0.1:8791] [--app-url <url with {app} in it>]
                          [--resource <this server's public url, ending in /mcp> --auth-server <url>]
-                         [--allow-origin <https://site>] [--about <file>]
+                         [--allow-origin <https://site>] [--about <file>] [--hooks-at <url>]
       Take MCP requests at POST /mcp, and stream records as they change at GET /mcp?app=<app>&thing=<thing>.
 
       Every request needs an Authorization Bearer token. It goes to Temper as it came, and Temper says who that is and
       what they may do. This server holds no key and keeps nothing.
 
       --app-url is where an app's page is, such as https://{app}.unikon.app/, and answers then have its link.
+      --hooks-at is the address that other services reach the apps' hooks at, such as https://unikon.example, and what
+      is said of a hook then has its whole address. It is where a gateway or the node itself listens for them.
       --resource and --auth-server have a client find out where to sign in.
       --allow-origin lets the pages of a site call this server from a browser. It may be given more than once.
       --about is a JSON file with what this server says of itself in place of UniKon's words: {"name","title",
@@ -49,6 +51,7 @@ pub fn Config.parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { BadAr
                 if !value.ends_with("/mcp") { fail BadArgs { why: "--resource should end in /mcp" } }
                 c.links.resource = value
             },
+            "--hooks-at" => { c.links.hooks = std.text.trim_matches(value, "/") },
             "--auth-server" => { c.links.auth_server = value },
             "--about" => { c.links.about = about_in(value)? },
             "--allow-origin" => c.origins.push(value),

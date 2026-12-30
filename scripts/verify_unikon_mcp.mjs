@@ -713,6 +713,9 @@ try {
       assert.equal(await knock(made, "old"), 401);
       assert.equal(await knock(given, "second"), 200);
       assert.deepEqual(await until("both notes", async () => { const all = await notes(); return all.length === 2 ? all : null; }), ["first", "second"]);
+      const [heard] = (await does("inspect_app", { app: "inbox", part: "hooks" })).hooks;
+      assert.deepEqual([heard.name, heard.path, heard.keys], ["orders", hook.path, [{ handle: "signing_key", is_set: true }]]);
+      assert.deepEqual(heard.deliveries.map((d) => [d.status, d.outcome]), [[200, "done"], [401, "refused"], [401, "refused"], [200, "done"]]);
       assert.match((await refuses("not_found", "set_app_hook", { app: "inbox", hook: "payments" })).would_pass, /orders/);
       await refuses("not_found", "set_app_hook", { app: "shop", hook: "orders" });
     });

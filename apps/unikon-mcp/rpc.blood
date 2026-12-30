@@ -20,6 +20,8 @@ pub struct Links {
     pub auth_server: str = "",
     /// An app's address, with `{app}` where its name goes and `{tenant}` where its tenant's does.
     pub app: str = "",
+    /// Where other services reach the apps' hooks, with no slash at the end.
+    pub hooks: str = "",
     /// What this server says that it is, and the guides it has.
     pub about: About = About {},
 }
@@ -28,6 +30,9 @@ pub struct Links {
 fn Links.app_at(l: Links, token: str, app: str) -> Option<str> {
     if l.app.is_empty() || app.is_empty() { .None } else { .Some(l.app.replace("{app}", sides_of(app).1).replace("{tenant}", tenant_of(token, app))) }
 }
+
+/// The whole address of a hook whose path this is, or none if this server was not told where hooks are reached.
+fn Links.hook_at(l: Links, path: str) -> Option<str> { if l.hooks.is_empty() { .None } else { .Some("${l.hooks}$path") } }
 
 /// Where a client reads who signs people in (RFC 9728), or none.
 priv fn Links.metadata_at(l: Links) -> Option<str> {
