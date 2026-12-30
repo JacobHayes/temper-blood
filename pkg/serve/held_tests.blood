@@ -1,0 +1,73 @@
+/// A role whose holders a record of the automaton's own names.
+namespace temper_serve
+
+priv const HELD_BY_GRANT: str = r#"
+@temper.automaton(name: "heldshop", roles: ["keeper", "owner"])
+@temper.statement("permit role(keeper) on automaton propose")
+@temper.statement("permit role(keeper) on automaton deploy")
+@temper.statement("permit role(keeper) on Shop moves [open, add]")
+@temper.statement("permit role(owner) on Shop moves [add, drop]")
+@temper.statement("permit role(owner) on Stall moves [found]")
+@temper.statement("permit role(owner) on Shop read *")
+pub enum ShopStatus { Open }
+pub enum StallStatus { Up }
+@derive(temper.Entity)
+pub struct Shop { pub status: ShopStatus, pub owners: Set<User> }
+@derive(temper.Transitions)
+impl Shop {
+    @temper.action
+    pub fn open() -> Shop { Shop { status: ShopStatus.Open, owners: Set() } }
+    @temper.action
+    pub fn add(mut self, who: User) { self.owners = self.owners.add(who) }
+    @temper.action
+    pub fn drop(mut self, who: User) { self.owners = self.owners.filter({ u => u != who }) }
+}
+@derive(temper.Entity)
+pub struct Stall { pub status: StallStatus }
+@derive(temper.Transitions)
+impl Stall {
+    @temper.action
+    pub fn found() -> Stall { Stall { status: StallStatus.Up } }
+}
+"#
+
+priv fn held_asks(mut e: Engine, method: str, path: str, person: str, body: str, roles: str = "") -> u64 needs { Outside, std.test.Asserts } {
+    web(mut e, Gate {}, sent("$method /tenants/t1/automatons/heldshop/$path", listed_as(person, roles), body)).status
+}
+
+test "whoever a record names holds the role, in every type of record and from their next request on, and no grant gives it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-held")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, ["heldshop"])?
+            let e = node("a", at, dir.join("held")?)?
+            defer Engine.close(move e)
+            assert web(mut e, Gate {}, sent("POST /tenants/t1/automatons", listed_as("rita", "keeper"), HELD_BY_GRANT)).status == 200
+            std.test.assert_eq("open", held_asks(mut e, "POST", "Shop/main/open", "rita", "{}", "keeper"), 200)
+            let grant = "{\"subject\":\"ann\",\"role\":\"owner\"}"
+            std.test.assert_eq("a grant, while it gives the role", held_asks(mut e, "POST", "grants", "rita", grant, "keeper"), 200)
+            std.test.assert_eq("held by it", held_asks(mut e, "POST", "Stall/a/found", "ann", "{}"), 200)
+
+            // From this version on the record says it, and the grant is there to be read and taken back, and gives nothing.
+            let next = edited(HELD_BY_GRANT, "@temper.statement(\"permit role(keeper) on automaton propose\")", "@temper.role(name: \"owner\", held_by: \"Shop/main.owners\")\n@temper.statement(\"permit role(keeper) on automaton propose\")")
+            std.test.assert_eq("evolve", e.evolve(t1("heldshop"), 1, next, Caller { person: .Some("rita"), roles: ["keeper"], ..owner() }).status, 200)
+            std.test.assert_eq("by the grant", held_asks(mut e, "POST", "Stall/b/found", "ann", "{}"), 403)
+            std.test.assert_eq("another grant", held_asks(mut e, "POST", "grants", "rita", "{\"subject\":\"bo\",\"role\":\"owner\"}", "keeper"), 422)
+            std.test.assert_eq("take it back", held_asks(mut e, "POST", "grants/take", "rita", grant, "keeper"), 200)
+
+            std.test.assert_eq("name them", held_asks(mut e, "POST", "Shop/main/add", "rita", "{\"who\":\"ann\"}", "keeper"), 200)
+            std.test.assert_eq("another type of record", held_asks(mut e, "POST", "Stall/c/found", "ann", "{}"), 200)
+            std.test.assert_eq("an agent of theirs", web(mut e, Gate {}, sent("GET /tenants/t1/automatons/heldshop/Shop/main", "X-Caller-Person: ann\r\nX-Caller-Agent: bot", "")).status, 200)
+            std.test.assert_eq("nobody else", held_asks(mut e, "POST", "Stall/d/found", "bo", "{}"), 403)
+            std.test.assert_eq("one of them names another", held_asks(mut e, "POST", "Shop/main/add", "ann", "{\"who\":\"bo\"}"), 200)
+            std.test.assert_eq("who holds it too", held_asks(mut e, "POST", "Shop/main/drop", "bo", "{\"who\":\"ann\"}"), 200)
+            std.test.assert_eq("off the list", held_asks(mut e, "GET", "Shop/main", "ann", ""), 403)
+            // Another record of the same type names nobody.
+            std.test.assert_eq("open another", held_asks(mut e, "POST", "Shop/other/open", "rita", "{}", "keeper"), 200)
+            std.test.assert_eq("name them there", held_asks(mut e, "POST", "Shop/other/add", "rita", "{\"who\":\"ann\"}", "keeper"), 200)
+            std.test.assert_eq("which gives nothing", held_asks(mut e, "GET", "Shop/main", "ann", ""), 403)
+            forget(at, ["heldshop"])?
+        }
+    }
+}

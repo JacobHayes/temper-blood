@@ -56,6 +56,8 @@ priv struct BLower {
     priv helper_calls: u64 = 0,
     priv roles: Vec<str> = [],
     priv explicit_roles: bool = false,
+    /// Each role that a record names the holders of, and where its attribute is.
+    priv held: Vec<(temper_ir.HeldRole, Pos)> = [],
     priv groups: Vec<str> = [],
     priv agent_kinds: Vec<str> = [],
     priv imports: Vec<temper_ir.ImportDecl> = [],
@@ -356,6 +358,11 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
                 let .Some(ks) = bval_as_str_list(v) else { fail wrong(a.pos, "`agent_kinds` must be a list of strings") }
                 for k in ks { l.ensure_agent_kind(k) }
             }
+        } else if battr_is2(a, "temper", "role") {
+            let held = bl_held_role(a)?
+            l.ensure_role(held.role)
+            if l.held.any({ h => h.0.role == held.role }) { fail wrong(a.pos, "`@temper.role` says twice who holds `${held.role}`") }
+            l.held.push((held, a.pos))
         } else if battr_is2(a, "temper", "secret") {
             let name = match battr_first_pos(a) {
                 .Some(v) => bval_as_name(v),
@@ -559,6 +566,7 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
             }
         }
     }
+    for (h, at) in l.held { bl_check_held(h, at, records)? }
     let renames = bl_renames(l, ast, entity_structs, impls, records)?
     temper_ir.AppIr {
         renames,
@@ -579,7 +587,30 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
         exprs: l.pool,
         subscriptions: l.subscriptions,
         is_private: app_private,
+        held: [h.0.clone() for h in l.held],
     }
+}
+
+/// `@temper.role(name: "owner", held_by: "Install/main.owners")`.
+priv fn bl_held_role(a: BAttr) -> temper_ir.HeldRole fails { ParseError } {
+    let how = "`@temper.role` takes a role and the field that names who holds it, as `@temper.role(name: \"owner\", held_by: \"Server/main.owners\")`"
+    let .Some(role) = if battr_named(a, "name") is .Some(v) { bval_as_name(v) } else { Option<str>.None } else { fail wrong(a.pos, how) }
+    let .Some(said) = if battr_named(a, "held_by") is .Some(v) { bval_as_str(v) } else { Option<str>.None } else { fail wrong(a.pos, how) }
+    // An id may hold either sign.
+    let slash = std.text.find(said, "/") ?? said.len()
+    let parts: Vec<str> = [part.clone() for part in said.split(".")]
+    let field = parts[parts.len() - 1].clone()
+    if slash + 2 + field.len() >= said.len() { fail wrong(a.pos, how) }
+    let held = temper_ir.HeldRole { role, record: said[0..slash].clone(), id: said[slash + 1..said.len() - field.len() - 1].clone(), field: field.clone() }
+    if held.role.is_empty() || held.record.is_empty() || held.field.is_empty() { fail wrong(a.pos, how) }
+    held
+}
+
+/// That the field is there and names people.
+priv fn bl_check_held(h: temper_ir.HeldRole, at: Pos, records: Vec<temper_ir.RecordIr>) fails { ParseError } {
+    let .Some(rec) = records.find({ r => r.name == h.record }) else { fail wrong(at, "`@temper.role` names no record type `${h.record}` of this automaton") }
+    let .Some(f) = rec.fields.find({ f => f.name == h.field }) else { fail wrong(at, "`@temper.role` names no field `${h.field}` of `${h.record}`") }
+    if !(f.ty is .TUser | .TOpt(.TUser) | .TList(.TUser) | .TSet(.TUser)) { fail wrong(at, "`${h.record}.${h.field}` does not say who holds `${h.role}`: it should be a `Set<User>`, a list of them, a `User` or an `Option<User>`") }
 }
 
 // ---- Runtime edge attributes (@temper.egress, @temper.ingress, @temper.module)
@@ -2760,6 +2791,7 @@ priv fn bl_parse_grantable(l: BLower, e: BExpr, pos: Pos) -> temper_ir.Grantable
                     if args.len() != 1 { fail wrong(pos, "`role(...)` takes 1 argument") }
                     let .Some(r) = bl_expr_as_name(args[0]) else { fail wrong(pos, "`role(...)` expects a role name") }
                     if !l.roles.contains(r) { fail wrong(pos, "unknown role `$r` in grant (declare it in `@temper.roles(...)`)") }
+                    if l.held.find({ h => h.0.role == r }) is .Some(h) { fail wrong(pos, "no grant gives the role `$r`: `${h.0.record}/${h.0.id}.${h.0.field}` names who holds it, so a move changes that") }
                     .GrantRole(r)
                 },
                 "group" => {

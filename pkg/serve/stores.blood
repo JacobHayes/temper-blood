@@ -434,9 +434,9 @@ pub fn Stores.field(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, fi
     match s.turn(place.app, a)? { .Some(i) => s.files[i].store.field(place.record, place.id, field)?, .None => s.lines[0].field(place.record, place.id, field)? }
 }
 
-/// The role that a field of a record of `a` names for `user`, if it names one.
-pub fn Stores.listed(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, field: str, user: str) -> Option<str> needs { Outside } fails { temper_sqldb.StoreError } {
-    match s.turn(place.app, a)? { .Some(i) => s.files[i].store.listed(place.record, place.id, field, user)?, .None => s.lines[0].listed(place.record, place.id, field, user)? }
+/// The role that a field of a record of `a` names for `user`, if it names one. One that only says who names `held` for them.
+pub fn Stores.listed(mut s: Stores, a: temper_admit.AdmittedApp, place: Place, field: str, user: str, held: str = "") -> Option<str> needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(place.app, a)? { .Some(i) => s.files[i].store.listed(place.record, place.id, field, user, held)?, .None => s.lines[0].listed(place.record, place.id, field, user, held)? }
 }
 
 /// The caller with all they hold in this automaton: what their token says, and what they were granted since. So are

@@ -59,16 +59,22 @@ priv fn word_of(v: temper_ir.Value) -> Option<str> {
     }
 }
 
-/// The role that a record's field names for `user`, if it is a map that names one for them. Nobody's policy is asked:
-/// it is the automaton that reads this, for a grant that its own policy let somebody give.
-priv fn run_listed<E>(here: Here, record: str, id: str, field: str, user: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Option<str> fails { StoreError, E } {
+/// The role that a record's field names for `user`, if it is a map that names one for them. A field that only says who,
+/// as a set of people does, names `held` for each of them, or with "" nothing. Nobody's policy is asked: it is the
+/// automaton that reads this, for a grant that its own policy let somebody give, or because its source says so.
+priv fn run_listed<E>(here: Here, record: str, id: str, field: str, user: str, held: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Option<str> fails { StoreError, E } {
     here.check_version(ask(here.version())?)?
     // The grant may have been given when they were called something else.
     let .Some(rec) = here.app.find_record(temper_ir.now_called(here.app.renames, .ItsRecord, "", record)) else { return .None }
     let .Some(stored) = read_first(rec, ask(here.load(rec, id, false))?)? else { return .None }
-    let .Some(.VMap(entries)) = stored.row.get(temper_ir.now_called(here.app.renames, .ItsField, rec.name, field)) else { return .None }
-    for (who, what) in entries { if word_of(who) == .Some(user.clone()) { return word_of(what) } }
-    .None
+    let .Some(said) = stored.row.get(temper_ir.now_called(here.app.renames, .ItsField, rec.name, field)) else { return .None }
+    if said is .VMap(entries) {
+        for (who, what) in entries { if word_of(who) == .Some(user.clone()) { return word_of(what) } }
+        return .None
+    }
+    if held.is_empty() { return .None }
+    let is_named = match said { .VList(all) | .VSet(all) => all.any({ who => word_of(who) == .Some(user.clone()) }), _ => word_of(said) == .Some(user.clone()) }
+    if is_named { .Some(held.clone()) } else { .None }
 }
 
 /// What came of giving a grant or taking one back. `position` is where the automaton's log has it.
@@ -80,12 +86,12 @@ pub enum GrantDone { At { position: u64 }, NotDeclared, HeldAlready, NotHeld, Ov
 /// every role that may deploy the automaton.
 priv fn given_by(app: temper_ir.AppIr, kind: GrantKind, value: str) -> Option<Holding> {
     match kind {
-        .Role => if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
-        .Approver => if value == "true" || value.is_empty() { .Some(Holding { roles: [], groups: [] }) } else if app.roles.contains(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
+        .Role => if app.grants_role(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
+        .Approver => if value == "true" || value.is_empty() { .Some(Holding { roles: [], groups: [] }) } else if app.grants_role(value) { .Some(Holding { roles: [value.clone()], groups: [] }) } else { .None },
         .Group | .Class => if app.groups.contains(value) { .Some(Holding { roles: [], groups: [value.clone()] }) } else { .None },
         .Listed | .Members => if ListedIn.of(value).is_some() { .Some(Holding { roles: [], groups: [] }) } else { .None },
         .Ownership => {
-            let roles = owner_roles(app)
+            let roles = [role.clone() for role in owner_roles(app) if app.grants_role(role)]
             if roles.is_empty() || !(value == "owner" || roles.contains(value)) { .None } else { .Some(Holding { roles, groups: [] }) }
         },
     }

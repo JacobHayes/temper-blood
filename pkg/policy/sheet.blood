@@ -107,7 +107,7 @@ priv fn callers_of(app: temper_ir.AppIr) -> Vec<CallerRights> {
         if seen.contains(s.who) { continue }
         seen.push(s.who.clone())
         out.push(CallerRights {
-            who: who_words(s.who),
+            who: if s.who is .HasRole(role) && app.held.find({ h => h.role == role }) is .Some(h) { "${who_words(s.who)}, whom ${h.record}/${h.id}.${h.field} names" } else { who_words(s.who) },
             can: rights(app, s.who, .Permit),
             cannot: rights(app, s.who, .Forbid),
         })

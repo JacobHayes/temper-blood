@@ -33,6 +33,13 @@ pub fn bundle_hash(app: AppIr) -> str {
     // An automaton that listens to nobody keeps the digest it had before there were subscriptions.
     if !app.subscriptions.is_empty() { put_set(mut c, [subscription_digest(s) for s in app.subscriptions]) }
     if !app.renames.is_empty() { put_str(mut c, "renames"); put_set(mut c, [rename_digest(r) for r in app.renames]) }
+    if !app.held.is_empty() { put_str(mut c, "held"); put_set(mut c, [held_digest(h) for h in app.held]) }
+    finish(c)
+}
+
+priv fn held_digest(h: HeldRole) -> str {
+    let c = canon("held_role")
+    for part in [h.role.clone(), h.record.clone(), h.id.clone(), h.field.clone()] { put_str(mut c, part) }
     finish(c)
 }
 

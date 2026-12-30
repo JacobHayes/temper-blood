@@ -548,6 +548,11 @@ pub fn PolicyStmt.looks_back(s: PolicyStmt) -> bool { s.when_temporal.is_some() 
 
 // ---- The automaton
 
+/// The people that `field` of the record `record` of the id `id` names hold `role`, for as long as it names them, and
+/// nobody holds it by a grant.
+@derive(Eq, Hash, Show)
+pub struct HeldRole { pub role: str, pub record: str, pub id: str, pub field: str }
+
 /// One version of an automaton. Every `ExprId` in it is of `exprs`.
 @derive(Show)
 pub struct AppIr {
@@ -572,6 +577,8 @@ pub struct AppIr {
     pub subscriptions: Vec<SubscribeDecl> = [],
     /// What things of it were called in earlier versions.
     pub renames: Vec<Rename> = [],
+    /// The roles that a record of its own says who holds.
+    pub held: Vec<HeldRole> = [],
 }
 
 /// An automaton with nothing declared yet.
@@ -594,6 +601,9 @@ pub fn AppIr.new(name: str, summary: str, version: u64) -> AppIr {
         exprs: ExprPool.new(),
     }
 }
+
+/// Whether a grant may give this role: one that the automaton declares, and that no record of its own names the holders of.
+pub fn AppIr.grants_role(app: AppIr, role: str) -> bool { app.roles.contains(role) && !app.held.any { h => h.role == role } }
 
 /// The record type with this wire name.
 pub fn AppIr.find_record(app: AppIr, name: str) -> Option<view RecordIr> {

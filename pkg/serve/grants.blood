@@ -107,7 +107,11 @@ priv fn Engine.grants_once(mut e: Engine, app: temper_sqldb.Address, caller: Cal
             if ask.kind is .Listed | .Members && !e.relisted.contains(app) { e.relisted.push(app.clone()) }
             Answer { status: 200, body: std.json.encode(GrantNow { position }) }
         },
-        .NotDeclared => coded(422, "bad_grant", "${app.name} has no such ${ask.kind.word()} as `${ask.value}`", ask.kind.word()),
+        .NotDeclared => {
+            let held = e.loaded[i].admitted.app.held.find({ h => ask.kind is .Role && h.role == ask.value })
+            let why = if held is .Some(h) { "no grant gives the role `${h.role}` of ${app.name}: `${h.record}/${h.id}.${h.field}` names who holds it" } else { "${app.name} has no such ${ask.kind.word()} as `${ask.value}`" }
+            coded(422, "bad_grant", why, ask.kind.word())
+        },
         .OverAlready => coded(422, "bad_grant", "the grant would end before it begins", "expiry"),
         // A list is given to an automaton by whatever sets it up, which may do so again: it holds it, as was asked.
         .HeldAlready if ask.kind is .Listed | .Members => Answer { status: 200, body: object([("ok", "true"), ("held", "true")]) },
@@ -125,7 +129,7 @@ fn Engine.answer_new(mut e: Engine, app: temper_sqldb.Address, why: temper_sqldb
 // ---- Roles that another automaton's record names
 
 /// The caller with all they hold in an automaton: what their token says, what they were granted since, and the
-/// role that each record names for them which the automaton at `at` was granted the list of. So are those they read for.
+/// role that each record names for them which the automaton at `at` was granted the list of, or which its source says holds one. So are those they read for.
 /// The records are read now, so whoever is taken off one holds nothing by it at their next request.
 pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let app = e.loaded[at].at.clone()
@@ -135,8 +139,12 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
     let lists: Vec<str> = []
     let alone: Vec<str> = []
     let out = e.stores.granted(app, e.loaded[at].admitted, came, now, mut lists, mut alone)?
+    for h in e.loaded[at].admitted.app.held.clone() {
+        out = e.named_in(at, temper_sqldb.ListedIn { app: app.name.clone(), record: h.record.clone(), id: h.id.clone(), field: h.field.clone() }, out, [h.role.clone()], false, h.role)?
+    }
     if lists.is_empty() { return out }
-    let roles = e.loaded[at].admitted.app.roles.clone()
+    let its = e.loaded[at].admitted.app
+    let roles = [role.clone() for role in its.roles if its.grants_role(role)]
     // An automaton that is for the people on its lists alone has nobody else, whatever they hold and whoever they are,
     // until a list names them. A list that can't be read names nobody.
     if !alone.is_empty() { out = shut_out(out) }
@@ -173,15 +181,16 @@ priv fn shut_out(c: Caller) -> Caller {
     out
 }
 
-/// `lets_in` says that the automaton is for this list's people alone, so whoever it names is one of them.
-priv fn Engine.named_in(mut e: Engine, j: u64, list: temper_sqldb.ListedIn, c: Caller, roles: Vec<str>, lets_in: bool) -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
+/// `lets_in` says that the automaton is for this list's people alone, so whoever it names is one of them. `held` is the role
+/// of whoever a field that names no roles has.
+priv fn Engine.named_in(mut e: Engine, j: u64, list: temper_sqldb.ListedIn, c: Caller, roles: Vec<str>, lets_in: bool, held: str = "") -> Caller needs { Outside } fails { temper_sqldb.StoreError } {
     let out = c.clone()
     out.also = []
-    for other in c.also { out.also.push(e.named_in(j, list, other, roles, lets_in)?) }
+    for other in c.also { out.also.push(e.named_in(j, list, other, roles, lets_in, held)?) }
     let user: Option<str> = if c.known_as.is_some() { c.known_as.clone() } else { c.person.clone() }
     let .Some(who) = user else { return out }
     let place = Place { app: e.loaded[j].at.clone(), record: list.record.clone(), id: list.id.clone() }
-    let .Some(role) = e.stores.listed(e.loaded[j].admitted, place, list.field, who)? else { return out }
+    let .Some(role) = e.stores.listed(e.loaded[j].admitted, place, list.field, who, held)? else { return out }
     if lets_in { out.outside = false }
     if roles.contains(role) && !out.roles.contains(role) { out.roles.push(role.clone()) }
     out

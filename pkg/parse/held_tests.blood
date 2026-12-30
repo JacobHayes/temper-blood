@@ -1,0 +1,43 @@
+/// `@temper.role`: which field may say who holds a role, and that nothing else does.
+namespace temper_parse
+
+priv const HELD_SHOP: str = r#"
+@temper.automaton(name: "shop", roles: ["keeper", "clerk"])
+@temper.role(name: "clerk", held_by: "Shop/main.st.clerks")
+@temper.statement("permit role(keeper) on automaton propose")
+@temper.statement("permit role(keeper) on automaton deploy")
+@temper.statement("permit role(keeper) on Shop moves [open, hire]")
+@temper.statement("permit role(clerk) on Shop read *")
+pub enum ShopStatus { Open }
+@derive(temper.Entity)
+pub struct Shop { pub status: ShopStatus, pub clerks: Set<User>, pub name: String }
+@derive(temper.Transitions)
+impl Shop {
+    @temper.action
+    pub fn open(name: String) -> Shop { Shop { status: ShopStatus.Open, clerks: Set(), name: name } }
+    @temper.action
+    pub fn hire(mut self, who: User) { self.clerks = self.clerks.add(who) }
+}
+"#
+
+priv fn held_shop(from: str, to: str) -> Result<temper_ir.AppIr, ParseError> { parse_blood(HELD_SHOP.replace(from, to), 1) }
+
+test "a role is of whoever a field of people names, and the digest says so" {
+    let app = parse_blood(HELD_SHOP, 1)?
+    assert app.held == [temper_ir.HeldRole { role: "clerk", record: "Shop", id: "main.st", field: "clerks" }]
+    assert app.grants_role("keeper") && !app.grants_role("clerk")
+    assert temper_ir.bundle_hash(app) != temper_ir.bundle_hash(held_shop("Shop/main.st.clerks", "Shop/main.clerks")?)
+}
+
+test "a role is held by no field that is not there or names nobody, by one alone, and given by no move" {
+    for (from, to) in [
+        ("Shop/main.st.clerks", "Till/main.clerks"),
+        ("Shop/main.st.clerks", "Shop/main.hands"),
+        ("Shop/main.st.clerks", "Shop/main.name"),
+        ("Shop/main.st.clerks", "Shop.clerks"),
+        ("Shop/main.st.clerks", "Shop/.clerks"),
+        (", held_by: \"Shop/main.st.clerks\"", ""),
+        ("@temper.role(", "@temper.role(name: \"clerk\", held_by: \"Shop/b.clerks\")\n@temper.role("),
+        ("self.clerks = self.clerks.add(who)", "temper.give_grant(who, role(\"clerk\"))"),
+    ] { assert held_shop(from, to).is_err() }
+}

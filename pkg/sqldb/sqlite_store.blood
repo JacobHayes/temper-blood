@@ -253,9 +253,9 @@ pub fn SqliteAppStore.holding(mut s: SqliteAppStore, subject: str, issuer: str, 
 }
 
 /// The role that a field of one of this automaton's records names for `user`, for an automaton that was granted it.
-pub fn SqliteAppStore.listed(mut s: SqliteAppStore, record_name: str, id: str, field: str, user: str) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
+pub fn SqliteAppStore.listed(mut s: SqliteAppStore, record_name: str, id: str, field: str, user: str, held: str = "") -> Option<str> needs { std.sys.Fs } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
-    file_run<Option<str>>(mut s.db, "BEGIN", { mut db => try run_listed<StoreError>(here, record_name, id, field, user, { q => ask_file(mut db, q)? }) })?
+    file_run<Option<str>>(mut s.db, "BEGIN", { mut db => try run_listed<StoreError>(here, record_name, id, field, user, held, { q => ask_file(mut db, q)? }) })?
 }
 
 /// The grants that count now, if `ctx` may see them.
