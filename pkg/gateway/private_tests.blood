@@ -179,3 +179,42 @@ test "a record of a private automaton is written by the document that Temper has
         assert others == .Seen { snapshot: Snapshot { position: 0, body: "null" } }
     }
 }
+
+test "a hook goes on to Temper as it came and with no sign-in, and nothing beside it does" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = veiled_gateway()?
+        defer Gateway.close(move g)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let mine: str = "X-Tag: k\r\nAuthorization: Bearer theirs\r\nContent-Type: application/json"
+        let others: str = "Host: here\r\nCookie: session=s\r\nX-Forwarded-For: 10.0.0.1\r\nTailscale-User-Login: ada\r\nX-Caller-Role: owner"
+        for (line, goes_on) in [
+            ("POST /tenants/work/apps/shop/hooks/pay", true), ("POST /tenants/work/automatons/shop/hooks/v1/pay", true)
+            ("GET /tenants/work/apps/shop/hooks/pay", false), ("POST /tenants/work/apps/shop/hooks", false), ("POST /tenants/work/apps/shop/hooks/", false)
+            ("POST /tenants/work/apps/shop/hooks/../vault/k", false), ("POST /tenants/work/apps/shop/hooks/%2e%2e/vault/k", false), ("POST /tenants/work/apps/shop/vault/k", false), ("POST /api/tenants/work/automatons/shop/hooks/pay", false)
+        ] {
+            let client = veiled_call(g, "$line HTTP/1.1\r\n$mine\r\n$others\r\nContent-Length: 2\r\n\r\n{}")?
+            defer std.sys.Net.close_quiet(move client)
+            let heard: Option<Errand> = .None
+            let until = elapsed_ms() + 3_000
+            let answer = ""
+            while elapsed_ms() < until && !answer.contains("\r\n\r\n") {
+                g.turn(orders, done)?
+                while orders.try_recv() is .Ok(order) {
+                    if order.errand is .Pass { path, .. } && path != "/status" { heard = .Some(order.errand.clone()) }
+                    let _ = done.send(Finished { n: order.n, reply: .Passed { status: 200, kind: "application/json", body: std.bytes.of_str("{}") } }).is_ok()
+                }
+                let more = std.bytes.Bytes.new()
+                let n = std.sys.Net.recv_upto(client, mut more, 65_536) catch { e => { if would_block(e) { continue } else { fail e } } }
+                if n == 0 { break }
+                answer.push(std.text.from_utf8_lossy(more.view_of()))
+            }
+            if goes_on {
+                let words = line.split(" ")
+                assert heard is .Some(.Pass { path, headers, body, .. }) && path == words[1] && body == std.bytes.of_str("{}") && headers == [("X-Tag", "k"), ("Authorization", "Bearer theirs"), ("Content-Type", "application/json")]
+            } else { assert heard.is_none() && !answer.starts_with("HTTP/1.1 200") }
+        }
+    }
+}

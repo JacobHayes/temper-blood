@@ -255,11 +255,31 @@ fn Gateway.serve_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> boo
     true
 }
 
+/// Pass a request to an automaton's hook on to Temper, which checks it with the key of the automaton that its path names.
+/// Nobody signs in for it: whoever sends it signs it. It is the one thing here that a request with no token of its own does to
+/// an automaton, and only a `POST` to `/tenants/<tenant>/apps/<name>/hooks/<route>` is one. The path goes on as it came, since a
+/// signature may be over it. False if this is no such request.
+fn Gateway.serve_hook(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { std.sys.Clock } {
+    if r.method != "POST" || !r.path.starts_with("/tenants/") || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "hooks" || g.known_as(parts[2]).is_none() { return false }
+    if parts.slice(4, parts.len()).any({ p => decoded(p) is .None | .Some("" | "." | "..") }) { return false }
+    g.conns[i].waiting = true
+    g.ask(.Pass { method: r.method.clone(), path: r.path.clone(), headers: hook_headers(r), body: r.body.clone(), is_held: false }, .Pass { conn: g.conns[i].token, keep_alive: r.keep_alive, changes: false, is_held: false })
+    true
+}
+
+/// The headers of a request to a hook that go on: those that its sender chose. What a browser adds by itself, and what
+/// a proxy in front of this gateway says of whoever is there, would tell the automaton who somebody is.
+fn hook_headers(r: Request) -> Vec<(str, str)> {
+    let own: Vec<str> = ["Host", "Connection", "Content-Length", "Keep-Alive", "Proxy-Authorization", "TE", "Trailer", "Upgrade", "Expect", "Cookie", "Forwarded", "Via"]
+    let before: Vec<str> = ["x-caller-", "x-forwarded-", "tailscale-", "cf-access-"]
+    [h.clone() for h in r.headers if !own.any({ o => is_same(h.0, o) }) && !before.any({ b => std.text.ascii_lower_str(h.0).starts_with(b) })]
+}
+
 /// Whether an automaton has this path, `rest` under its own, for something it is given while it runs. Temper says
 /// which methods each of them takes.
 priv fn is_kept(rest: Vec<str>) -> bool {
     match rest.len() {
-        1 => rest[0] is "grants" | "vault" | "webhooks" | "versions" | "rewind" | "replicate" | "surfaces",
+        1 => rest[0] is "grants" | "vault" | "hooks" | "webhooks" | "versions" | "rewind" | "replicate" | "surfaces",
         2 => rest[0] is "vault" | "webhooks" | "surfaces" || (rest[0] == "grants" && rest[1] == "take") || (rest[0] == "policies" && rest[1] == "temporal"),
         3 => rest[0] == "policies" && rest[1] == "temporal",
         _ => false,
