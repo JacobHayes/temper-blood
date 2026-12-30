@@ -257,13 +257,14 @@ fn Gateway.serve_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> boo
 
 /// Pass a request to an automaton's hook on to Temper, which checks it with the key of the automaton that its path names.
 /// Nobody signs in for it: whoever sends it signs it. It is the one thing here that a request with no token of its own does to
-/// an automaton, and only a `POST` to `/tenants/<tenant>/apps/<name>/hooks/<route>` is one. The path goes on as it came, since a
-/// signature may be over it. False if this is no such request.
+/// an automaton, and only a `POST` or a `GET` of `/tenants/<tenant>/apps/<name>/hooks/<route>` is one. The path goes on as it came, with
+/// what follows a `?`, since a signature may be over it and some services ask there whether anybody is at the address. False if this is no such request.
 fn Gateway.serve_hook(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bool needs { std.sys.Clock } {
-    if r.method != "POST" || !r.path.starts_with("/tenants/") || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "hooks" || g.known_as(parts[2]).is_none() { return false }
+    if !(r.method is "POST" | "GET") || !r.path.starts_with("/tenants/") || parts.len() < 5 || !is_automatons(parts[1]) || parts[3] != "hooks" || g.known_as(parts[2]).is_none() { return false }
     if parts.slice(4, parts.len()).any({ p => decoded(p) is .None | .Some("" | "." | "..") }) { return false }
     g.conns[i].waiting = true
-    g.ask(.Pass { method: r.method.clone(), path: r.path.clone(), headers: hook_headers(r), body: r.body.clone(), is_held: false }, .Pass { conn: g.conns[i].token, keep_alive: r.keep_alive, changes: false, is_held: false })
+    let path = if r.query.is_empty() { r.path.clone() } else { "${r.path}?${r.query}" }
+    g.ask(.Pass { method: r.method.clone(), path, headers: hook_headers(r), body: r.body.clone(), is_held: false }, .Pass { conn: g.conns[i].token, keep_alive: r.keep_alive, changes: false, is_held: false })
     true
 }
 
@@ -293,7 +294,8 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     let kept = is_kept(under)
     // A file for a record is put where it is read, as whoever sends it.
     let files = is_file_put(r.method, r.path) && under.len() > 2 && under[0] == "tdata"
-    if !writes && r.method != "GET" && !(kept && r.method == "DELETE") && !files { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
+    let retires = r.method == "DELETE" && parts.len() == 4
+    if !writes && r.method != "GET" && !(kept && r.method == "DELETE") && !files && !retires { return .Some(Answer.refuse(405, "this path takes GET or POST")) }
     if parts.len() == 3 {
         if !writes {
             g.list(i, r, "/status")
@@ -308,6 +310,10 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
     if under.any({ p => decoded(p) is .None | .Some("." | "..") }) { return .Some(Answer.refuse(400, "the path has a part that names nothing")) }
     if what == "tdata" && parts.len() > 5 {
         g.pass(i, r, "$at/${std.text.join(under, "/")}", false)
+        return .None
+    }
+    if retires {
+        g.pass(i, r, at, true)
         return .None
     }
     if kept {

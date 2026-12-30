@@ -38,12 +38,12 @@ pub enum Parsed {
     Bad { answer: Answer },
 }
 
-/// Both are read into memory before anything is known about them, so both need an end. The longest body is an
-/// automaton's source on its way to Temper, which takes no more than this either.
+/// Both are read into memory before anything is known about them, so both need an end.
 pub const HEAD_MAX: u64 = 16_384
 pub const BODY_MAX: u64 = 1_048_576
 
-/// The longest file a record is given, which is what Temper takes. Only a `PUT` to a record's `$$value` is one.
+/// The longest file a record is given, and the longest that an automaton is with its modules, which is what Temper takes. Only a
+/// `PUT` to a record's `$$value` is the one.
 pub const RECORD_FILE_MAX: u64 = 8_388_608
 
 /// Whether a request line's method and path are those of a file for a record.
@@ -51,6 +51,9 @@ pub fn is_file_put(method: str, path: str) -> bool {
     let at = path.find("?") ?? path.len()
     method == "PUT" && (path[0..at].ends_with("/$$value") || path[0..at].ends_with("/%24value"))
 }
+
+/// Whether an automaton is sent there, and with it perhaps modules that are built already.
+priv fn is_deploy(method: str, path: str) -> bool { method == "POST" && path.starts_with("/api/") && (path.ends_with("/automatons") || path.ends_with("/evolve")) }
 
 /// The first request in what a connection has sent.
 pub fn parse_request(sent: [u8]) -> Parsed {
@@ -86,7 +89,7 @@ pub fn parse_request(sent: [u8]) -> Parsed {
         headers.push((name, value))
     }
     let size = length ?? 0
-    let most = if is_file_put(first[0], first[1]) { RECORD_FILE_MAX } else { BODY_MAX }
+    let most = if is_file_put(first[0], first[1]) || is_deploy(first[0], first[1]) { RECORD_FILE_MAX } else { BODY_MAX }
     if size > most { return bad(413, "the body is longer than $most bytes") }
     let used = end + 4 + size
     if sent.len() < used { return .Partial }
