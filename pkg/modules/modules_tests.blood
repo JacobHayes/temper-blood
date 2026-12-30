@@ -167,23 +167,23 @@ test "a request is signed as its egress says, and one that takes the app's own m
 test "a request is checked as its ingress says: by a secret alone, or by a digest of its body" {
     let keys = keys_of([("old", "o1d"), ("new", SECRET), ("none", "")])
     let plain = told([("header", "X-Token"), ("prefix", "Bearer ")])
-    assert verify_by_params("check", with_header(order(), "x-token", "Bearer $SECRET"), keys, plain, 0)? == VerifyOutcome { ok: true, reason: "", inputs_json: order().body }
-    assert verify_by_params("check", with_header(order(), "x-token", "Bearer o1d"), keys, plain, 0)?.ok
-    for said in ["", "Bearer ", SECRET.clone(), "Bearer $SECRET ", "bearer $SECRET"] { assert !verify_by_params("check", with_header(order(), "X-Token", said), keys, plain, 0)?.ok }
-    assert !verify_by_params("check", order(), keys, plain, 0)?.ok
+    assert verify_by_params("check", with_header(order(), "x-token", "Bearer $SECRET"), keys, plain)? == VerifyOutcome { ok: true, reason: "", inputs_json: order().body }
+    assert verify_by_params("check", with_header(order(), "x-token", "Bearer o1d"), keys, plain)?.ok
+    for said in ["", "Bearer ", SECRET.clone(), "Bearer $SECRET ", "bearer $SECRET"] { assert !verify_by_params("check", with_header(order(), "X-Token", said), keys, plain)?.ok }
+    assert !verify_by_params("check", order(), keys, plain)?.ok
 
     let digest = told([("header", "X-Tag"), ("digest", "sha256")])
     let tag = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(SECRET), std.bytes.of_str(order().body)))
-    assert verify_by_params("check", with_header(order(), "X-Tag", tag), keys, digest, 0)?.ok
-    assert !verify_by_params("check", with_header(WireRequest { body: "{}", ..order() }, "X-Tag", tag), keys, digest, 0)?.ok
-    assert !verify_by_params("check", with_header(order(), "X-Tag", SECRET), keys, digest, 0)?.ok
+    assert verify_by_params("check", with_header(order(), "X-Tag", tag), keys, digest)?.ok
+    assert !verify_by_params("check", with_header(WireRequest { body: "{}", ..order() }, "X-Tag", tag), keys, digest)?.ok
+    assert !verify_by_params("check", with_header(order(), "X-Tag", SECRET), keys, digest)?.ok
     // Some senders still sign with SHA-1.
     let jefe = with_header(WireRequest { body: "{\"what do ya want for nothing?\":0}", ..order() }, "X-Tag", std.enc.hex_str(std.crypto.hmac_sha1(b"Jefe", b"{\"what do ya want for nothing?\":0}")))
-    assert verify_by_params("check", jefe, keys_of([("k", "Jefe")]), told([("header", "X-Tag"), ("digest", "sha1")]), 0)?.ok
+    assert verify_by_params("check", jefe, keys_of([("k", "Jefe")]), told([("header", "X-Tag"), ("digest", "sha1")]))?.ok
     // What only the app's own module knows is never taken for a check that passed.
     let unknown: Vec<Vec<(str, str)>> = [[("header", "X-Tag"), ("digest", "md5")], [("header", "X-Tag"), ("tolerance", "300")], [("prefix", "v1=")]]
     for odd in unknown {
-        assert error_in(try verify_by_params("check", with_header(order(), "X-Tag", tag), keys, told(odd), 0)) is .NotConfigured { .. }
+        assert error_in(try verify_by_params("check", with_header(order(), "X-Tag", tag), keys, told(odd))) is .NotConfigured { .. }
     }
 }
 
@@ -468,29 +468,4 @@ test "sign_by_params and sign_builtin strip conflicting per-request auth headers
     // sign_builtin strips conflicting X-Key-* header.
     let built = sign_builtin("auth", spoofed, keys)?
     assert built.headers.filter({ h => std.text.eq_ignore_ascii_case(h.name, "X-Key-token") }) == [Header { name: "X-Key-token", value: "real_secret_token" }]
-}
-
-priv fn secret_hex(text: str) -> str { std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(SECRET), std.bytes.of_str(text))) }
-
-test "a request is checked in the way that the service it is from signs, and one that signs the time only near it" {
-    let keys = keys_of([("old", "whsec_${std.enc.base64_str(b"another", .Standard)}"), ("hook_key", SECRET)])
-    let now: i64 = 1_700_000_000
-    let body = order().body
-    let github = with_header(order(), "x-hub-signature-256", "sha256=${secret_hex(body)}")
-    assert verify_by_params("check", github, keys, told([("scheme", "github")]), now)? == VerifyOutcome { ok: true, reason: "", inputs_json: body.clone() }
-    assert !verify_by_params("check", WireRequest { body: "{}", ..github.clone() }, keys, told([("scheme", "github")]), now)?.ok
-
-    let stripe = with_header(order(), "Stripe-Signature", "t=$now,v1=${secret_hex("another")},v1=${secret_hex("$now.$body")},v0=x")
-    let by = told([("scheme", "stripe")])
-    assert verify_by_params("check", stripe, keys, by, now)?.ok && verify_by_params("check", stripe, keys, by, now + 299)?.ok
-    for (r, at) in [(stripe.clone(), now + 301), (stripe.clone(), now - 301), (WireRequest { body: "{}", ..stripe.clone() }, now), (with_header(order(), "Stripe-Signature", "t=${now + 1},v1=${secret_hex("$now.$body")}"), now), (with_header(order(), "Stripe-Signature", "v1=${secret_hex(".$body")}"), now), (order(), now)] { assert !verify_by_params("check", r, keys, by, at)?.ok }
-
-    // The example that standardwebhooks.com gives.
-    let theirs = WireRequest { body: "{\"test\": 2432232314}", headers: [Header { name: "webhook-id", value: "msg_p5jXN8AQM9LWM0D4loKWxJek" }, Header { name: "webhook-timestamp", value: "1614265330" }, Header { name: "webhook-signature", value: "v1,AAAA v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=" }], ..order() }
-    let std_keys = keys_of([("hook_key", "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")])
-    assert verify_by_params("check", theirs, std_keys, told([("scheme", "standard")]), 1_614_265_330)?.ok
-    assert !verify_by_params("check", theirs, keys, told([("scheme", "standard")]), 1_614_265_330)?.ok
-    assert !verify_by_params("check", theirs, std_keys, told([("scheme", "standard")]), now)?.ok
-    let unknown: Vec<Vec<(str, str)>> = [[("scheme", "acme")], [("scheme", "github"), ("header", "X-Tag")]]
-    for odd in unknown { assert error_in(try verify_by_params("check", github, keys, told(odd), now)) is .NotConfigured { .. } }
 }

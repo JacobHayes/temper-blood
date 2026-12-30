@@ -20,15 +20,6 @@
 /// | `header` | the header that is checked |
 /// | `prefix` | what its value starts with |
 /// | `digest` | `sha256` or `sha1`, for that HMAC of the body in hex. Without it the header holds the key itself |
-/// | `scheme` | in place of the three: the way that many services sign, by its name |
-///
-/// | `scheme` | |
-/// | --- | --- |
-/// | `github` | `X-Hub-Signature-256: sha256=<hex>`, over the body |
-/// | `stripe` | `Stripe-Signature: t=<seconds>,v1=<hex>`, over the time, a dot and the body. More than one `v1` may be there |
-/// | `standard` | `webhook-signature: v1,<base64>`, over `webhook-id`, `webhook-timestamp` and the body with dots between, as standardwebhooks.com has it. More than one may be there, and the key is what its base64 after `whsec_` stands for |
-///
-/// The two that sign a time hold for five minutes around it, so what was once overheard is not sent again later.
 namespace temper_modules
 
 pub const TEMPER_SIGNATURE: str = "X-Temper-Signature"
@@ -93,12 +84,8 @@ pub fn sign_by_params(module: str, req: WireRequest, keys: Map<str, str>, params
 }
 
 /// Check an incoming request as the ingress's `params` say, or as any other where there are none.
-pub fn verify_by_params(module: str, req: WireRequest, keys: Map<str, str>, params: Map<str, str>, now_secs: i64) -> VerifyOutcome fails { ModuleError } {
+pub fn verify_by_params(module: str, req: WireRequest, keys: Map<str, str>, params: Map<str, str>) -> VerifyOutcome fails { ModuleError } {
     if params.is_empty() { return verify_builtin(req, keys) }
-    if params.lookup("scheme") is .Some(scheme) {
-        if params.len() != 1 || !(scheme is "github" | "stripe" | "standard") { fail .NotConfigured { module: module.clone(), why: "`scheme` is github, stripe or standard, with no parameter beside it" } }
-        return verify_by_scheme(scheme, req, keys, now_secs)
-    }
     let digest = params.lookup("digest")
     for name in params.keys_view() {
         if !(name is "header" | "prefix" | "digest") || digest is .Some(kind) && !(kind is "sha256" | "sha1") || params.lookup("header").is_none() {
@@ -119,58 +106,6 @@ pub fn verify_by_params(module: str, req: WireRequest, keys: Map<str, str>, para
     }
     if !holds { return turned_away("the request's signature does not hold") }
     let .Some(inputs_json) = object_text(req.body) else { return turned_away("the request is signed, but its body is not a JSON object") }
-    VerifyOutcome { ok: true, reason: "", inputs_json }
-}
-
-/// How far from now the time in a signature may be, in seconds.
-priv const SIGNED_FOR: i64 = 300
-
-/// Check a request as the service signs it whose way has this name.
-priv fn verify_by_scheme(scheme: str, req: WireRequest, keys: Map<str, str>, now_secs: i64) -> VerifyOutcome {
-    if scheme == "github" { return verify_scheme_github(req, keys) }
-    let is_stripe = scheme == "stripe"
-    let .Some(value) = header_of(req, if is_stripe { "Stripe-Signature" } else { "webhook-signature" }) else { return turned_away("the request has no signature") }
-    let time = ""
-    let tags: Vec<Vec<u8>> = []
-    if is_stripe {
-        for part in value.split(",") {
-            let one = part.trim()
-            if one.starts_with("t=") { time = one["t=".len()..one.len()].clone() }
-            if one.starts_with("v1=") && (try std.enc.hex_decode_vec(one["v1=".len()..one.len()])) is .Ok(tag) { tags.push(tag.clone()) }
-        }
-    } else {
-        time = header_of(req, "webhook-timestamp") ?? ""
-        for one in value.split(" ") { if one.starts_with("v1,") && (try std.enc.base64_decode_vec(std.bytes.of_str(one["v1,".len()..one.len()]).view_of(), .Standard)) is .Ok(tag) { tags.push(tag.clone()) } }
-    }
-    let at = std.num.parse_i64(time) catch { _ => return turned_away("the request's signature says no time") }
-    let covered: str = if is_stripe { "$time.${req.body}" } else { "${header_of(req, "webhook-id") ?? ""}.$time.${req.body}" }
-    let holds = false
-    for name in keys.keys_view() {
-        let said = keys.lookup(name) ?? ""
-        let key = if is_stripe { std.bytes.of_str(said) } else { standard_key(said) }
-        // Anyone can sign with an empty key.
-        if key.is_empty() { continue }
-        for tag in tags { if std.crypto.hmac_sha256_verify(key, std.bytes.of_str(covered), tag) { holds = true } }
-    }
-    if !holds { return turned_away("the request's signature does not hold") }
-    if at < now_secs - SIGNED_FOR || at > now_secs + SIGNED_FOR { return turned_away("the request was signed more than five minutes from now") }
-    believed(req.body)
-}
-
-priv fn verify_scheme_github(req: WireRequest, keys: Map<str, str>) -> VerifyOutcome {
-    let .Some(value) = header_of(req, "X-Hub-Signature-256") else { return turned_away("the request has no signature") }
-    if !is_signed(value, req.body, keys) { return turned_away("the request's signature does not hold") }
-    believed(req.body)
-}
-
-/// The bytes that a key of the standard way stands for, or none if it is no such key.
-priv fn standard_key(said: str) -> Vec<u8> {
-    let bare: str = if said.starts_with("whsec_") { said["whsec_".len()..said.len()].clone() } else { said.clone() }
-    std.enc.base64_decode_vec(std.bytes.of_str(bare).view_of(), .Standard) catch { std.Malformed { .. } => [] }
-}
-
-priv fn believed(body: str) -> VerifyOutcome {
-    let .Some(inputs_json) = object_text(body) else { return turned_away("the request is signed, but its body is not a JSON object") }
     VerifyOutcome { ok: true, reason: "", inputs_json }
 }
 
