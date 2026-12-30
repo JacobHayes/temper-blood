@@ -11,7 +11,7 @@ namespace temper_gateway
 /// The type of record that ties one outside identity to a person, and the record that says which ways are on.
 ///
 /// The first has `who`, `provider`, `subject`, `title`, `key` and `host`, and the moves `link`, `link_again` for one that
-/// was ended, and `end`. The second has `passkeys`, `proxies`, `direct` and `owner`.
+/// was ended, and `end`. The second has `passkeys`, `proxies`, `direct` and `owners`.
 @derive(Eq, Show)
 pub struct WaysRule { pub kind: Kind, pub settings: str, pub settings_id: str }
 
@@ -84,7 +84,7 @@ priv struct NoWay { status: u64, code: str, why: str }
 
 /// What the settings' record says.
 @derive(Eq, Show)
-pub struct WaysOn { passkeys: bool = false, proxies: Vec<str> = [], direct: bool = false, owner: Option<str> = .None }
+pub struct WaysOn { passkeys: bool = false, proxies: Vec<str> = [], direct: bool = false, owners: Vec<str> = [] }
 
 pub fn WaysOn.has_tailscale(s: WaysOn) -> bool { s.direct || !s.proxies.is_empty() }
 
@@ -225,7 +225,7 @@ priv fn tailscale_of(e: WayErrand, on: WaysOn) -> Option<Outsider> needs { Abroa
     .None
 }
 
-/// What the sign-in screen and a person's settings show. `seen` is for the install's owner, who is to say which proxy is
+/// What the sign-in screen and a person's settings show. `seen` is for an owner of the install, who is to say which proxy is
 /// trusted: what came with their own request, believed or not.
 priv fn offers(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, on: WaysOn, person: Option<str>) -> str needs { Abroad } fails { NoWay } {
     let you: str = "null"
@@ -235,7 +235,7 @@ priv fn offers(shapes: std.sync.Mutex<Shapes>, base: str, e: WayErrand, on: Ways
         you = object([("provider", std.json.encode(who.provider)), ("subject", std.json.encode(who.subject)), ("name", std.json.encode(who.name)), ("linked", std.json.encode(linked))])
     }
     let members: Vec<(str, str)> = [("passkeys", "${on.passkeys}"), ("tailscale", "${on.has_tailscale()}"), ("you", you)]
-    if person.is_some() && person == on.owner {
+    if person is .Some(one) && on.owners.contains(one) {
         let straight = e.whence.is_askable()
         let who = if straight { whois(e.socket, e.whence.peer ?? 0) } else { e.whence.claimed() }
         members.push(("seen", object([
@@ -289,7 +289,10 @@ pub fn WaysOn.read(fields: str) -> WaysOn {
     let doc = read(fields)
     let root = doc.root()
     let on = WaysOn { passkeys: root.get("passkeys") is .Some(said) && said.as_bool() == .Some(true), direct: root.get("direct") is .Some(said) && said.as_bool() == .Some(true) }
-    if root.get("owner") is .Some(owner) { on.owner = user_in(owner) }
+    if root.get("owners") is .Some(all) && all.is_array() {
+        let each = all.elems()
+        while each.next(all) is .Some(one) { if user_in(one) is .Some(who) { on.owners.push(who) } }
+    }
     if root.get("proxies") is .Some(all) && all.is_array() {
         let each = all.elems()
         while each.next(all) is .Some(one) { if one.as_str() is .Some(text) { on.proxies.push(text) } }

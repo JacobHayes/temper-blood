@@ -47,7 +47,7 @@ test "what Tailscale says of an address is somebody, unless it is a machine's" {
 
 test "settings that say nothing turn nothing on" {
     for none in ["null", "{}", "[]", r#"{"direct":"yes","proxies":"127.0.0.1"}"#] { assert !WaysOn.read(none).has_tailscale() }
-    assert WaysOn.read(r#"{"direct":true,"owner":{"Human":"p-1"}}"#) == WaysOn { direct: true, owner: .Some("p-1") }
+    assert WaysOn.read(r#"{"direct":true,"owners":[{"Human":"p-1"},"p-2"]}"#) == WaysOn { direct: true, owners: ["p-1", "p-2"] }
     assert WaysOn.read(r#"{"proxies":["10.0.0.1"]}"#).has_tailscale()
 }
 
@@ -74,7 +74,7 @@ priv fn KeptWay.fields(w: KeptWay) -> str {
 priv fn WaySite.answer(mut s: WaySite, line: str, body: str) -> (u64, str) {
     let home = "/tenants/system/automatons/molten"
     if line.starts_with("GET $home/openapi.json ") {
-        let names = ["who", "provider", "subject", "title", "key", "host", "proxies", "direct", "owner"]
+        let names = ["who", "provider", "subject", "title", "key", "host", "proxies", "direct", "owners"]
         let all = std.text.join([ "\"$name\":{}" for name in names ], ",")
         return (200, "{\"components\":{\"schemas\":{\"WayIn\":{\"properties\":{$all}},\"Install\":{\"properties\":{$all}}}}}")
     }
@@ -147,7 +147,7 @@ priv fn ways_found(settings: str, ways: Vec<KeptWay>, asks: Vec<(Whence, WayAsk)
     }
 }
 
-priv const PROXIED: str = r#"{"proxies":["10.0.0.1"],"direct":false,"owner":{"Human":"p-owner"}}"#
+priv const PROXIED: str = r#"{"proxies":["10.0.0.1"],"direct":false,"owners":[{"Human":"p-other"},{"Human":"p-owner"}]}"#
 
 priv fn by_proxy(login: str) -> Whence { whence_said(ip("10.0.0.1"), [("Tailscale-User-Login", login.clone())]) }
 
@@ -198,9 +198,9 @@ test "one person may have several ways in, and never none" {
     }
 }
 
-test "a server that has it off takes no word of Tailscale's, and only its owner is told what came" {
+test "a server that has it off takes no word of Tailscale's, and only an owner is told what came" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
-        let off = r#"{"proxies":[],"direct":false,"owner":{"Human":"p-owner"}}"#
+        let off = r#"{"proxies":[],"direct":false,"owners":[{"Human":"p-other"},{"Human":"p-owner"}]}"#
         let kept = KeptWay { id: way_id("tailscale", "ada@x"), who: "p-ada", provider: "tailscale", subject: "ada@x", title: "ada@x", key: "", host: "" }
         let ends = ways_found(off, [kept], [
             (by_proxy("ada@x"), .Know),

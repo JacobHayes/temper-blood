@@ -109,7 +109,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
                      address the header says nothing, so a proxy named here has to take away what its callers send.
             direct   true to ask Tailscale's own program on this machine (--tailscale-socket) who is at the other end of
                      a connection from a tailnet address. One that says it was passed on is not asked about.
-            owner    the person who is told what this gateway saw of their own request, to fill in the last two with.
+            owners   the people who are told what this gateway saw of their own request, to fill in the last two with.
           A machine with a tag is nobody. POST /auth/session then signs a browser that nobody knows in as whoever its
           identity was linked to, and says how in `via`; a browser that signed out has to ask. The others are:
             /auth/offers     what is on, and who this browser is by it (`linked`: you, other or nobody).
