@@ -259,7 +259,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts[3] == "vault" && parts.len() <= 5 { return vault_in(r, app, parts, caller) }
     if parts.len() == 4 && parts[3] == "bundles" { return bundle_in(r, query, app, caller) }
     // Whoever sends to a hook brings no token, so the path says which tenant it is for.
-    if of_path.is_some() && parts.len() >= 5 && parts[3] == "hooks" { return knock_in(r, app, parts.slice(4, parts.len())) }
+    if of_path.is_some() && parts.len() >= 5 && parts[3] == "hooks" { return knock_in(r, query, app, parts.slice(4, parts.len())) }
     if parts.len() == 4 && parts[3] == "evolve" {
         if r.method != "POST" { return .Err(wrong_method("POST")) }
         let body: EvolveBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } =>
@@ -402,10 +402,10 @@ priv fn vault_in(r: Request, app: temper_sqldb.Address, parts: Vec<str>, caller:
 
 /// `hooks/<route>` under a tenant's automaton. A route may be named by its path, which can
 /// have slashes in it.
-priv fn knock_in(r: Request, app: temper_sqldb.Address, route: Vec<str>) -> Result<Call, Answer> {
-    if r.method != "POST" { return .Err(wrong_method("POST")) }
+priv fn knock_in(r: Request, query: str, app: temper_sqldb.Address, route: Vec<str>) -> Result<Call, Answer> {
+    if !(r.method is "POST" | "GET") { return .Err(wrong_method("POST")) }
     if !is_name(app.name) { return .Err(no_automaton(app)) }
-    .Ok(.Knock { knock: Knock { app: app.clone(), route: std.text.join(route, "/"), path: r.path.clone(), headers: r.headers.clone(), body: r.body.clone() } })
+    .Ok(.Knock { knock: Knock { method: r.method.clone(), app: app.clone(), route: std.text.join(route, "/"), path: if query.is_empty() { r.path.clone() } else { "${r.path}?$query" }, headers: r.headers.clone(), body: r.body.clone() } })
 }
 
 /// The paths UniKon calls: `<Record>`, `<Record>('<id>')`, `<Record>('<id>')/App.<move>` and those that end in

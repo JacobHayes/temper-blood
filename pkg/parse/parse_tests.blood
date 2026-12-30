@@ -651,3 +651,10 @@ impl Box {
         assert parse_spec(broken, 1).is_err()
     }
 }
+
+test "an automaton that has modules needs no record type, and any other does" {
+    let bare = "@temper.automaton(\"signs\", roles: [\"owner\"])\n"
+    let .Ok(app) = parse_spec("$bare@temper.module(name: \"bank\", source_hash: \"aa11\", form: Verifying)\n", 1) else { std.test.fail_msg("refused"); return }
+    assert app.records.is_empty() && app.modules.len() == 1
+    assert parse_spec(bare, 1).is_err()
+}

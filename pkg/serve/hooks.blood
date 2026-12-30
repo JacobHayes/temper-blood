@@ -10,7 +10,7 @@ namespace temper_serve
 pub struct Delivery {
     at_ms: i64,
     status: u64,
-    /// `done`, `repeated`, `ignored` where no move is for it, `failed` where it was believed and its move was refused,
+    /// `done`, `repeated`, `answered` by the module that checks, `ignored` where no move is for it, `failed` where it was believed and its move was refused,
     /// and `refused` where it was not believed.
     outcome: str,
     /// Why, unless it was done.
@@ -36,7 +36,7 @@ priv const DELIVERY_TEXT: u64 = 200
 priv struct HookKey { handle: str, is_set: bool }
 
 @derive(std.Json)
-priv struct HookShown { name: str, path: str, keys: Vec<HookKey>, deliveries: Vec<Delivery> }
+priv struct HookShown { name: str, path: str, verifier: str, keys: Vec<HookKey>, deliveries: Vec<Delivery> }
 
 @derive(std.Json)
 priv struct HooksShown { ok: bool = true, hooks: Vec<HookShown> }
@@ -74,17 +74,45 @@ priv fn Engine.hooks_once(mut e: Engine, app: temper_sqldb.Address, caller: Call
     let vault = e.keys_of(app, its)?
     let hooks: Vec<HookShown> = []
     for r in its.app.ingresses {
-        let uses = match find_module(its.app, r.verifier) { .Some(m) => ingress_uses(r.name, m.source_hash), .None => [] }
+        let uses = uses_of_ingress(its.app, r)
         let last: Vec<Delivery> = if e.deliveries.find_index({ h => h.app == app && h.route == r.name }) is .Some(at) { [d.clone() for d in e.deliveries[at].last] } else { [] }
         last.reverse()
         hooks.push(HookShown {
             name: r.name.clone(),
             path: "/tenants/${app.tenant}/apps/${app.name}/hooks/${r.name}",
+            verifier: r.verifier.clone(),
             keys: [HookKey { handle: key.clone(), is_set: (try keys_for(vault, [key.clone()], uses)).is_ok() } for key in r.secrets],
             deliveries: last,
         })
     }
     Answer { status: 200, body: std.json.encode(HooksShown { hooks }) }
+}
+
+// ---- A module that another automaton lends
+
+/// The module of another automaton that checks the requests of this ingress of `tenant`'s, if there is one that may.
+fn Engine.lent_by(mut e: Engine, tenant: str, i: temper_ir.IngressDecl) -> Option<temper_ir.ModuleDecl> needs { Outside } {
+    let (said, name) = i.lent_verifier()?
+    let at = temper_sqldb.meant_in(tenant, said)?
+    let place = e.load(at) catch { Turned { .. } => return .None }
+    let its = find_module(e.loaded[place].admitted.app, name)?
+    if its.form is .Verifying { .Some(its) } else { .None }
+}
+
+/// The answer to an automaton with an ingress that nothing here checks.
+fn Engine.not_lent(mut e: Engine, app: temper_ir.AppIr, tenant: str) -> Option<Answer> needs { Outside } {
+    let issues: Vec<temper_policy.PolicyIssue> = []
+    for i in app.ingresses {
+        // Its own is not deployed yet.
+        if i.lent_verifier() is .None || i.lent_verifier() is .Some(by) && by.0 == app.name { continue }
+        if e.lent_by(tenant, i).is_none() { issues.push(temper_policy.PolicyIssue { code: "UndeclaredVerifier", message: "Ingress `${i.name}` is verified by `${i.verifier}`, and there is no such Verifying module here." }) }
+    }
+    if issues.is_empty() { .None } else { .Some(not_admitted(.PolicyIssues(issues))) }
+}
+
+/// What a module answers the sender itself.
+fn replied(r: temper_modules.HookReply) -> Answer {
+    Answer { status: r.status, body: r.body.clone(), plain: !r.is_json, is_exact: true, headers: [("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")] }
 }
 
 /// What a sender is told of a request that was believed and done. The record is not theirs to read.

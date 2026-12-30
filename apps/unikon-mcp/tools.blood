@@ -710,7 +710,8 @@ priv fn source_of(temper: std.json.DocNode, how: str) -> Vec<(str, str)> fails {
         if !modules.is_object() { fail bad_input("`modules` is not an object.", how) }
         let each = modules.fields()
         while each.next(modules) is .Some(file) {
-            if !file.key_str().ends_with(".blood") || !file.value.is_str() { fail bad_input("The module ${file.key_str()} is not the text of a .blood file.", "Temper builds modules from Blood source, named <name>.blood.") }
+            let is_module = file.key_str().ends_with(".blood") || file.key_str().ends_with(".wasm")
+            if !is_module || !file.value.is_str() { fail bad_input("The module ${file.key_str()} is neither the text of a .blood file nor a .wasm file as base64.", "Send Blood source as <name>.blood, which Temper builds, or a module that is built already as <name>.wasm in base64.") }
         }
         body.push(("modules", modules.encode()))
     }

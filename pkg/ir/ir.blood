@@ -344,6 +344,7 @@ pub struct EgressDecl {
 pub struct IngressDecl {
     pub name: str,
     pub path: str,
+    /// A module of this automaton, or `<automaton>.<module>` for another's, which is as good for everybody it is meant for.
     pub verifier: str,
     pub secrets: Vec<str>,
     pub target_record: str,
@@ -353,6 +354,14 @@ pub struct IngressDecl {
     /// it is the body.
     pub event_id: Option<RequestPart> = .None,
     pub moves: Vec<RouteMove> = [],
+}
+
+/// The automaton whose module checks this ingress's requests, and that module's name, for a `verifier` that is written
+/// `<automaton>.<module>`. `.None` for a module of its own.
+pub fn IngressDecl.lent_verifier(i: IngressDecl) -> Option<(str, str)> {
+    let parts = i.verifier.split(".")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return .None }
+    .Some((parts[0].clone(), parts[1].clone()))
 }
 
 /// Static cleartext configuration passed to a signer or verifier module, such as the header a secret goes in.

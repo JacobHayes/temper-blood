@@ -32,6 +32,9 @@ pub const BODY_MAX: u64 = 1_048_576
 /// page an automaton shows may be as long.
 pub const FILE_MAX: u64 = 8_388_608
 
+/// Whether an automaton is sent to this path, and with it perhaps modules that are built already.
+priv fn takes_modules(path: str) -> bool { ["/automatons", "/apps", "/evolve", "/bundles"].any { end => path.ends_with(end) } }
+
 /// The first request in what a connection has sent. Its body may be as long as its path says, or as `longest`.
 pub fn parse_request(sent: [u8], longest: Option<u64> = .None) -> Parsed {
     let .Some(end) = head_end(sent) else {
@@ -70,7 +73,7 @@ pub fn parse_request(sent: [u8], longest: Option<u64> = .None) -> Parsed {
     let size = length ?? 0
     let path = first[1].split("?")[0].clone()
     let plain = percent_decode(path) ?? ""
-    let is_file = first[0] == "PUT" && plain.ends_with("/$$value") || first[0] == "POST" && (plain.ends_with("/surface") || plain.ends_with("/bundles") || is_page_path(plain))
+    let is_file = first[0] == "PUT" && plain.ends_with("/$$value") || first[0] == "POST" && (plain.ends_with("/surface") || takes_modules(plain) || is_page_path(plain))
     if is_socket_path(plain) { add_query_token(mut headers, first[1]) }
     let most = longest ?? if is_file { FILE_MAX } else { BODY_MAX }
     if size > most { return bad(413, "the body is longer than $most bytes") }
@@ -114,7 +117,7 @@ priv fn bad(status: u64, reason: str) -> Parsed { .Bad { answer: Answer.refuse(s
 @derive(Copy, Eq, Show)
 pub enum Extent { Full, HeadOnly }
 
-/// The answer as bytes to send. Every body ends in a newline, which is kind to a terminal.
+/// The answer as bytes to send.
 pub fn write_response(mut out: std.bytes.Bytes, answer: Answer, keep_alive: bool, extent: Extent = .Full) {
     let kind = if answer.html {
         "text/html; charset=utf-8"
@@ -126,13 +129,14 @@ pub fn write_response(mut out: std.bytes.Bytes, answer: Answer, keep_alive: bool
         "application/json"
     }
     let has_body = answer.status != 204
+    let end: str = if answer.is_exact { "" } else { "\n" }
     out.push_str("HTTP/1.1 ${answer.status} ${phrase(answer.status)}\r\n")
-    if has_body { out.push_str("Content-Type: $kind\r\nContent-Length: ${answer.body.len() + 1}\r\n") }
+    if has_body { out.push_str("Content-Type: $kind\r\nContent-Length: ${answer.body.len() + end.len()}\r\n") }
     for (name, value) in answer.headers { out.push_str("$name: $value\r\n") }
     if !answer.bundle.is_empty() { out.push_str("x-temper-bundle: ${answer.bundle}\r\n") }
     if !keep_alive { out.push_str("Connection: close\r\n") }
     out.push_str("\r\n")
-    if has_body && extent == .Full { out.push_str("${answer.body}\n") }
+    if has_body && extent == .Full { out.push_str("${answer.body}$end") }
 }
 
 /// A file as an answer, or `part` of it. It is never said to be a page or a script,

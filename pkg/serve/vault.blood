@@ -83,6 +83,13 @@ pub fn egress_uses(origin: Origin, signer: Option<str>) -> Vec<str> {
 /// The use that the ingress `name` makes of a key, with the module that checks.
 pub fn ingress_uses(name: str, verifier: str) -> Vec<str> { ["ingress:$name#$verifier"] }
 
+/// The use that `app`'s ingress makes of a key. A module that another automaton lends goes by its name there, so that a
+/// better version of it needs nobody's key again: whoever may change that automaton is trusted with what it checks.
+fn uses_of_ingress(app: temper_ir.AppIr, i: temper_ir.IngressDecl) -> Vec<str> {
+    if i.lent_verifier().is_some() { return ingress_uses(i.name, i.verifier) }
+    match find_module(app, i.verifier) { .Some(m) => ingress_uses(i.name, m.source_hash), .None => [] }
+}
+
 /// What every key of an automaton is pinned to, by its name. One that is not pinned is not among them.
 fn Engine.pins_of(mut e: Engine, app: temper_sqldb.Address, its: temper_admit.AdmittedApp) -> Map<str, str> needs { Outside } fails { temper_sqldb.StoreError } {
     let pins: Map<str, str> = Map.new()
@@ -100,7 +107,7 @@ pub fn key_misused(app: temper_ir.AppIr, pins: Map<str, str>) -> Option<(str, st
         }
     }
     for i in app.ingresses {
-        let uses = match find_module(app, i.verifier) { .Some(m) => ingress_uses(i.name, m.source_hash), .None => [] }
+        let uses = uses_of_ingress(app, i)
         for key in i.secrets {
             if pins.get_view(key) is .Some(pin) && !pin_parts(pin.to_owned()).any({ part => uses.contains(part) }) { return .Some((key.clone(), "the ingress `${i.name}`")) }
         }

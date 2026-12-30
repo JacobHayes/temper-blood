@@ -4,7 +4,7 @@ namespace unikon_mcp
 
 const GUIDE_BLOOD_WASM: str = r##"# Blood modules: fast WebAssembly beside your rules
 
-A module is a function that an app runs when its own moves can't say something: a parser, a score, a solver, a simulation. You send its Blood source with the app. Temper builds it to WebAssembly while it deploys, which takes a second or two for a small one, and a mistake comes back as the compiler's own words. Nothing is installed and nothing is uploaded built.
+A module is a function that an app runs when its own moves can't say something: a parser, a score, a solver, a simulation. You send its Blood source with the app. Temper builds it to WebAssembly while it deploys, which takes a second or two for a small one, and a mistake comes back as the compiler's own words. Nothing is installed. A server that has no compiler takes a module built instead: `source_hash: "@price.wasm"`, and the file in base64 under `price.wasm` in `modules`.
 
 ## An app with a module
 
@@ -86,6 +86,29 @@ Send both in one call: `construct_app` with `temper: {"spec": "<the app>", "modu
 - One run has 10 seconds. A crash, a run that takes too long or an answer that is not JSON makes the move under `failed`, so give that move something true to say.
 - **Never trust the answer more than an input.** It arrives as a move, so guards and rules judge it as they judge a person. In the app above a price of 0 is refused by `priced`, whatever the module says.
 - `form: Pure` works things out. `Verifying` checks a request that comes in by an `ingress`, and `Signing` signs one that goes out through an `egress`.
+
+## Checking who calls a hook
+
+A service outside calls an `ingress`, and a `Verifying` module says whether to believe it. It is written against types that Temper gives it, the same in every app: the request, the ingress's `params`, its keys as `secrets`, and `now` in milliseconds. This one is all there is to GitHub's way:
+
+```blood github.blood
+namespace module
+
+pub fn call(input: temper.Input) -> Option<temper.Answer> {
+    let said: str = ""
+    for h in input.request.headers { if std.text.eq_ignore_ascii_case(h.name, "X-Hub-Signature-256") { said = h.value.clone() } }
+    if !said.starts_with("sha256=") { return .Some(.Refused) }
+    let tag = std.enc.hex_decode_vec(said[7..said.len()]) catch { std.Malformed { .. } => return .Some(.Refused) }
+    let holds = input.secrets.any { s => !s.1.is_empty() && std.crypto.hmac_sha256_verify(s.1, input.request.body, tag) }
+    .Some(if holds { temper.Answer.Verified } else { temper.Answer.Refused })
+}
+```
+
+- `.Verified`: the routes read the body, which is JSON. `.VerifiedAt(ms)`: the same, if the time that was signed is within five minutes of now.
+- `.Reads(json)`: the routes read this JSON object in place of the body, for a form or anything else that is not JSON.
+- `.Replies(temper.Reply { status, is_json, body })`: no move is made and the sender is told this. For a service that sends a challenge first, such as Slack, or asks with a `GET`. Check the signature and the time before you answer.
+- `.Answers((json, reply))`: both, for a service that shows its user the answer, such as Discord.
+- Compare a signature with `hmac_sha256_verify` or `std.crypto.ct_eq`, never with `==`.
 
 ## The same module in the browser
 

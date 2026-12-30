@@ -57,3 +57,18 @@ test "a module's source that does not fit its app is refused, and says which" {
         }
     }
 }
+
+test "an app is bound to a module that comes built, byte for byte" {
+    provide { std.sys.Host } {
+        let source = with_file("target_signer.wasm")?
+        let wasm: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0, 0]
+        let sent = std.enc.base64_str(wasm, .Standard)
+        let .Ok(one) = with_sources(source, [("target_signer.wasm", sent)]) else { std.test.fail_msg("refused"); return }
+        let .Some(decl) = one.app.modules.find({ m => m.name == "target_signer" }) else { std.test.fail_msg("no module"); return }
+        assert decl.wasm_digest() == .Some(std.enc.hex_str(std.hash.blake3(wasm))) && decl.built_name().is_some()
+        wasm.push(0)
+        let .Ok(other) = with_sources(source, [("target_signer.wasm", std.enc.base64_str(wasm, .Standard))]) else { std.test.fail_msg("refused"); return }
+        assert other.bundle_hash != one.bundle_hash
+        for bad in ["AGFzbQEAAAA", "bm90IHdhc20="] { assert with_sources(source, [("target_signer.wasm", bad.clone())]) is .Err(.Modules(_)) }
+    }
+}

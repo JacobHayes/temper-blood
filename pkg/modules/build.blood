@@ -15,9 +15,9 @@
 namespace temper_modules
 
 /// What builds modules: the `blood` command, and the environment it gets, as `NAME=value`. It gets nothing
-/// else of this server's, whose own may hold keys.
+/// else of this server's, whose own may hold keys. `is_small` is for a module that is sent somewhere once it is built.
 @derive(Eq, Show)
-pub struct Compiler { pub bin: str, pub env: Vec<str> = [] }
+pub struct Compiler { pub bin: str, pub env: Vec<str> = [], pub is_small: bool = false }
 
 /// How long one build may take. A small module took 2 s on an Apple laptop, and five times that when busy.
 pub const BUILD_MS: u64 = 120_000
@@ -50,9 +50,11 @@ pub fn build_module(compiler: Compiler, wasm_dir: str, decl: temper_ir.ModuleDec
     let work = "$wasm_dir/$name.${std.sys.Clock.now()}.build"
     defer { std.sys.Fs.remove_tree(work) ?? () }
     try { write_workspace(work, files)? } catch { std.sys.IoError { .. } => fail .ExecutionFailed { module: decl.name.clone(), why: "it can't be built, because the directory of modules can't be written" } }
+    let args: Vec<str> = ["build", "glue", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--db", "db", "--no-color", "-o", "out.wasm"]
+    if compiler.is_small { args.append_cloned(["--opt", "z"]) }
     let done = std.sys.Process.run_status(std.sys.Command {
         program: compiler.bin.clone(),
-        args: ["build", "glue", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--db", "db", "--no-color", "-o", "out.wasm"],
+        args,
         cwd: work.clone(),
         env: .Some(compiler.env.clone()),
         stdout: .Capture,

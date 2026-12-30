@@ -210,7 +210,8 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
         }
     }
 
-    if entity_structs.is_empty() {
+    // One that only has modules is there to lend them to others.
+    if entity_structs.is_empty() && !bl_has_attr2(all_attrs, "temper", "module") {
         fail wrong(Pos { line: 1, col: 1 }, NO_RECORD)
     }
 

@@ -150,6 +150,8 @@ pub struct Answer {
     pub plain: bool = false,
     pub html: bool = false,
     pub xml: bool = false,
+    /// The body goes out as it is. Any other ends in a newline, which is kind to a terminal.
+    pub is_exact: bool = false,
     pub bundle: str = "",
     /// Headers of its own, beside those that every answer has.
     pub headers: Vec<(str, str)> = [],

@@ -400,7 +400,9 @@ test "UniKon's paths mean one thing each, and the others keep theirs" {
     assert meaning("GET", "/tenants/t1/apps/w/stream", [], "") == .Ok(.Watch { app: t1("w"), caller: Caller {} })
     assert meaning("GET", "/tenants/t1/apps/w/Probe('')", [], "") == .Err(400)
     for path in ["/tenants/t1/apps/w/x('p')/y", "/tenants/t1/apps/w/Pr:obe('p')", "/tenants/t1/other/w", "/tenants/t1/apps/w/tdata", "/tenants/t1/apps/w/Probe(p)", "/hooks/w"] { assert meaning("GET", path, [], "") == .Err(404) }
-    for path in ["/tenants/t1/apps/w/Probe('p')/App.go", "/tenants/t1/apps", "/tenants/t1/apps/w", "/tenants/t1/apps/w/hooks/r"] { assert meaning("GET", path, [], "") == .Err(405) }
+    for path in ["/tenants/t1/apps/w/Probe('p')/App.go", "/tenants/t1/apps", "/tenants/t1/apps/w"] { assert meaning("GET", path, [], "") == .Err(405) }
+    // A hook is called by GET as well as POST, and by nothing else.
+    assert meaning("GET", "/tenants/t1/apps/w/hooks/r", [], "").is_ok() && meaning("DELETE", "/tenants/t1/apps/w/hooks/r", [], "") == .Err(405)
     for path in ["/tenants/t1/apps/w/Probe", "/tenants/t1/apps/w/Probe('p')", "/tenants/t1/apps/w/openapi.json", "/tenants/t1/apps/w/stream", "/tenants/t1/apps/w/$$sheet"] { assert meaning("POST", path, [], "") == .Err(405) }
 }
 

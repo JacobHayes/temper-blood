@@ -401,9 +401,10 @@ priv fn names_in(text: str) -> Vec<str> { [name.trim().clone() for name in text.
 @derive(Eq, Show)
 pub struct Unheard { pub answer: Answer, pub trouble: Option<str> = .None }
 
-/// A request to `POST /tenants/<tenant>/apps/<app>/hooks/<route>`, as it came. A header may hold a secret of the sender's.
+/// A request to `/tenants/<tenant>/apps/<app>/hooks/<route>`, as it came: a `POST`, or a `GET`, with which some services
+/// ask whether there is somebody here. A header may hold a secret of the sender's.
 @derive(Eq, Show)
-pub struct Knock { pub app: temper_sqldb.Address, pub route: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
+pub struct Knock { pub method: str = "POST", pub app: temper_sqldb.Address, pub route: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
 
 /// `X-Event-Id`, which no signature has to cover.
 fn Knock.event(k: Knock) -> Option<str> {
@@ -433,18 +434,19 @@ pub struct Check {
 /// How the keys start that make a delivery that comes twice one move.
 priv const HOOK_PREFIX: str = "hook/"
 
-/// What it takes to check a request to one of the automaton's routes. Nothing in the body is read before.
-pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Result<Check, Unheard> {
+/// What it takes to check a request to one of the automaton's routes. Nothing in the body is read before. `lent` is the
+/// module for a route that another automaton's checks.
+pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock, lent: Option<temper_ir.ModuleDecl> = .None) -> Result<Check, Unheard> {
     for i in app.ingresses {
         if !k.is_for(i) { continue }
         if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${k.app.text()}: the ingress `${i.name}` names no secret") }) }
-        let .Some(decl) = find_module(app, i.verifier) else {
+        let .Some(decl) = if i.lent_verifier().is_some() { lent } else { find_module(app, i.verifier) } else {
             return .Err(Unheard { answer: unchecked(502), trouble: .Some("${k.app.text()}: the ingress `${i.name}` has no module `${i.verifier}`") })
         }
-        let its = keys_for(vault, i.secrets, ingress_uses(i.name, decl.source_hash)) catch { NoSuchKey { key } =>
+        let its = keys_for(vault, i.secrets, uses_of_ingress(app, i)) catch { NoSuchKey { key } =>
             return .Err(Unheard { answer: unsigned(), trouble: .Some("${k.app.text()}: the ingress `${i.name}` needs the secret `$key`, which this node does not have") })
         }
-        let body = std.Vec.to_str(k.body) catch { std.Malformed { .. } => return .Err(Unheard { answer: Answer.refuse(400, "the body is not UTF-8") }) }
+        let (body, body_base64) = temper_modules.body_parts(k.body)
         let headers = [temper_modules.Header { name: h.0.clone(), value: h.1.clone() } for h in k.headers]
         return .Ok(Check {
             app: k.app.clone(),
@@ -453,7 +455,7 @@ pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Resul
             move_name: i.target_move.clone(),
             event: k.event(),
             decl,
-            request: temper_modules.WireRequest { method: "POST", path: k.path.clone(), headers, body },
+            request: temper_modules.WireRequest { method: k.method.clone(), path: k.path.clone(), headers, body, body_base64 },
             keys: its,
             params: params_map(i.params),
             event_part: i.event_id.clone(),
@@ -474,6 +476,7 @@ pub fn believe(c: Check, verdict: Result<temper_modules.VerifyOutcome, temper_mo
         },
     }
     if !said.ok { return .Err(Unheard { answer: unsigned() }) }
+    if c.request.method != "POST" { return .Err(Unheard { answer: Answer.refuse(405, "a move of this route takes POST") }) }
     let doc = std.json.Doc.parse(said.inputs_json) catch { std.json.Bad { .. } => return .Err(Unheard { answer: unchecked(502) }) }
     if !c.moves.is_empty() { return pick_move(c, doc.root()) }
     let .Some(id) = knock_id(doc.root(), c.event) else {
@@ -498,7 +501,7 @@ priv fn pick_move(c: Check, body: std.json.DocNode) -> Result<(Place, Command), 
                 .Some(text) if !text.is_empty() => text,
                 _ => return .Err(Unheard { answer: coded(400, "no_event_id", "the request does not say which event it is") }),
             },
-            .None => std.enc.hex_str(std.hash.blake3(std.bytes.of_str(c.request.body))[0..16]),
+            .None => std.enc.hex_str(std.hash.blake3(std.bytes.of_str(c.request.body_base64 ?? c.request.body))[0..16]),
         }
         let place = Place { app: c.app.clone(), record: m.record.clone(), id }
         return .Ok((place, .Hook { route: c.route.clone(), move_name: m.move_name.clone(), req_id: .Some("$HOOK_PREFIX${c.route}/$event"), inputs: object(inputs) }))

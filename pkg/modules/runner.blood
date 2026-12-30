@@ -97,9 +97,14 @@ pub fn run_verifying(
         fail bad(decl.name, "it does not have ok, reason and inputs_json")
     }
     if repeats_key(said, keys) { fail bad(decl.name, "it repeats a key") }
+    if said.reply is .Some(r) {
+        if !(r.status >= 200 && r.status < 300 || r.status >= 400 && r.status < 500) { fail bad(decl.name, "it replies with a status that is neither 2xx nor 4xx") }
+        if r.is_json && (try std.json.Doc.parse(r.body)).is_err() { fail bad(decl.name, "its reply is not the JSON that it says it is") }
+        if said.ok && said.inputs_json.is_empty() { return said }
+    }
     if !said.ok { return turned_away(said.reason) }
-    let .Some(inputs_json) = object_text(said.inputs_json) else { fail bad(decl.name, "its inputs_json is not a JSON object") }
-    VerifyOutcome { ok: true, reason: said.reason, inputs_json }
+    let .Some(inputs_json) = object_text(said.inputs_json) else { return turned_away("the request is signed, but its body is not a JSON object") }
+    VerifyOutcome { ok: true, reason: said.reason, inputs_json, reply: said.reply }
 }
 
 priv fn envelope(

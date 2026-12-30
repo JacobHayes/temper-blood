@@ -478,9 +478,16 @@ pub struct Input {
     r#secrets: Vec<(str, Vec<u8>)>,
 }
 
-/// `VerifiedAt` has the time the sender signed, in milliseconds since 1970.
+/// What the sender is told, and that alone: JSON or plain text, with a status that is 2xx or 4xx.
 @derive(Eq, Show)
-pub enum Answer { r#Refused, r#Verified, r#VerifiedAt(i64) }
+pub struct Reply { r#status: u64, r#is_json: bool, r#body: str }
+
+/// `VerifiedAt` has the time the sender signed, in milliseconds since 1970. After either the routes read the body, which has
+/// to be a JSON object. `Reads` is a request that is believed too, and has the JSON object they read in its place, for a
+/// body that is something else. With `Replies` no move is made: it is for a service that asks something first. `Answers` is
+/// `Reads` for a service that wants an answer of its own kind: the sender is told it once the move is made.
+@derive(Eq, Show)
+pub enum Answer { r#Refused, r#Verified, r#VerifiedAt(i64), r#Reads(str), r#Replies(Reply), r#Answers((str, Reply)) }
 
 """
 
@@ -604,14 +611,23 @@ priv fn input_of(n: std.json.DocNode) -> Option<temper.Input> {
 }
 
 priv fn answer_text(answer: Option<temper.Answer>, now: i64, body: str) -> str {
+    let (object, reply): (str, Option<temper.Reply>) = match answer {
+        .Some(.r#Replies(r)) => ("", .Some(r.clone())),
+        .Some(.r#Answers(both)) => (both.0.clone(), .Some(both.1.clone())),
+        _ => ("", .None),
+    }
+    if reply is .Some(r) {
+        return "{\"ok\":true,\"reason\":\"\",\"inputs_json\":${std.json.encode(object)},\"reply\":{\"status\":${r.status},\"is_json\":${r.is_json},\"body\":${std.json.encode(r.body)}}}"
+    }
+    let read: str = if answer is .Some(.r#Reads(object)) { object.clone() } else { body.clone() }
     let why = match answer {
-        .Some(.r#Verified) => "",
+        .Some(.r#Verified) | .Some(.r#Reads(_)) | .Some(.r#Replies(_)) | .Some(.r#Answers(_)) => "",
         .Some(.r#VerifiedAt(at)) => if at > now - FRESH_MS && at < now + FRESH_MS { "" } else { "it was signed at another time than now" },
         .Some(.r#Refused) => "its signature is not right",
         .None => "nothing could tell whether its signature is right",
     }
     if !why.is_empty() { return "{\"ok\":false,\"reason\":\"$why\",\"inputs_json\":\"\"}" }
-    "{\"ok\":true,\"reason\":\"\",\"inputs_json\":${std.json.encode(body)}}"
+    "{\"ok\":true,\"reason\":\"\",\"inputs_json\":${std.json.encode(read)}}"
 }
 "#
 

@@ -208,7 +208,7 @@ priv fn check_boundary(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr) {
         check_secrets(mut out, app, "Egress `${e.name}`", e.secrets)
     }
     for i in app.ingresses {
-        check_verifier(mut out, app, i.name, i.verifier)
+        check_verifier(mut out, app, i)
         check_secrets(mut out, app, "Ingress `${i.name}`", i.secrets)
         if i.moves.is_empty() { check_target(mut out, app, i.target_record, i.target_move, "Ingress `${i.name}`") }
         for m in i.moves { check_target(mut out, app, m.record, m.move_name, "Ingress `${i.name}`") }
@@ -227,8 +227,11 @@ priv fn check_signer(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, egress: st
 }
 
 /// An ingress has to name a declared `Verifying` module, so an empty name is reported like any
-/// undeclared one: an ingress nothing verifies would let anybody in.
-priv fn check_verifier(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, ingress: str, name: str) {
+/// undeclared one: an ingress nothing verifies would let anybody in. Whether another automaton has the module it lends is
+/// for whoever has both.
+priv fn check_verifier(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, i: temper_ir.IngressDecl) {
+    if i.lent_verifier().is_some() { return }
+    let (ingress, name) = (i.name.clone(), i.verifier.clone())
     let .Some(m) = find_module(app, name) else {
         report(mut out, "UndeclaredVerifier", "Ingress `$ingress` is verified by `$name`, which is not a module of this automaton.")
         return

@@ -35,7 +35,7 @@ priv fn vault_entries(app: temper_ir.AppIr) -> Vec<str> {
         let key = s.name
         let before = entries.len()
         for i in app.ingresses {
-            if i.secrets.contains(key) { entries.push(object([("handle", quoted(key)), ("route", quoted(i.name)), ("path", quoted(i.path)), ("for", quoted(if find_module(app, i.verifier) is .Some(m) { ingress_uses(i.name, m.source_hash)[0].clone() } else { "" }))])) }
+            if i.secrets.contains(key) { entries.push(object([("handle", quoted(key)), ("route", quoted(i.name)), ("path", quoted(i.path)), ("for", quoted(std.text.join(uses_of_ingress(app, i), ",")))])) }
         }
         for e in app.egresses {
             if e.secrets.contains(key) { entries.push(object([("handle", quoted(key)), ("destination", quoted(e.name))])) }

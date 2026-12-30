@@ -594,7 +594,7 @@ test "a node has one database, one runner, and an egress by either name" {
     }
     assert read_flags(more_args(base, ["--data", "/d", "--platform-issuer", "/p"]))?.platform_issuer == "/p"
     assert read_flags(more_args(base, ["--sql-dir", "/s", "--module-runner-url", "http://localhost:8099/run"]))?.runner_url is .Some(.Http { port, path, .. }) && port == 8_099 && path == "/run"
-    let all_wrong: Vec<Vec<str>> = [["--data", "/d", "--postgres-url", "postgres://h/d"], ["--sql-dir", "/s", "--module-runner-url", "http://127.0.0.1:1/run", "--wasm-dir", "/w"]]
+    let all_wrong: Vec<Vec<str>> = [["--data", "/d", "--postgres-url", "postgres://h/d"], ["--sql-dir", "/s", "--module-runner-url", "http://127.0.0.1:1/run", "--module-runner-cmd", "/r"]]
     for wrong in all_wrong {
         assert (try read_flags(more_args(base, wrong))).is_err()
     }

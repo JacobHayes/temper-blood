@@ -1,0 +1,100 @@
+/// Hooks that a module of another automaton checks, and what a module may tell a sender besides whether it is believed. The
+/// runner here is a line of shell that answers as such a module would. A line of what it answers ends in `}`, since that is what `converse` waits for.
+namespace temper_serve
+
+/// An automaton that has nothing but modules.
+priv const LENDER: str = """
+@temper.automaton("signs", roles: ["owner"])
+@temper.module(name: "bank", source_hash: "aa11", form: Verifying)
+@temper.module(name: "count", source_hash: "bb22", form: Pure)
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+"""
+
+priv fn lent_hearer(verifier: str) -> str {
+    """
+    @temper.automaton("post", roles: ["owner"])
+    @temper.secret("bank_key")
+    @temper.ingress(name: "bank", path: "/bank", verifier: "$verifier", secrets: ["bank_key"], event_id: body("/id"))
+    @temper.ingress_route(ingress: "bank", record: Letter, move: come, when: [], id: body("/id"), inputs: { text: body("/text") })
+    @temper.statement("permit role(owner) on automaton propose")
+    @temper.statement("permit role(owner) on automaton deploy")
+    @temper.statement("permit role(owner) on automaton write_vault_key")
+    @temper.statement("permit hook on Letter moves [come]")
+    @temper.statement("permit role(owner) on Letter read *")
+    pub enum Place { Here }
+    @derive(temper.Entity)
+    pub struct Letter { pub place: Place, pub text: String }
+    @derive(temper.Transitions)
+    impl Letter {
+        @temper.action
+        pub fn come(text: String) -> Letter { Letter { place: Place.Here, text: text } }
+    }
+    """
+}
+
+/// What the module says of a request goes by a word in it.
+priv const LENT_SAYS: str = r#"read -r e; case "$e" in
+  *'"module":"bank","source_hash":"aa11"'*) ;;
+  *) exit 1 ;;
+esac; case "$e" in
+  *challenge=abc*) printf '%s' '{"ok":true,"reason":"","inputs_json":"","reply":{"status":200,"is_json":false,"body":"{}\nabc"}}' ;;
+  *moved*) printf '%s' '{"ok":true,"reason":"","inputs_json":"","reply":{"status":302,"is_json":false,"body":""}}' ;;
+  *AP8=*) printf '%s' '{"ok":true,"reason":"","inputs_json":"{\"id\":\"b1\",\"text\":\"bytes\"}"}' ;;
+  *shown*) printf '%s' '{"ok":true,"reason":"","inputs_json":"{\"id\":\"s1\",\"text\":\"shown\"}","reply":{"status":200,"is_json":true,"body":"{\"type\":{}\n}"}}' ;;
+  *text*) printf '%s' '{"ok":true,"reason":"","inputs_json":"{\"id\":\"l1\",\"text\":\"plain\"}"}' ;;
+  *'"method":"GET"'*) printf '%s' '{"ok":true,"reason":"","inputs_json":"{\"id\":\"g1\",\"text\":\"got\"}"}' ;;
+  *) printf '%s' '{"ok":false,"reason":"no","inputs_json":""}' ;;
+esac"#
+
+priv fn lending_runner() -> temper_modules.RunnerConfig { .Process { cmd: ["/bin/sh", "-c", LENT_SAYS], wasm_dir: "", timeout_ms: MODULE_MS, max_output_bytes: BODY_MAX } }
+
+priv fn lent_call(line: str, body: str) -> Line { Line { text: sent(line, "", body) } }
+
+priv const LENT_POST: str = "/tenants/t1/apps/post"
+
+test "an ingress is checked by a module that another automaton lends, which may answer the sender itself" {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-lent")?
+        defer std.r#test.TempDir.close(move dir)?
+        let heard = converse(dir.join("one")?, Edges.none(), lending_runner(), [
+            Line { text: sent("POST /tenants/t1/apps", OWNER, lent_hearer("signs.bank")) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, LENDER) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, lent_hearer("signs.count")) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, lent_hearer("signs.bank")) }
+            Line { text: sent("POST $LENT_POST/vault/bank_key", "$OWNER\r\nx-temper-vault-version: 0\r\nx-temper-vault-for: ingress:bank#signs.bank", "k") }
+            lent_call("GET $LENT_POST/hooks/bank?challenge=abc", "")
+            lent_call("POST $LENT_POST/hooks/bank", "{\"text\":1}")
+            lent_call("POST $LENT_POST/hooks/bank", "{\"shown\":1}")
+            lent_call("GET $LENT_POST/hooks/bank", "")
+            lent_call("POST $LENT_POST/hooks/bank", "{\"moved\":1}")
+            lent_call("POST $LENT_POST/hooks/bank", "{}")
+            Line { text: sent("GET $LENT_POST/Letter/g1", OWNER, "") }
+            Line { text: sent("GET $LENT_POST/Letter/s1", OWNER, "") }
+            Line { text: sent("GET $LENT_POST/hooks", OWNER, "") }
+        ])?
+        assert has(heard[0], ["HTTP/1.1 422 ", "UndeclaredVerifier"]) && has(heard[1], ["HTTP/1.1 200 "])
+        assert has(heard[2], ["HTTP/1.1 422 ", "UndeclaredVerifier"]) && has(heard[3], ["HTTP/1.1 200 "]) && has(heard[4], ["HTTP/1.1 200 "])
+        assert heard[5].starts_with("HTTP/1.1 200 ") && heard[5].ends_with("\r\n\r\n{}\nabc") && has(heard[5], ["text/plain", "nosniff"])
+        assert has(heard[6], ["HTTP/1.1 200 ", "\"outcome\":\"done\"", "\"id\":\"l1\""])
+        assert has(heard[7], ["HTTP/1.1 200 "]) && heard[7].ends_with("\r\n\r\n{\"type\":{}\n}")
+        assert has(heard[8], ["HTTP/1.1 405 "]) && has(heard[9], ["HTTP/1.1 502 "]) && has(heard[10], ["HTTP/1.1 401 "])
+        assert has(heard[11], ["HTTP/1.1 404 "]) && has(heard[12], ["\"text\":\"shown\""])
+        assert has(heard[13], ["\"verifier\":\"signs.bank\"", "\"is_set\":true", "\"outcome\":\"answered\""])
+    }
+}
+
+test "a module that is lent in the tenant `system` is there for every tenant, and any other's is not" {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-lent")?
+        defer std.r#test.TempDir.close(move dir)?
+        let heard = converse(dir.join("one")?, Edges.none(), lending_runner(), [
+            Line { text: sent("POST /tenants/system/apps", OWNER, LENDER) }
+            Line { text: sent("POST /tenants/t2/apps", OWNER, LENDER) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, lent_hearer("t2/signs.bank")) }
+            Line { text: sent("POST /tenants/t1/apps", OWNER, lent_hearer("system/signs.bank")) }
+        ])?
+        assert has(heard[0], ["HTTP/1.1 200 "]) && has(heard[1], ["HTTP/1.1 200 "])
+        assert has(heard[2], ["HTTP/1.1 422 "]) && has(heard[3], ["HTTP/1.1 200 "])
+    }
+}

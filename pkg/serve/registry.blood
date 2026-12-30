@@ -391,6 +391,7 @@ priv fn Engine.deploy_now(mut e: Engine, c: Candidate) -> Answer needs { Outside
     let proofs = c.proofs ?? []
     if first_break(proofs) is .Some(refused) { return c.came.told(refused) }
     if e.not_heard(admitted.app, c.row.tenant)? is .Some(refused) { return c.came.told(refused) }
+    if e.not_lent(admitted.app, c.row.tenant) is .Some(refused) { return c.came.told(refused) }
     if c.came is .AsBundle { check_only: true, .. } {
         let _ = e.crossed(c)?
         return c.checked()

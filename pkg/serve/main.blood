@@ -318,12 +318,13 @@ priv fn build_modules(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, 
     let app = match temper_parse.parse_spec(source, 1) { .Ok(its) => its.clone(), .Err(why) => return complain("${args[0]}: ${std.text.show(why)}") }
     let named = std.sys.Env.var_non_empty("BLOOD_BIN")
     let .Some(bin) = if named.is_some() { named } else { find_program(["blood"]) } else { return complain("build-modules needs a blood on the PATH, or named by BLOOD_BIN") }
-    let compiler = compiler_at(bin)
+    let compiler = temper_modules.Compiler { is_small: true, ..compiler_at(bin) }
     let beside = dir_of(args[0])
     let out: str = if args.len() == 3 { "${args[2]}/" } else { beside.clone() }
     let work = "${std.sys.temp_dir()}/temper-modules-${std.sys.Clock.wall().ns}"
     defer { std.sys.Fs.remove_tree(work) ?? () }
     std.sys.Fs.make_dir_all(work) catch { std.sys.IoError { .. } => return complain("cannot write in $work") }
+    if !out.is_empty() { std.sys.Fs.make_dir_all(out) catch { std.sys.IoError { .. } => return complain("cannot write in $out") } }
     for decl in app.modules {
         let .Some(file) = temper_admit.source_file(decl) else { continue }
         if !temper_admit.is_built(file) { continue }

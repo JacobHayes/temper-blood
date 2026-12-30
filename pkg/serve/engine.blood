@@ -618,7 +618,8 @@ pub fn Engine.hear(mut e: Engine, k: Knock) -> Result<Check, Answer> needs { Out
     let i = e.load(k.app) catch { Turned { answer } => return .Err(answer) }
     let its = e.loaded[i].admitted.clone()
     let keys = e.keys_of(k.app, its) catch { why => return .Err(e.answer_for(k.app, why)) }
-    match hear_knock(its.app, keys, k) {
+    let lent: Option<temper_ir.ModuleDecl> = if its.app.ingresses.find({ r => k.is_for(r) }) is .Some(r) { e.lent_by(k.app.tenant, r) } else { .None }
+    match hear_knock(its.app, keys, k, lent) {
         .Ok(check) => .Ok(check),
         .Err(refused) => {
             let answer = e.unheard(k.app, refused)
@@ -633,6 +634,11 @@ pub fn Engine.hear(mut e: Engine, k: Knock) -> Result<Check, Answer> needs { Out
 /// Do what a checked request asks for, or turn it away.
 pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.VerifyOutcome, temper_modules.ModuleError>) -> Answer needs { Outside } {
     let note = Delivery { at_ms: e.now().to_i64(), status: 0, outcome: "", event: check.event.clone() }
+    let reply: Option<temper_modules.HookReply> = if verdict is .Ok(said) { said.reply } else { .None }
+    if reply is .Some(r) && verdict is .Ok(said) && said.inputs_json.is_empty() {
+        e.note_delivery(check.app, check.route, Delivery { status: r.status, outcome: "answered", ..note })
+        return replied(r)
+    }
     let answer = match believe(check, verdict) {
         .Ok((place, command)) => {
             let done = e.ask(place, command)
@@ -643,7 +649,7 @@ pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.
             if done.status == 200 {
                 let is_repeat = (try std.json.Doc.parse(done.body)) is .Ok(doc) && doc.root().get("duplicate") is .Some(n) && n.as_bool() == .Some(true)
                 note.outcome = if is_repeat { "repeated" } else { "done" }
-                told_sender(check, place, move_name, is_repeat)
+                if reply is .Some(r) { replied(r) } else { told_sender(check, place, move_name, is_repeat) }
             } else {
                 note.outcome = "failed"
                 note.why = .Some(reason_in(done))
@@ -654,7 +660,7 @@ pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.
         .Err(refused) => if verdict is .Ok(said) && said.ok {
             note.outcome = if refused.answer.status == 200 { "ignored" } else { "failed" }
             note.why = .Some(if refused.answer.status == 200 { "no move of the route is for what it says" } else { reason_in(refused.answer) })
-            e.turn_away(refused)
+            if reply is .Some(r) && refused.answer.status == 200 { replied(r) } else { e.turn_away(refused) }
         } else {
             note.outcome = "refused"
             note.why = if verdict is .Ok(said) { .Some(said.reason.clone()) } else { refused.trouble.clone() }
