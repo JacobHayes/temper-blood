@@ -54,7 +54,7 @@ priv fn sheet_principal(who: temper_ir.Who) -> str {
     match who {
         .HasRole(role) => "role $role",
         .InGroup(group) => "group $group",
-        .CallerPerson => "any person, guests included",
+        .CallerPerson => "any person who is signed in",
         .CallerAgent => "any agent acting for a person",
         .CallerAgentOfKind(kind) => "an agent of kind $kind",
         .CallerApp => "any app, this one included",
@@ -62,7 +62,7 @@ priv fn sheet_principal(who: temper_ir.Who) -> str {
         .CallerAppNamed(name) => "the app $name",
         .CallerPlatform => "platform",
         .CallerHook => "hook",
-        .CallerAnonymous => "anyone",
+        .CallerAnonymous => "anyone who is not signed in",
     }
 }
 

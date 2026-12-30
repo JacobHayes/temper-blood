@@ -560,16 +560,19 @@ priv fn Script.short(mut s: Script, sort: Sort, move value: str) -> str {
 }
 
 const CAUSES: [str; 5] = ["ByRequest", "ByTimer", "ByIntent", "ByMessage", "ByEffectAnswer"]
-const CALLERS: [str; 6] = ["Person", "Agent", "App", "Platform", "Hook", "Anonymous"]
+const CALLERS: [str; 7] = ["Person", "Agent", "App", "Platform", "Hook", "Anonymous", "Guest"]
 
-/// Any caller, cause and time. Only a person and an agent have somebody behind them.
+/// Whether somebody is behind the caller, by the places of those in `CALLERS` who are or stand for one.
+const HAS_USER: str = "(or (= ctx_who 0) (= ctx_who 1) (= ctx_who 6))"
+
+/// Any caller, cause and time. Only a person, a guest and an agent have somebody behind them.
 priv fn declare_ctx(mut s: Script) {
     s.declare("ctx_now", "ctx.now", .Time, [])
     s.declare("ctx_own_id", "ctx.own_id", .Id, [])
     s.declare("ctx_cause", "ctx.cause", .Int, [c.clone() for c in CAUSES])
     s.assert("(<= 0 ctx_cause 4)")
     s.declare("ctx_who", "ctx.caller", .Int, [c.clone() for c in CALLERS])
-    s.assert("(<= 0 ctx_who 5)")
+    s.assert("(<= 0 ctx_who 6)")
     s.declare("ctx_agent_kind", "ctx.agent_kind", .Str, [])
     s.declare("ctx_acting_for", "ctx.acting_for", .User, [])
 }
@@ -813,11 +816,11 @@ priv fn encode_node(
         .NewStatus => plain(.Status, "${known_row(scope.new_row, "a new row")?}_status"),
         .CtxActingFor => {
             known_ctx(scope)?
-            Term { kind: .Opt(.Some(.User)), val: "ctx_acting_for", some: "(or (= ctx_who 0) (= ctx_who 1))", ok: "true" }
+            Term { kind: .Opt(.Some(.User)), val: "ctx_acting_for", some: HAS_USER.clone(), ok: "true" }
         },
         .CtxUser => {
             known_ctx(scope)?
-            Term { ok: "(or (= ctx_who 0) (= ctx_who 1))", ..plain(.User, "ctx_acting_for") }
+            Term { ok: HAS_USER.clone(), ..plain(.User, "ctx_acting_for") }
         },
         .CtxNow => { known_ctx(scope)?; plain(.Time, "ctx_now") },
         .CtxOwnId => { known_ctx(scope)?; plain(.Id, "ctx_own_id") },

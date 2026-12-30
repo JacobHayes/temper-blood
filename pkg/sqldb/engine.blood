@@ -94,6 +94,8 @@ priv struct Caller {
     person: Option<str> = .None,
     agent: Option<str> = .None,
     agent_kind: Option<str> = .None,
+    /// Whether `person` is the name that a guest was given.
+    guest: bool = false,
     roles: Vec<str>,
     groups: Vec<str>,
     only_roles: Option<Vec<str>> = .None,
@@ -120,6 +122,10 @@ priv fn caller_json(ctx: temper_ir.Ctx) -> SqlParam {
     let c = Caller { roles: ctx.roles.clone(), groups: ctx.groups.clone(), only_roles: ctx.only_roles.clone(), tenant: ctx.caller_tenant.clone(), hops: ctx.hops, said: ctx.said.clone() }
     match ctx.principal {
         .Person(name) => { c.person = .Some(name.clone()) },
+        .Guest(name) => {
+            c.person = .Some(name.clone())
+            c.guest = true
+        },
         .Agent { actor, acting_for, kind } => {
             c.person = .Some(acting_for.clone())
             c.agent = .Some(actor.clone())
@@ -148,9 +154,9 @@ priv fn app_ctx(app: temper_ir.AppIr, now_ms: i64, cause: temper_ir.Cause, id: s
     temper_policy.internal_ctx(app.name, owner_roles(app), now_ms, cause, id)
 }
 
-/// The caller of a move that `by`'s move set off on record `id`: the same person or agent, or else the automaton.
+/// The caller of a move that `by`'s move set off on record `id`: the same person, guest or agent, or else the automaton.
 priv fn set_off(app: temper_ir.AppIr, by: temper_ir.Ctx, cause: temper_ir.Cause, id: str) -> temper_ir.Ctx {
-    if !(by.principal is .Person(_) | .Agent { .. }) { return temper_ir.Ctx { hops: by.hops, origin: by.origin.clone(), ..app_ctx(app, by.now_ms, cause, id) } }
+    if !(by.principal is .Person(_) | .Guest(_) | .Agent { .. }) { return temper_ir.Ctx { hops: by.hops, origin: by.origin.clone(), ..app_ctx(app, by.now_ms, cause, id) } }
     temper_ir.Ctx { cause, own_id: id.clone(), sender: "", ..by.clone() }
 }
 

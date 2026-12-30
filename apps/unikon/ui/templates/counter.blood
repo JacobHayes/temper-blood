@@ -1,8 +1,12 @@
 @temper.automaton(name: "automaton_name")
 @temper.statement("permit person on automaton propose")
+@temper.statement("permit anonymous on automaton propose")
 @temper.statement("permit person on automaton deploy")
+@temper.statement("permit anonymous on automaton deploy")
 @temper.statement("permit person on Counter moves [open, add, take, close, reopen]")
+@temper.statement("permit anonymous on Counter moves [open, add, take, close, reopen]")
 @temper.statement("permit person on Counter read *")
+@temper.statement("permit anonymous on Counter read *")
 
 pub enum CounterStatus {
     @temper.says("Counting")

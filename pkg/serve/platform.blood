@@ -98,6 +98,7 @@ priv fn bound_caller(claims: std.json.DocNode, b: temper_sqldb.Binding) -> Calle
         // A kind counts for an agent only, and only if the tenant's binding knows it.
         agent_kind: if agent.is_some() { text_claim(claims, "agent_kind")?.filter { k => b.agent_kinds.contains(k) } } else { .None },
         agent,
+        guest: said.guest,
         known_as: .Some(temper_sqldb.person_hash(b.issuer, subject)),
         issuer: .Some(b.issuer.clone()),
         only_roles: said.only_roles.clone(),

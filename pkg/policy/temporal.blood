@@ -42,6 +42,7 @@ pub fn caller_id(p: temper_ir.Principal) -> str {
         .Platform => "platform",
         .Hook(name) => "hook:$name",
         .Anonymous => "anonymous",
+        .Guest(name) => "guest:$name",
     }
 }
 

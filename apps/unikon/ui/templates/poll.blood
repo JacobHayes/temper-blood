@@ -1,8 +1,12 @@
 @temper.automaton(name: "automaton_name")
 @temper.statement("permit person on automaton propose")
+@temper.statement("permit anonymous on automaton propose")
 @temper.statement("permit person on automaton deploy")
+@temper.statement("permit anonymous on automaton deploy")
 @temper.statement("permit person on Poll moves [ask, vote, decide]")
+@temper.statement("permit anonymous on Poll moves [ask, vote, decide]")
 @temper.statement("permit person on Poll read *")
+@temper.statement("permit anonymous on Poll read *")
 
 pub enum PollStatus {
     @temper.says("Taking votes")

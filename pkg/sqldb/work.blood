@@ -203,7 +203,7 @@ fn Here.going_on(here: Here, caller: SqlParam, now_ms: i64, cause: temper_ir.Cau
     // An automaton, a hook or nobody, whose move a subscription led to.
     if c.person.is_none() && c.agent.is_none() { return ctx }
     let person = c.person ?? ""
-    ctx.principal = if c.agent is .Some(actor) { .Agent { actor: actor.clone(), acting_for: person, kind: c.agent_kind ?? "" } } else { .Person(person) }
+    ctx.principal = if c.agent is .Some(actor) { .Agent { actor: actor.clone(), acting_for: person, kind: c.agent_kind ?? "" } } else if c.guest { .Guest(person) } else { .Person(person) }
     ctx.roles = c.roles.clone()
     ctx.groups = c.groups.clone()
     ctx.only_roles = c.only_roles.clone()

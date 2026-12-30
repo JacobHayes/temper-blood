@@ -275,6 +275,7 @@ priv fn claimed(claims: std.json.DocNode) -> Caller fails { BadToken } {
         // UniKon names a program that acts for `sub` in `client_id`. Passed over, it would pass for the person.
         agent: either_claim(claims, "agent", "client_id")?,
         agent_kind: either_claim(claims, "agent_kind", "kind")?,
+        guest: if claims.get("guest") is .Some(n) { n.as_bool() ?? true } else { false },
         roles: names_claim(claims, "roles")?,
         groups: names_claim(claims, "groups")?,
         issuer: text_claim(claims, "iss")?,

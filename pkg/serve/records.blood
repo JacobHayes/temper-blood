@@ -27,6 +27,8 @@ pub struct Caller {
     pub person: Option<str> = .None,
     pub agent: Option<str> = .None,
     pub agent_kind: Option<str> = .None,
+    /// Whether `person` is no more than the name that somebody who is not signed in was given, as their token says.
+    pub guest: bool = false,
     pub roles: Vec<str> = [],
     pub groups: Vec<str> = [],
     /// The roles an agent was hired for, if its token names them.
@@ -108,7 +110,7 @@ pub fn Caller.principal(c: Caller) -> temper_ir.Principal {
     if c.agent.is_some() || c.agent_kind.is_some() {
         return .Agent { actor: (c.agent ?? "").clone(), acting_for: (person ?? "").clone(), kind: (c.agent_kind ?? "").clone() }
     }
-    if person is .Some(name) { return .Person(name.clone()) }
+    if person is .Some(name) { return if c.guest { .Guest(name.clone()) } else { .Person(name.clone()) } }
     // Someone who only says which role they hold is a person known by that role.
     if c.roles.is_empty() { .Anonymous } else { .Person(c.roles[0].clone()) }
 }
@@ -307,6 +309,7 @@ priv fn credit_of(rec: temper_ir.RecordIr, m: temper_sqldb.Mover) -> Credit {
     let brought_in = m.principal.starts_with("hook:") || rec.find_move(m.move_name) is .Some(mv) && mv.from is .Imported
     let its = Credit { via: match m.cause { "request" => if brought_in { "import" } else { "request" }, "timer" => "timer", _ => "reaction" } }
     if m.principal.starts_with("person:") { its.by = some_text(m.principal[7..m.principal.len()].clone()); return its }
+    if m.principal.starts_with("guest:") { its.by = some_text(m.principal[6..m.principal.len()].clone()); return its }
     if !m.principal.starts_with("agent:") { return its }
     // As `temper_policy.caller_id` writes it. An agent's name may have a space in it.
     let ends = m.principal[6..m.principal.len()].clone().split(" for:")

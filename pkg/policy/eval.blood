@@ -71,7 +71,7 @@ pub fn who_matches(who: temper_ir.Who, ctx: temper_ir.Ctx) -> bool {
         },
         .CallerPlatform => ctx.principal is .Platform,
         .CallerHook => ctx.principal is .Hook(_),
-        .CallerAnonymous => ctx.principal is .Anonymous,
+        .CallerAnonymous => ctx.principal is .Anonymous | .Guest(_),
     }
 }
 

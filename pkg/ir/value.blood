@@ -185,12 +185,15 @@ pub enum Principal {
     Platform,
     Hook(str),
     Anonymous,
+    /// Somebody who is not signed in, under a name that was made up for them, so that what is theirs can be told from
+    /// what is another's. No person: a rule for `anonymous` is for them, and one for `person` is not.
+    Guest(str),
 }
 
-/// The person behind the caller: the person themself, or the one an agent acts for.
+/// The person behind the caller: the person themself, the one an agent acts for, or a guest by the name they were given.
 pub fn Principal.acting_for(p: Principal) -> Option<str> {
     match p {
-        .Person(user) => .Some(user.clone()),
+        .Person(user) | .Guest(user) => .Some(user.clone()),
         .Agent { acting_for, .. } => .Some(acting_for.clone()),
         _ => .None,
     }
@@ -246,10 +249,10 @@ pub struct Ctx {
     pub origin: Origin = Origin {},
 }
 
-/// Who began what led to this move: the caller, if a person or an agent, or else whoever began the move that set it off.
+/// Who began what led to this move: the caller, if a person, a guest or an agent, or else whoever began the move that set it off.
 pub fn Ctx.began(ctx: Ctx) -> Origin {
     match ctx.principal {
-        .Person(name) => Origin { person: name.clone() },
+        .Person(name) | .Guest(name) => Origin { person: name.clone() },
         .Agent { actor, acting_for, kind } => Origin { person: acting_for.clone(), agent: actor.clone(), kind: kind.clone() },
         _ => ctx.origin.clone(),
     }

@@ -24,10 +24,15 @@
 // Only the radar feed brings live traffic and live emergencies. A visitor brings both to a drill of their own.
 @temper.statement("permit role(feeder) on Sector moves [open_sector, sweep, declare_emergency]")
 @temper.statement("permit person on Sector moves [sweep, declare_emergency] when is_own_drill")
+@temper.statement("permit anonymous on Sector moves [sweep, declare_emergency] when is_own_drill")
 @temper.statement("permit person on Sector moves [open_drill, clear_emergency, brief, grant, keep_track, release]")
+@temper.statement("permit anonymous on Sector moves [open_drill, clear_emergency, brief, grant, keep_track, release]")
 @temper.statement("permit person on Clearance moves [propose, check, sep_passed, sep_failed, check_lost, approve, granted, grant_refused, grant_lost, readback, complete, cancel]")
+@temper.statement("permit anonymous on Clearance moves [propose, check, sep_passed, sep_failed, check_lost, approve, granted, grant_refused, grant_lost, readback, complete, cancel]")
 @temper.statement("permit person on Sector read *")
+@temper.statement("permit anonymous on Sector read *")
 @temper.statement("permit person on Clearance read *")
+@temper.statement("permit anonymous on Clearance read *")
 @temper.statement("permit role(feeder) on Sector read *")
 
 pub struct SepIn {
