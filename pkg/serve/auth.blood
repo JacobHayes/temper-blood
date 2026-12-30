@@ -399,10 +399,13 @@ pub struct Unheard { pub answer: Answer, pub trouble: Option<str> = .None }
 pub struct Knock { pub app: temper_sqldb.Address, pub route: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
 
 /// `X-Event-Id`, which no signature has to cover.
-priv fn Knock.event(k: Knock) -> Option<str> {
+fn Knock.event(k: Knock) -> Option<str> {
     for (name, value) in k.headers { if is_header(name, "X-Event-Id") && !value.is_empty() { return .Some(value.clone()) } }
     .None
 }
+
+/// Whether a request is for this route. A route may be named by its path, which can have slashes in it.
+fn Knock.is_for(k: Knock, i: temper_ir.IngressDecl) -> bool { i.name == k.route || i.path == "/${k.route}" || i.path == "/hooks/${k.route}" }
 
 /// A request that a route's module has to check. It holds the keys to check it with, so it has no `Show`.
 pub struct Check {
@@ -426,7 +429,7 @@ priv const HOOK_PREFIX: str = "hook/"
 /// What it takes to check a request to one of the automaton's routes. Nothing in the body is read before.
 pub fn hear_knock(app: temper_ir.AppIr, vault: Map<str, str>, k: Knock) -> Result<Check, Unheard> {
     for i in app.ingresses {
-        if i.name != k.route && i.path != "/${k.route}" && i.path != "/hooks/${k.route}" { continue }
+        if !k.is_for(i) { continue }
         if i.secrets.is_empty() { return .Err(Unheard { answer: unsigned(), trouble: .Some("${k.app.text()}: the ingress `${i.name}` names no secret") }) }
         let .Some(decl) = find_module(app, i.verifier) else {
             return .Err(Unheard { answer: unchecked(502), trouble: .Some("${k.app.text()}: the ingress `${i.name}` has no module `${i.verifier}`") })

@@ -1,0 +1,63 @@
+/// A hook that anybody can reach: who is believed, what they are told, and what whoever set it up sees.
+namespace temper_serve
+
+priv const HOOKED: str = "{\"id\":\"x\",\"by\":\"van\"}"
+
+test "a token of any kind opens no hook and keeps nobody out of one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?
+        defer Engine.close(move a)
+        for tenant in ["t1", "t2"] { assert a.admit(tenant, INBOX).status == 200 }
+        for id in ["x", "y"] { file(mut a, id, "one", 1) }
+        let _ = write_key(mut a, 200, "inbox", "probe_token", "0", OWNER, "ours")
+        let _ = ask_plain(mut a, 200, "POST /tenants/t2/apps/inbox/vault/probe_token", "$OWNER\r\nX-Temper-Vault-Version: 0", "theirs")
+        a.edges.all_private = true
+        let gate = Gate { jwt_secret: .Some("k"), installers: .Some([temper_ir.Who.HasRole("system")]) }
+        let at: str = "POST /tenants/t1/apps/inbox/hooks/carrier"
+        let tokens: Vec<str> = ["", token_for("t1", AS_OWNER), token_for("t2", AS_OWNER), token_for("system", ",\"roles\":[\"system\"]"), "Authorization: Bearer junk", "Authorization: Bearer ${PASS}junk", "Authorization: Basic eDp5"]
+        for held in tokens {
+            let before: str = if held.is_empty() { "" } else { "$held\r\n" }
+            // Neither the token alone, nor the key of the same app in another tenant. It is as if there were no such app.
+            for proof in ["X-A: b", signed("theirs", HOOKED)] {
+                let got = web(mut a, gate, sent(at, "$before$proof", HOOKED))
+                let none = web(mut a, gate, sent(at.replace("inbox", "outbox"), "$before$proof", HOOKED))
+                std.test.assert_eq("`$held` and `$proof`", (got.status, got.body.replace("inbox", "outbox")), (none.status, none.body))
+                assert got.status == 404
+            }
+            // Whoever signs with the app's key is believed, whatever else they bring.
+            assert web(mut a, gate, sent(at, "$before${signed("ours", HOOKED)}\r\nX-Event-Id: e1", HOOKED)).status == 200
+        }
+        assert has(look(mut a, Place { app: t1("inbox"), record: "Parcel", id: "x" }), ["\"status\":\"Held\""])
+    }
+}
+
+test "a sender hears what became of a delivery and nothing of the record, and whoever may deploy sees why one was turned away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?
+        defer Engine.close(move a)
+        assert a.admit("t1", INBOX).status == 200
+        file(mut a, "x", "a label", 1)
+        let at: str = "POST /tenants/t1/apps/inbox/hooks/carrier"
+        assert has(ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/hooks", OWNER), ["\"handle\":\"probe_token\",\"is_set\":false", "\"path\":\"/tenants/t1/apps/inbox/hooks/carrier\"", "\"deliveries\":[]"])
+        assert web(mut a, Gate {}, sent(at, signed("k", HOOKED), HOOKED)).status == 401
+        assert has(ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/hooks", OWNER), ["\"outcome\":\"refused\"", "probe_token"])
+
+        let _ = write_key(mut a, 200, "inbox", "probe_token", "0", OWNER, "k")
+        let proof: str = "${signed("k", HOOKED)}\r\nX-Event-Id: e1"
+        for outcome in ["done", "repeated"] {
+            let told = web(mut a, Gate {}, sent(at, proof, HOOKED))
+            assert told.status == 200 && has(told.body, ["\"outcome\":\"$outcome\"", "\"id\":\"x\""]) && !told.body.contains("a label") && !told.body.contains("s-x")
+        }
+        // What nobody signed fills no more than its own part of the list.
+        for _ in 0..DELIVERIES_KEPT * 2 { let _ = web(mut a, Gate {}, sent(at, signed("wrong", HOOKED), HOOKED)) }
+        let shown = ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/hooks", OWNER)
+        assert has(shown, ["\"is_set\":true", "\"outcome\":\"done\"", "\"outcome\":\"repeated\"", "\"event\":\"e1\""])
+        std.test.assert_eq("refused ones that are kept", shown.split("\"outcome\":\"refused\"").len() - 1, DELIVERIES_KEPT)
+        // A route that the app does not have leaves nothing behind.
+        let _ = web(mut a, Gate {}, sent(at.replace("carrier", "nosuch"), proof, HOOKED))
+        assert !ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/hooks", OWNER).contains("nosuch")
+        let _ = ask_plain(mut a, 403, "GET /tenants/t1/automatons/inbox/hooks", STAFF)
+    }
+}

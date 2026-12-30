@@ -123,6 +123,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Address { place, caller, origin, inputs } => e.upload_address(place, caller, origin, inputs),
         .Admit { source, modules, tenant, caller } => e.admit(tenant, source, modules, caller),
         .Evolve { app, base, source, caller, modules, break_imports } => e.evolve(app, base, source, caller, modules, break_imports),
+        .Hooks { app, caller } => e.hooks(app, caller),
         .Webhooks { app, caller, work } => e.webhooks(app, caller, work),
         .Guardrails { app, caller, work } => e.guardrails(app, caller, work),
         .PutSurface { app, caller, content_type, body } => e.put_surface(app, body, content_type, caller),
@@ -146,7 +147,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Retire { app, caller } => e.retire(app, caller),
         .List { app, record, ask, caller } => e.list(app, record, ask, caller),
         .Knock { knock } => match e.hear(knock) {
-            .Ok(check) => e.heard(check, try temper_modules.verify_by_params(check.decl.name, check.request, check.keys, check.params)),
+            .Ok(check) => e.heard(check, try temper_modules.verify_by_params(check.decl.name, check.request, check.keys, check.params, 0)),
             .Err(answer) => answer.clone(),
         },
         .Tell { place, command, unikon } => {
@@ -205,7 +206,7 @@ test "openapi.json describes every record, move and key in the shape UniKon read
         let api: str = answer.body.clone()
         assert under(api, ["openapi"]) == "\"3.1.0\"" && under(api, ["x-temper-bundle"]) == "\"${answer.bundle}\""
         assert under(api, ["info", "title"]) == "\"inbox\"" && under(api, ["info", "version"]) == "\"${answer.bundle}\""
-        assert under(api, ["x-temper-vault"]) == "[{\"handle\":\"probe_token\",\"route\":\"carrier\",\"path\":\"/carrier/v1\"},{\"handle\":\"spare\",\"route\":\"keyless\",\"path\":\"/keyless\"}]"
+        assert under(api, ["x-temper-vault"]) == "[{\"handle\":\"probe_token\",\"route\":\"carrier\",\"path\":\"/carrier/v1\",\"for\":\"ingress:carrier#dd44\"},{\"handle\":\"spare\",\"route\":\"keyless\",\"path\":\"/keyless\",\"for\":\"ingress:keyless#dd44\"}]"
 
         let schema = under(api, ["components", "schemas", "Parcel"])
         assert under(schema, ["x-temper-status"]) == "\"place\"" && under(schema, ["properties", "place", "enum"]) == "[\"Waiting\",\"Held\",\"Gone\"]"
@@ -578,9 +579,9 @@ test "a signed hook makes its ingress's move, and no other does" {
 
         // By its ingress's path, with the record named by the event. The same event again changes nothing.
         let bare = "{\"by\":\"bike\"}"
-        for duplicate in ["false", "true"] {
+        for outcome in ["done", "repeated"] {
             let answer = web(mut a, gate, sent("POST /tenants/t1/apps/inbox/hooks/carrier/v1", "${signed("s3cret", bare)}\r\nX-Event-Id: y", bare))
-            assert answer.status == 200 && has(answer.body, ["\"duplicate\":$duplicate"])
+            assert answer.status == 200 && has(answer.body, ["\"outcome\":\"$outcome\""])
         }
         assert web(mut a, gate, sent("POST /tenants/t1/apps/inbox/hooks/carrier", signed("s3cret", bare), bare)).status == 400
         // A module that finds no object in the body does not vouch for it.

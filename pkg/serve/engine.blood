@@ -82,6 +82,8 @@ pub linear struct Engine {
     priv news: Vec<News>,
     /// What went wrong, for whoever runs this node.
     priv troubles: Vec<str>,
+    /// What came to the hooks of each automaton lately.
+    priv deliveries: Vec<Heard> = [],
 }
 
 /// What `GET /health` says: the automatons that are there for whoever asks, as they would name them. `apps` is what clients from before automatons had their name read.
@@ -600,20 +602,50 @@ pub fn Engine.hear(mut e: Engine, k: Knock) -> Result<Check, Answer> needs { Out
     let keys = e.keys_of(k.app, its) catch { why => return .Err(e.answer_for(k.app, why)) }
     match hear_knock(its.app, keys, k) {
         .Ok(check) => .Ok(check),
-        .Err(refused) => .Err(e.unheard(k.app, refused)),
+        .Err(refused) => {
+            let answer = e.unheard(k.app, refused)
+            if its.app.ingresses.find({ r => k.is_for(r) }) is .Some(r) {
+                e.note_delivery(k.app, r.name, Delivery { at_ms: e.now().to_i64(), status: answer.status, outcome: "refused", why: if refused.trouble is .Some(why) { .Some(why.clone()) } else { .Some(reason_in(refused.answer)) }, event: k.event() })
+            }
+            .Err(answer)
+        },
     }
 }
 
 /// Do what a checked request asks for, or turn it away.
 pub fn Engine.heard(mut e: Engine, check: Check, verdict: Result<temper_modules.VerifyOutcome, temper_modules.ModuleError>) -> Answer needs { Outside } {
-    match believe(check, verdict) {
+    let note = Delivery { at_ms: e.now().to_i64(), status: 0, outcome: "", event: check.event.clone() }
+    let answer = match believe(check, verdict) {
         .Ok((place, command)) => {
-            let answer = e.ask(place, command)
-            for_unikon(answer, e.bundle_of(place.app))
+            let done = e.ask(place, command)
+            let its: (str, Option<str>) = if command is .Hook { move_name, req_id, .. } { (move_name.clone(), req_id.clone()) } else { ("", .None) }
+            let (move_name, req_id) = its
+            if req_id is .Some(key) { note.event = .Some(key["$HOOK_PREFIX${check.route}/".len()..key.len()].clone()) }
+            note = Delivery { record: .Some(place.record.clone()), id: .Some(place.id.clone()), move_name: .Some(move_name.clone()), ..note }
+            if done.status == 200 {
+                let is_repeat = (try std.json.Doc.parse(done.body)) is .Ok(doc) && doc.root().get("duplicate") is .Some(n) && n.as_bool() == .Some(true)
+                note.outcome = if is_repeat { "repeated" } else { "done" }
+                told_sender(check, place, move_name, is_repeat)
+            } else {
+                note.outcome = "failed"
+                note.why = .Some(reason_in(done))
+                done
+            }
         },
         // One that was believed is told what is wrong with it.
-        .Err(refused) => if verdict is .Ok(said) && said.ok { e.turn_away(refused) } else { e.unheard(check.app, refused) },
+        .Err(refused) => if verdict is .Ok(said) && said.ok {
+            note.outcome = if refused.answer.status == 200 { "ignored" } else { "failed" }
+            note.why = .Some(if refused.answer.status == 200 { "no move of the route is for what it says" } else { reason_in(refused.answer) })
+            e.turn_away(refused)
+        } else {
+            note.outcome = "refused"
+            note.why = if verdict is .Ok(said) { .Some(said.reason.clone()) } else { refused.trouble.clone() }
+            e.unheard(check.app, refused)
+        },
     }
+    note.status = answer.status
+    e.note_delivery(check.app, check.route, note)
+    answer
 }
 
 /// Turn away a request that was not believed. A private automaton tells it no more than if it were not there, unless

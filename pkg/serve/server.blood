@@ -152,6 +152,8 @@ pub enum Call {
     Rewind { app: temper_sqldb.Address, target: u64, caller: Caller, break_imports: bool = false },
     Replicate { app: temper_sqldb.Address, new_name: str, caller: Caller, tenant: Option<str> = .None },
     Knock { knock: Knock },
+    /// The automaton's hooks, and what came to them lately.
+    Hooks { app: temper_sqldb.Address, caller: Caller },
     /// With `unikon`, the answer is written the way UniKon reads a record.
     Tell { place: Place, command: Command, unikon: bool = false },
     /// Send the record's file, or the part of it that `range` asks for.
@@ -265,6 +267,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         }
         return .Ok(.Evolve { app, base: body.base_version, source: body.source, caller: caller.clone(), modules: modules_in(body.modules), break_imports: body.break_imports })
     }
+    if parts[3] == "hooks" && parts.len() == 4 { return if r.method == "GET" { .Ok(.Hooks { app, caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts[3] == "webhooks" && parts.len() <= 5 { return webhooks_in(r, app, parts, caller) }
     if parts[3] == "policies" && parts.len() is 5 | 6 && parts[4] == "temporal" { return guardrails_in(r, app, parts, caller) }
     if unikon_in(r, query, caller, app, parts) is .Some(found) { return found }
@@ -934,6 +937,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
             },
         },
         .Socket { app, caller, key, has_token } => match s.open_socket(i, app, caller, key, SocketOpen { has_token, keep_alive }, until_ms) { .Some(answer) => answer, .None => return },
+        .Hooks { app, caller } => s.engine.hooks(app, caller),
         .Knock { knock } => match s.engine.hear(knock) {
             .Ok(check) => {
                 s.last_id += 1

@@ -112,7 +112,7 @@ export TEMPER_PG_URL='postgres://temper:<password>@db.example.com/temper'
 - An egress's `signer` signs its requests, with the secrets that egress names and no others. The path it gives back has to stay under the egress's `path_prefix`.
 - Without a runner a `RunModule` fails. Signing and checking are then done by the node itself, whatever the module would have done: each key in `X-Key-<name>`, and an HMAC-SHA256 of the method, the path and the body in `X-Temper-Signature`.
 - 16 calls, 4 modules, 16 modules that make calls themselves, 4 webhook notices and 1 build are under way at once, and the rest wait their turn. They never hold up another request.
-- An egress or ingress may have `params`, a list of `{ name, value }` that its signer or verifier is told in the clear. A node that checks by itself knows `header`, `prefix` and `digest`.
+- An egress or ingress may have `params`, a list of `{ name, value }` that its signer or verifier is told in the clear. A node that checks by itself knows `header`, `prefix` and `digest`, or `scheme`: `github`, `stripe` or `standard` (standardwebhooks.com) for the way that those services sign. The last two sign a time as well, and hold for five minutes around it.
 - A module declared as `CallingModule(["<egress>", ..])` may call those egresses while it runs, one after another, and no other. The node makes each call as it makes an effect's: it takes that egress's secrets, has its `signer` sign, and sends it. The module hears the status, the headers and the body, with a secret's name wherever the answer repeats the secret, or a word of 8 characters or more that the signer took out of it. The runner asks for the calls at an address on this machine that is there for one run, with a nonce of that run.
 - If a node dies while such a module runs and one of its egresses is `at_most_once`, the module is not run again: the outcome is `unknown`.
 - A module may come as Blood source. Its declaration then says `source_hash: "@<name>.blood"`, and the source comes with the automaton: as `modules` in the body of `POST /automatons`, or in `<name>.blood` beside the automaton for `temper-blood admit`. The automaton is bound to the hash of that source. The source is one file:
@@ -322,7 +322,8 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `GET /automatons/<name>/tdata/$events?set=<Record>&after=<n>` | `{"rows":[{"id","position","fields"}],"after","several_actors"}`, the records that changed after position `n` |
 | `POST /automatons/<name>/webhooks` | `{"url","secret_key","records"}`. Have an address hear of the automaton's moves |
 | `GET /automatons/<name>/webhooks`, `DELETE /automatons/<name>/webhooks/<id>` | The addresses, and an end to one |
-| `POST /tenants/<tenant>/apps/<name>/hooks/<route>` | Make the move of an `Ingress`, for a request whose signature holds |
+| `POST /tenants/<tenant>/apps/<name>/hooks/<route>` | Make the move of an `Ingress`, for a request whose signature holds. The gateway has it at the same path |
+| `GET /automatons/<name>/hooks` | `{"ok","hooks":[{"name","path","keys":[{"handle","is_set"}],"deliveries"}]}`: where each route is reached, whether its keys are there, and what came to it lately. 403 unless the caller may deploy the automaton |
 
 `/apps` is the same as `/automatons` in every path. Clients that know the older word go on working, and answers still call the automaton's name `app`.
 
@@ -471,6 +472,12 @@ These keys are in the database sealed with AES-256-GCM, under `TEMPER_VAULT_MAST
 Without a runner the node checks by itself. It takes `X-Temper-Signature: sha256=<hex>`, or `X-Signature-256: sha256=<hex>` with the HMAC-SHA256 of the body alone, as GitHub signs it. Any of the route's keys will do.
 
 The record is the body's `id`, or else the `X-Event-Id` header. With that header the same event is done once. The caller is `CallerHook`, so the policy has to permit the move.
+
+A sender is known by the signature alone. A token in the request opens nothing, whatever it is for, and a wrong one keeps nobody out: it is one more header, which the `verifier` may read. A sender that is believed is told `{"ok","outcome","route","record","id","move"}` with the outcome `done`, or `repeated` for an event that was done before, and none of the record's fields. A request that none of an ingress's moves is for is `ignored`. A move that is refused is told as to any caller, so many services will send it again later.
+
+`GET /automatons/<name>/hooks` shows the last 20 deliveries to each route that were believed and the last 20 that were not, the newest first: `{"at_ms","status","outcome","why","event","record","id","move"}`, with `failed` for one whose move was refused and `refused` for one that was not believed. They are in the memory of the node that got them, and end with it.
+
+The gateway passes a `POST` to that path on with no sign-in, and with the headers that the sender chose. Cookies, and what a proxy in front of the gateway says of who is there, are left out. Nothing else under an automaton's path is there without a token.
 
 ### Files
 

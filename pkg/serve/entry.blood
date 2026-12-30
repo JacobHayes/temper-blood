@@ -13,7 +13,12 @@ pub struct NoEntry { pub answer: Answer, pub app: Option<temper_sqldb.Address> =
 pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: u64) -> Entry needs { Outside } fails { NoEntry } {
     let pass: Option<UploadPass> = .None
     let who = Admitted { caller: Caller {} }
-    if bearer_of(r) is .Some(token) && token.starts_with(PASS) {
+    let named = named_in(r.path)
+    if named.is_hook {
+        // A hook's sender is known by its signature alone. A token here is one more header of theirs: a good one opens
+        // nothing, a bad one keeps nobody out, and the route's module may read it.
+        who.is_open = true
+    } else if bearer_of(r) is .Some(token) && token.starts_with(PASS) {
         match e.open_pass(token, now_ms) {
             .Ok(its) => {
                 who = Admitted { caller: its.caller.clone(), until_ms: .Some(its.until_ms) }
@@ -28,7 +33,6 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     // A token that a record stands behind is as good as that record says now.
     who.caller = match e.delegated(who.caller) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
     who.caller.everywhere = who.may_install(gate, now_ms)
-    let named = named_in(r.path)
     let app: Option<temper_sqldb.Address> = .None
     let row: Option<temper_sqldb.Automaton> = .None
     if named.tenant.is_some() || named.app.is_some() {
@@ -41,7 +45,7 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
     }
     // A private automaton is not there for a caller it has no permit for. They get the answer that is given where there
     // is none of the name, at the place where that would be found out, and no answer names its bundle. One whose token
-    // reaches a tenant's automatons alone was told so above. A hook's sender is known by its signature alone.
+    // reaches a tenant's automatons alone was told so above.
     let is_asked = who.reach.is_none() && !named.is_hook
     let hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
     let call = match route_as(r, query, who.caller, who.reach) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone(), app: if hidden { .None } else { app } } }

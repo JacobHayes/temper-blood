@@ -1,0 +1,103 @@
+/// What came to an automaton's hooks, for whoever may deploy it.
+///
+/// A sender is told no more than whether it was believed and what became of it, so the one who sets a hook up has to
+/// see from this side why nothing arrives. The last deliveries to each route are kept in this node's memory and end with
+/// it: what a delivery did is in the records' own history.
+namespace temper_serve
+
+/// One request to a hook and what became of it. It holds nothing of the body and no header.
+@derive(Eq, Show, std.Json)
+pub struct Delivery {
+    at_ms: i64,
+    status: u64,
+    /// `done`, `repeated`, `ignored` where no move is for it, `failed` where it was believed and its move was refused,
+    /// and `refused` where it was not believed.
+    outcome: str,
+    /// Why, unless it was done.
+    why: Option<str> = .None,
+    /// What names the delivery, if the route says where that is.
+    event: Option<str> = .None,
+    record: Option<str> = .None,
+    id: Option<str> = .None,
+    @std.Json(rename: "move") move_name: Option<str> = .None,
+}
+
+/// The deliveries to one route, the oldest first.
+pub struct Heard { app: temper_sqldb.Address, route: str, last: Vec<Delivery> }
+
+/// How many are kept of a route's, of those that were believed and of those that were not. Anybody can send what is not
+/// believed, and it pushes nothing else out.
+priv const DELIVERIES_KEPT: u64 = 20
+
+/// How much of an event's name, a record's id or a reason is kept. The sender chooses the first two.
+priv const DELIVERY_TEXT: u64 = 200
+
+@derive(std.Json)
+priv struct HookKey { handle: str, is_set: bool }
+
+@derive(std.Json)
+priv struct HookShown { name: str, path: str, keys: Vec<HookKey>, deliveries: Vec<Delivery> }
+
+@derive(std.Json)
+priv struct HooksShown { ok: bool = true, hooks: Vec<HookShown> }
+
+priv fn cut_short(text: str) -> str { if text.len() <= DELIVERY_TEXT { text.clone() } else { "${std.text.from_utf8_lossy(std.bytes.of_str(text)[0..DELIVERY_TEXT])}..." } }
+
+/// Keep note of a request to a route that the automaton has.
+fn Engine.note_delivery(mut e: Engine, app: temper_sqldb.Address, route: str, said: Delivery) {
+    let at = e.deliveries.find_index({ h => h.app == app && h.route == route }) ?? e.deliveries.len()
+    if at == e.deliveries.len() { e.deliveries.push(Heard { app: app.clone(), route: route.clone(), last: [] }) }
+    let one = Delivery { why: said.why.clone().map({ move t => cut_short(t) }), event: said.event.clone().map({ move t => cut_short(t) }), id: said.id.clone().map({ move t => cut_short(t) }), ..said.clone() }
+    let is_refused = one.outcome == "refused"
+    let alike = [i for i in 0..e.deliveries[at].last.len() if (e.deliveries[at].last[i].outcome == "refused") == is_refused]
+    if alike.len() >= DELIVERIES_KEPT { let _ = e.deliveries[at].last.try_remove(alike[0]) }
+    e.deliveries[at].last.push(one)
+}
+
+/// `GET /automatons/<automaton>/hooks`: each route with its path, whether the keys that it checks with are there, and what
+/// came to it since this node started, the newest first. Only who may deploy the automaton is told.
+pub fn Engine.hooks(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
+    for _ in 0..TURNS {
+        return e.hooks_once(app, caller) catch {
+            Turned { answer } => answer,
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => e.answer_for(app, why),
+        }
+    }
+    Answer.retry("the automaton ${app.name} is being changed")
+}
+
+priv fn Engine.hooks_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
+    if e.kept_from(i, [.AppDeploy], caller)? is .Some(refused) { return refused }
+    let its = e.loaded[i].admitted.clone()
+    let vault = e.keys_of(app, its)?
+    let hooks: Vec<HookShown> = []
+    for r in its.app.ingresses {
+        let uses = match find_module(its.app, r.verifier) { .Some(m) => ingress_uses(r.name, m.source_hash), .None => [] }
+        let last: Vec<Delivery> = if e.deliveries.find_index({ h => h.app == app && h.route == r.name }) is .Some(at) { [d.clone() for d in e.deliveries[at].last] } else { [] }
+        last.reverse()
+        hooks.push(HookShown {
+            name: r.name.clone(),
+            path: "/tenants/${app.tenant}/apps/${app.name}/hooks/${r.name}",
+            keys: [HookKey { handle: key.clone(), is_set: (try keys_for(vault, [key.clone()], uses)).is_ok() } for key in r.secrets],
+            deliveries: last,
+        })
+    }
+    Answer { status: 200, body: std.json.encode(HooksShown { hooks }) }
+}
+
+/// What a sender is told of a request that was believed and done. The record is not theirs to read.
+fn told_sender(c: Check, place: Place, move_name: str, is_repeat: bool) -> Answer {
+    Answer { status: 200, body: object([
+        ("ok", "true"), ("outcome", std.json.encode(if is_repeat { "repeated" } else { "done" })), ("route", std.json.encode(c.route)),
+        ("record", std.json.encode(place.record)), ("id", std.json.encode(place.id)), ("move", std.json.encode(move_name)),
+    ]) }
+}
+
+/// The reason in an answer that refuses.
+fn reason_in(a: Answer) -> str {
+    let doc = std.json.Doc.parse(a.body) catch { std.json.Bad { .. } => return a.body.clone() }
+    for name in ["why", "reason", "error"] { if doc.root().get(name) is .Some(n) && n.as_str() is .Some(text) && !text.is_empty() { return text } }
+    a.body.clone()
+}

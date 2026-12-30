@@ -217,7 +217,7 @@ test "a request that proves nothing is told nothing of the keys it was checked w
             assert refused.status == 401
             answers.push(refused.body.clone())
         }
-        for line in ["GET /tenants/t1/apps/inbox/openapi.json", "GET /tenants/t1/apps/inbox/sheet", "GET /tenants/t1/apps/inbox/webhooks", "GET /tenants/t1/apps/inbox/policies/temporal"] { answers.push(web(mut a, Gate {}, sent(line, "$OWNER\r\nX-Caller-Group: staff", "")).body.clone()) }
+        for line in ["GET /tenants/t1/apps/inbox/openapi.json", "GET /tenants/t1/apps/inbox/sheet", "GET /tenants/t1/apps/inbox/hooks", "GET /tenants/t1/apps/inbox/webhooks", "GET /tenants/t1/apps/inbox/policies/temporal"] { answers.push(web(mut a, Gate {}, sent(line, "$OWNER\r\nX-Caller-Group: staff", "")).body.clone()) }
         answers.push(std.json.encode(a.health()))
         answers.append_cloned(a.take_troubles())
         for text in answers { assert !text.is_empty() }
@@ -294,7 +294,7 @@ priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std
     let kept = web(mut a, Gate {}, sent("DELETE $under/spare", "$owner_at 2", ""))
     assert kept.status == 200
     answers.push(kept.body.clone())
-    for line in ["openapi.json", "sheet", "vault", "versions", "grants", "webhooks", "policies/temporal", "tdata/$$metadata", "tdata/$$events?set=Parcel", "tdata/Parcel('x')", "tdata/Parcel('x')/$$history", "Parcel/x/events"] {
+    for line in ["openapi.json", "sheet", "vault", "versions", "grants", "hooks", "webhooks", "policies/temporal", "tdata/$$metadata", "tdata/$$events?set=Parcel", "tdata/Parcel('x')", "tdata/Parcel('x')/$$history", "Parcel/x/events"] {
         answers.push(web(mut a, Gate {}, sent("GET /tenants/t1/apps/$app/$line", "$OWNER\r\nX-Caller-Group: staff", "")).body.clone())
     }
     answers.push(a.status().body.clone())
