@@ -1,26 +1,44 @@
-/// Modules that come with an app as source.
+/// Modules that come with an app, as source or built.
 ///
 /// An app names one as `source_hash: "@<name>.blood"`, and its source comes beside the app's under that file
-/// name. What is admitted holds the hash of the source in place of the name, so that an app with another
-/// source is another app.
+/// name. One in any other language is built by whoever sends it, and is `"@<name>.wasm"`. What is admitted holds the
+/// hash of the file in place of its name, so that an app with another module is another app.
 namespace temper_admit
 
-/// `<name>.blood`, and what is in it.
+/// `<name>.blood` with its text, or `<name>.wasm` with its bytes in base64.
 @derive(Eq, Hash, Show, std.Json)
 pub struct ModuleSource { pub file: str, pub source: str }
 
 priv const ENDING: str = ".blood"
+priv const BUILT: str = ".wasm"
 
-/// Whether a file could be a module's: a plain name and `.blood`.
+/// Whether a module's file is WebAssembly, and not a source.
+pub fn is_built(file: str) -> bool { file.ends_with(BUILT) }
+
+/// The WebAssembly that came in this file, or `.None` for a source.
+pub fn ModuleSource.wasm(m: ModuleSource) -> Option<Vec<u8>> {
+    if !is_built(m.file) { return .None }
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(m.source), .Standard)).ok()?
+    if bytes.len() > 8 && bytes[0] == 0 && bytes[1] == 'a' && bytes[2] == 's' && bytes[3] == 'm' { .Some(bytes) } else { .None }
+}
+
+/// How an app that was admitted declares the module that came in this file.
+pub fn ModuleSource.hash(m: ModuleSource) -> str {
+    if !is_built(m.file) { return temper_ir.module_hash(m.source) }
+    if m.wasm() is .Some(wasm) { temper_ir.wasm_hash(wasm) } else { "" }
+}
+
+/// Whether a file could be a module's: a plain name and `.blood` or `.wasm`.
 priv fn is_module_file(file: str) -> bool {
-    file.ends_with(ENDING) && file.len() > ENDING.len() && std.bytes.of_str(file[0..file.len() - ENDING.len()]).all { b =>
+    let ending = if is_built(file) { BUILT } else { ENDING }
+    file.ends_with(ending) && file.len() > ending.len() && std.bytes.of_str(file[0..file.len() - ending.len()]).all { b =>
         (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
     }
 }
 
-/// The source file that a module's declaration names, if it names one.
+/// The file that a module's declaration names, if it names one.
 pub fn source_file(decl: temper_ir.ModuleDecl) -> Option<str> {
-    if !decl.source_hash.starts_with("@") || !decl.source_hash.ends_with(ENDING) { return .None }
+    if !decl.source_hash.starts_with("@") || !decl.source_hash.ends_with(ENDING) && !is_built(decl.source_hash) { return .None }
     .Some(decl.source_hash[1..decl.source_hash.len()].clone())
 }
 
@@ -42,11 +60,11 @@ priv fn bind_modules(mut app: temper_ir.AppIr, modules: Vec<ModuleSource>) -> Ve
     for i in 0..app.modules.len() {
         if source_file(app.modules[i]) is .Some(file) {
             named.push(file.clone())
-            if !is_module_file(file) { wrong.push("the module `${app.modules[i].name}` names `$file`, which should be a plain name and `$ENDING`"); continue }
+            if !is_module_file(file) { wrong.push("the module `${app.modules[i].name}` names `$file`, which should be a plain name and `$ENDING` or `$BUILT`"); continue }
             if modules.find({ m => m.file == file }) is .Some(found) {
-                app.modules[i].source_hash = temper_ir.module_hash(found.source)
+                app.modules[i].source_hash = found.hash()
             } else {
-                wrong.push("the module `${app.modules[i].name}` names `$file`, whose source did not come with the automaton")
+                wrong.push("the module `${app.modules[i].name}` names `$file`, which did not come with the automaton")
             }
             continue
         }
@@ -54,13 +72,14 @@ priv fn bind_modules(mut app: temper_ir.AppIr, modules: Vec<ModuleSource>) -> Ve
             let want = app.modules[i].source_hash.clone()
             if modules.find({ m => module_sha256(m.source) == want }) is .Some(found) {
                 named.push(found.file.clone())
-                app.modules[i].source_hash = temper_ir.module_hash(found.source)
+                app.modules[i].source_hash = found.hash()
             }
         }
     }
     for i in 0..modules.len() {
         let m = modules[i]
         if m.source.trim().is_empty() { wrong.push("`${m.file}` is empty") }
+        if is_built(m.file) && m.wasm().is_none() { wrong.push("`${m.file}` is no WebAssembly in base64") }
         if !named.contains(m.file) { wrong.push("no module of the automaton names `${m.file}`") }
         if modules.filter({ o => o.file == m.file }).len() > 1 { wrong.push("`${m.file}` came twice") }
     }

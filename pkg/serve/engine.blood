@@ -232,7 +232,8 @@ fn Engine.keep(mut e: Engine, admitted: temper_admit.AdmittedApp, row: temper_sq
     for m in modules {
         for decl in admitted.app.modules {
             // Without its source here, a module that runs is said to be unknown to this node.
-            if decl.source_hash == temper_ir.module_hash(m.source) && !e.edges.wasm_dir.is_empty() { temper_modules.keep_source(e.edges.wasm_dir, decl, m.source) ?? () }
+            if e.edges.wasm_dir.is_empty() || decl.source_hash != m.hash() { continue }
+            temper_modules.keep_source(e.edges.wasm_dir, decl, m.source, m.wasm()) ?? ()
         }
     }
     let digest: str = if row.digest.is_empty() { bundle_digest(framed(row.spec_source, modules)) } else { row.digest.clone() }

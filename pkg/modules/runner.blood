@@ -17,8 +17,19 @@ pub enum RunnerConfig {
     /// With a `compiler`, a module that comes as source is built in `wasm_dir` the first time it runs.
     Process { cmd: Vec<str>, wasm_dir: str, timeout_ms: u64, max_output_bytes: u64, compiler: Option<Compiler> = .None },
     /// POST each envelope to a runner that stays up on this machine. It has to check the hashes, because
-    /// this side never sees the files.
-    Http { host: str, port: u16, path: str, timeout_ms: u64, max_output_bytes: u64 },
+    /// this side does not read the files. `wasm_dir` is where it finds them, if modules that come with automatons
+    /// are put there, and a `compiler` builds there as for `Process`.
+    Http { host: str, port: u16, path: str, timeout_ms: u64, max_output_bytes: u64, wasm_dir: str = "", compiler: Option<Compiler> = .None },
+}
+
+/// Where modules that come with automatons are kept, and what builds those that come as source.
+pub struct Workshop { pub wasm_dir: str, pub compiler: Option<Compiler> }
+
+pub fn RunnerConfig.workshop(c: RunnerConfig) -> Option<Workshop> {
+    match c {
+        .Process { wasm_dir, compiler, .. } | .Http { wasm_dir, compiler, .. } if !wasm_dir.is_empty() => .Some(Workshop { wasm_dir: wasm_dir.clone(), compiler: compiler.clone() }),
+        _ => .None,
+    }
 }
 
 /// Run a module that works on its inputs alone. `inputs_json` is a JSON object, and so is what comes back.
@@ -95,7 +106,7 @@ priv fn envelope(
     kind: ModuleKind, decl: temper_ir.ModuleDecl, input: str, move request: Option<WireRequest>, keys: Map<str, str>, params: Map<str, str>,
 ) -> RunnerEnvelope {
     // One built here is named by its source, and only this node writes that name.
-    let (module, source_hash) = if decl.built_name() is .Some(name) { (name, "") } else { (decl.name.clone(), decl.source_hash.clone()) }
+    let (module, source_hash) = if decl.built_name() is .Some(name) { (name, decl.wasm_digest() ?? "") } else { (decl.name.clone(), decl.source_hash.clone()) }
     RunnerEnvelope { kind, module, source_hash, input: input.clone(), request, keys: keys.clone(), params: params.clone() }
 }
 
@@ -145,7 +156,7 @@ priv fn ask(
             c.check_file(wasm_dir, e.module)?
             c.ask_process(cmd, wasm_dir, sealed)?
         },
-        .Http { host, port, path, timeout_ms, max_output_bytes } => {
+        .Http { host, port, path, timeout_ms, max_output_bytes, .. } => {
             let c = Call { module: name.clone(), declared: e.source_hash.clone(), timeout_ms, max_bytes: max_output_bytes }
             c.ask_http(host, port, path, sealed)?
         },

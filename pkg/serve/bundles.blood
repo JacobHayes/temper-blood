@@ -111,7 +111,7 @@ pub fn Bundle.read(bytes: Vec<u8>) -> Bundle fails { BadBundle } {
         if is_source {
             if !its.source.is_empty() { fail BadBundle { why: "`${f.path}` is a second spec" } }
             its.source = f.text.clone()
-        } else if name.ends_with(".blood") {
+        } else if name.ends_with(".blood") || temper_admit.is_built(name) {
             if its.modules.any({ m => m.file == name }) { fail BadBundle { why: "`$name` is in the bundle twice" } }
             its.modules.push(temper_admit.ModuleSource { file: name, source: f.text.clone() })
         } else {

@@ -99,7 +99,7 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
 /// took, which are not the module's own.
 priv fn built(runner: temper_modules.RunnerConfig, decl: temper_ir.ModuleDecl) -> u64 needs { Abroad } fails { temper_modules.ModuleError } {
     let start = elapsed_ms()
-    if runner is .Process { wasm_dir, compiler: .Some(compiler), .. } { temper_modules.build_module(compiler, wasm_dir, decl)? }
+    if runner.workshop() is .Some(shop) && shop.compiler is .Some(compiler) { temper_modules.build_module(compiler, shop.wasm_dir, decl)? }
     elapsed_ms() - start
 }
 
@@ -119,13 +119,15 @@ priv fn judge(runner: temper_modules.RunnerConfig, proposal: Proposal, prover: O
     .Ok(candidate)
 }
 
-/// Build the modules of `app` that come as source, each against what the app declares of it, and say why one of them
-/// can't be. One that was built before is not built again.
+/// Put the modules that came with `app` where they run from, build those that came as source against what the app declares
+/// of them, and say why one of them can't be. One that was built before is not built again.
 priv fn build_all(runner: temper_modules.RunnerConfig, app: temper_ir.AppIr, modules: Vec<temper_admit.ModuleSource>) -> Option<str> needs { Abroad } {
-    let .Process { wasm_dir, compiler: .Some(compiler), .. } = runner else { return .None }
+    let .Some(shop) = runner.workshop() else { return .None }
+    let wasm_dir = shop.wasm_dir
     for decl in app.modules {
-        let .Some(m) = modules.find({ m => temper_ir.module_hash(m.source) == decl.source_hash }) else { continue }
-        temper_modules.keep_source(wasm_dir, decl, m.source) catch { std.sys.IoError { .. } => return .Some("the directory of modules can't be written") }
+        let .Some(m) = modules.find({ m => m.hash() == decl.source_hash }) else { continue }
+        temper_modules.keep_source(wasm_dir, decl, m.source, m.wasm()) catch { std.sys.IoError { .. } => return .Some("the directory of modules can't be written") }
+        let .Some(compiler) = shop.compiler else { continue }
         temper_modules.build_module(compiler, wasm_dir, decl) catch { e => {
             // Its automaton is refused, so nobody asks for it again.
             std.sys.Fs.remove(temper_modules.source_path(wasm_dir, decl)) ?? ()
@@ -154,7 +156,7 @@ priv fn within(runner: temper_modules.RunnerConfig, ms: u64, more_ms: u64 = 0) -
     match runner {
         .Disabled => .Disabled,
         .Process { cmd, wasm_dir, timeout_ms, max_output_bytes, compiler } => .Process { cmd: cmd.clone(), wasm_dir: wasm_dir.clone(), timeout_ms: std.num.min(std.u64.saturating_add(timeout_ms, more_ms), ms), max_output_bytes, compiler: compiler.clone() },
-        .Http { host, port, path, timeout_ms, max_output_bytes } => .Http { host: host.clone(), port, path: path.clone(), timeout_ms: std.num.min(std.u64.saturating_add(timeout_ms, more_ms), ms), max_output_bytes },
+        .Http { host, port, path, timeout_ms, max_output_bytes, wasm_dir, compiler } => .Http { host: host.clone(), port, path: path.clone(), timeout_ms: std.num.min(std.u64.saturating_add(timeout_ms, more_ms), ms), max_output_bytes, wasm_dir: wasm_dir.clone(), compiler: compiler.clone() },
     }
 }
 

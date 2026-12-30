@@ -9,7 +9,12 @@ temper-blood: runs automatons written in Blood
       --smt also has the cvc5 on the PATH look for any value at all that breaks a rule. It has to prove that
       there is none, and the carcara on the PATH checks that proof. One that it rejects makes this fail, and
       a rule without a checked proof isn't proved. Without a cvc5 a z3 is asked, which can only break rules.
-      --keep-proofs leaves the questions, the proofs and their digests in a new directory. A module whose source_hash is "@<name>.blood" is read from that file beside the automaton.
+      --keep-proofs leaves the questions, the proofs and their digests in a new directory. A module whose source_hash is "@<name>.blood" or "@<name>.wasm" is read from that file beside the automaton.
+
+  temper-blood build-modules <automaton.blood> [--out <dir>]
+      Build each module that the automaton names as "@<name>.wasm" from the <name>.blood beside it, against what the
+      automaton declares of it, as a node with --blood-bin would. The .wasm goes beside it too, or in <dir>, ready to be
+      sent with the automaton to a node that builds nothing. It uses the blood that BLOOD_BIN names, or the one on the PATH.
 
   temper-blood serve --node <name> --port <port>
                      (--postgres-url <url> | --sql-dir <dir> | --data <dir>)
@@ -42,7 +47,8 @@ temper-blood: runs automatons written in Blood
       Without a module runner this node signs and checks requests by itself, and runs no other module.
       --wasm-dir runs the modules in <dir>/<name>.wasm, each call in a new process:
       `node tools/wasm_runner.mjs`, or the command --module-runner-cmd names. --module-runner-url asks a
-      runner that stays up on this machine, at an address such as http://127.0.0.1:8099/run.
+      runner that stays up on this machine, at an address such as http://127.0.0.1:8099/run. With a --wasm-dir too,
+      modules that come with automatons are put there, and the runner has to be one that finds them there.
 
       --blood-bin (or BLOOD_BIN) names the blood command, which builds modules that come as Blood source
       into --wasm-dir. It needs a clang and a wasm-ld that know wasm32: BLOOD_CC and BLOOD_WASM_LD name them.
@@ -222,7 +228,7 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
     if data.is_empty() && s.postgres_url.is_empty() { data = store }
     if s.sql_dir.is_empty() && !data.is_empty() { s.sql_dir = "$data/sql" }
     if !s.postgres_url.is_empty() && !s.sql_dir.is_empty() { fail BadArgs { why: "serve takes one database: --postgres-url, or a directory" } }
-    if s.runner_url.is_some() && !(s.wasm_dir.is_empty() && s.runner_cmd.is_empty()) { fail BadArgs { why: "--module-runner-url takes no --wasm-dir and no --module-runner-cmd" } }
+    if s.runner_url.is_some() && !s.runner_cmd.is_empty() { fail BadArgs { why: "--module-runner-url takes no --module-runner-cmd" } }
     if !s.blood_bin.is_empty() && s.wasm_dir.is_empty() { fail BadArgs { why: "--blood-bin builds modules into a --wasm-dir" } }
     s
 }
@@ -304,17 +310,52 @@ priv fn admit(path: str, smt: bool, keep: Option<str>) -> u8 needs { std.sys.Clo
     }
 }
 
-/// The sources that this automaton's modules name, from the directory it is in. One that is missing is
+/// Build what the automaton names as WebAssembly from the Blood beside it.
+priv fn build_modules(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let is_right = args.len() == 1 || args.len() == 3 && args[1] == "--out"
+    if !is_right || args[0].starts_with("--") { return complain("build-modules takes an automaton's file, and may take --out <dir>") }
+    let source = std.sys.Fs.read_text(args[0]) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("cannot read ${args[0]} as text") }
+    let app = match temper_parse.parse_spec(source, 1) { .Ok(its) => its.clone(), .Err(why) => return complain("${args[0]}: ${std.text.show(why)}") }
+    let named = std.sys.Env.var_non_empty("BLOOD_BIN")
+    let .Some(bin) = if named.is_some() { named } else { find_program(["blood"]) } else { return complain("build-modules needs a blood on the PATH, or named by BLOOD_BIN") }
+    let compiler = compiler_at(bin)
+    let beside = dir_of(args[0])
+    let out: str = if args.len() == 3 { "${args[2]}/" } else { beside.clone() }
+    let work = "${std.sys.temp_dir()}/temper-modules-${std.sys.Clock.wall().ns}"
+    defer { std.sys.Fs.remove_tree(work) ?? () }
+    std.sys.Fs.make_dir_all(work) catch { std.sys.IoError { .. } => return complain("cannot write in $work") }
+    for decl in app.modules {
+        let .Some(file) = temper_admit.source_file(decl) else { continue }
+        if !temper_admit.is_built(file) { continue }
+        let from = "$beside${file[0..file.len() - ".wasm".len()]}.blood"
+        let text = std.sys.Fs.read_text(from) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("the module `${decl.name}`: cannot read $from as text") }
+        let its = temper_ir.ModuleDecl { source_hash: temper_ir.module_hash(text), ..decl.clone() }
+        let start = std.sys.Clock.now()
+        temper_modules.keep_source(work, its, text) catch { std.sys.IoError { .. } => return complain("cannot write in $work") }
+        temper_modules.build_module(compiler, work, its) catch { why => return complain(why.message()) }
+        let built = std.sys.Fs.read("$work/${its.built_name() ?? ""}.wasm") catch { std.sys.IoError { .. } => return complain("cannot read what was built") }
+        std.sys.Fs.write_atomic("$out$file", built) catch { std.sys.IoError { .. } => return complain("cannot write $out$file") }
+        std.sys.Stdio.write_out("$out$file, in ${ms_since(start)} ms\n") ?? ()
+    }
+    0
+}
+
+/// The directory that a file is in, with the slash after it, or nothing for one that is here.
+priv fn dir_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 1 { "" } else { "${std.text.join(parts.slice(0, parts.len() - 1), "/")}/" }
+}
+
+/// The files that this automaton's modules name, from the directory it is in. One that is missing is
 /// told of by its admission.
 priv fn modules_beside(path: str, source: str) -> Vec<temper_admit.ModuleSource> needs { std.sys.Fs } {
     let .Ok(app) = temper_parse.parse_spec(source, 1) else { return [] }
-    let parts = path.split("/")
-    let dir = if parts.len() == 1 { "" } else { "${std.text.join(parts.slice(0, parts.len() - 1), "/")}/" }
+    let dir = dir_of(path)
     let found: Vec<temper_admit.ModuleSource> = []
     for decl in app.modules {
         let .Some(file) = temper_admit.source_file(decl) else { continue }
         if file.contains("/") || found.any({ m => m.file == file }) { continue }
-        let read: Option<str> = try std.sys.Fs.read_text("$dir$file")
+        let read: Option<str> = if temper_admit.is_built(file) { (try std.sys.Fs.read("$dir$file")).ok().map({ move b => std.enc.base64_str(b, .Standard) }) } else { try std.sys.Fs.read_text("$dir$file") }
         if read is .Some(text) { found.push(temper_admit.ModuleSource { file, source: text }) }
     }
     found
@@ -389,9 +430,14 @@ priv fn open_backend(s: Serve) -> Backend needs { std.sys.Env, std.sys.TlsRoots 
 
 /// What runs this node's modules, or why nothing can.
 priv fn Serve.runner(s: Serve) -> temper_modules.RunnerConfig needs { std.sys.Env, std.sys.Fs } fails { BadArgs } {
-    if s.runner_url is .Some(at) { return at.clone() }
-    if s.wasm_dir.is_empty() && s.runner_cmd.is_empty() { return .Disabled }
     if !s.wasm_dir.is_empty() && !(std.sys.Fs.exists(s.wasm_dir) ?? false) { fail BadArgs { why: "there is no --wasm-dir ${s.wasm_dir}" } }
+    if s.runner_url is .Some(at) {
+        return match at {
+            .Http { host, port, path, timeout_ms, max_output_bytes, .. } => .Http { host: host.clone(), port, path: path.clone(), timeout_ms, max_output_bytes, wasm_dir: s.wasm_dir.clone(), compiler: s.compiler() },
+            _ => at.clone(),
+        }
+    }
+    if s.wasm_dir.is_empty() && s.runner_cmd.is_empty() { return .Disabled }
     let cmd: Vec<str> = if s.runner_cmd.is_empty() { ["node", RUNNER] } else { [s.runner_cmd.clone()] }
     if !(std.sys.Fs.exists(cmd[cmd.len() - 1]) ?? false) { fail BadArgs { why: "there is no module runner at ${cmd[cmd.len() - 1]}. Name one with --module-runner-cmd" } }
     .Process { cmd, wasm_dir: s.wasm_dir.clone(), timeout_ms: MODULE_MS, max_output_bytes: BODY_MAX, compiler: s.compiler() }
@@ -400,10 +446,13 @@ priv fn Serve.runner(s: Serve) -> temper_modules.RunnerConfig needs { std.sys.En
 /// What builds this node's modules, if anything does. It starts in a directory of its own, so its path is a whole one.
 priv fn Serve.compiler(s: Serve) -> Option<temper_modules.Compiler> needs { std.sys.Env, std.sys.Fs } {
     if s.wasm_dir.is_empty() { return .None }
-    let bin = if s.blood_bin.is_empty() { std.sys.Env.var_non_empty("BLOOD_BIN")? } else { s.blood_bin.clone() }
+    .Some(compiler_at(if s.blood_bin.is_empty() { std.sys.Env.var_non_empty("BLOOD_BIN")? } else { s.blood_bin.clone() }))
+}
+
+priv fn compiler_at(bin: str) -> temper_modules.Compiler needs { std.sys.Env, std.sys.Fs } {
     let env: Vec<str> = []
     for name in ["PATH", "HOME", "BLOOD_HOME", "BLOOD_CC", "BLOOD_WASM_LD"] { if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") } }
-    .Some(temper_modules.Compiler { bin: std.sys.Fs.resolve(bin) ?? bin, env })
+    temper_modules.Compiler { bin: std.sys.Fs.resolve(bin) ?? bin, env }
 }
 
 /// The file in a directory of records that says which node uses it. The node holds a lock on it for as long as it runs, and
@@ -546,6 +595,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
             let s = read_flags(args.slice(1, args.len())) catch { BadArgs { why } => return complain(why) }
             provide { std.tasks.PoolTasks, temper_sealing.MlKem } { serve(move s) }
         },
+        "build-modules" => build_modules(args.slice(1, args.len())),
         "outbound" => outbound_to(args.slice(1, args.len())),
         "--help" | "-h" | "help" => {
             std.sys.Stdio.write_out("$HELP\n") ?? ()
