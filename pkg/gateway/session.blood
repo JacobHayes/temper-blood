@@ -404,7 +404,7 @@ priv fn coded(status: u64, code: str, why: str) -> Answer { Answer.json(status, 
 /// What a token says besides who signed it for whom and until when, each value as JSON.
 priv fn says_more(token: str) -> Vec<(str, str)> {
     let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return [] }
-    members_of(doc.root()).filter({ m => !(m.0 is "iss" | "aud" | "sub" | "exp" | "iat") })
+    members_of(doc.root()).filter({ m => !(m.0 is "iss" | "aud" | "sub" | "exp" | "iat" | "guest") })
 }
 
 /// Whether a record stands behind this token, which ends it whenever that record says so.
@@ -426,14 +426,25 @@ priv fn renewable(token: str) -> Option<str> {
 fn Gateway.key_renew(mut g: Gateway, conn: u64, keep_alive: bool, key: str, reply: Reply) needs { std.sys.Clock } {
     let .Some(rule) = g.config.sessions.keys.clone() else { return }
     if !(reply is .Seen { .. }) { g.reply_to(conn, Answer.refuse(502, "Temper does not say whose key this is"), keep_alive); return }
-    let now = wall_ms() / 1_000
     let more = says_more(key)
-    let who = g.issuer.verify(key, now)
+    let who = g.issuer.verify(key, wall_ms() / 1_000)
     let tenant = if more.find({ m => m.0 == "tenant" }) is .Some((_, said)) { std.json.decode<str>(said) catch { std.json.Bad { .. } => "" } } else { "" }
     let is_whole = !more.any({ m => m.0 == "only_automatons" })
     if who.is_none() || key_owner(rule, tenant, reply) != who || is_whole && !is_wide(rule, reply) { g.reply_to(conn, coded(401, "delegation_ended", "this key was taken back, or has ended"), keep_alive); return }
+    let .Some(roles) = g.config.sessions.roles.clone() else { return }
+    g.ask_members(roles, tenant, .KeyTenant { conn, keep_alive, key: key.clone(), tenant: tenant.clone() })
+}
+
+/// Temper has said who is in the tenant of a key that is to be renewed. Whoever is there no more gets no next one, and nor
+/// does anyone of a tenant that is gone.
+fn Gateway.key_tenant(mut g: Gateway, conn: u64, keep_alive: bool, key: str, tenant: str, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+    let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this tenant"), keep_alive); return }
+    let now = wall_ms() / 1_000
+    let who = g.issuer.verify(key, now) ?? ""
+    if who.is_empty() || role_in(rule, snapshot, who).is_none() { g.reply_to(conn, coded(401, "delegation_ended", "this key's person is not in `$tenant` any more"), keep_alive); return }
     let secs = g.config.sessions.key_secs
-    let next = g.issuer.sign_for(who ?? "", g.config.realm.audience, more, now, secs)
+    let next = g.issuer.sign_for(who, g.config.realm.audience, says_more(key), now, secs)
     g.reply_to(conn, Answer.json(200, object([("key", std.json.encode(next)), ("expiresAt", "${(now + secs) * 1_000}")])), keep_alive)
 }
 

@@ -41,12 +41,13 @@ pub fn new_key_hex() -> str needs { std.sys.Random } fails { std.os.Errno } {
 pub fn Issuer.public_hex(i: Issuer) -> str { std.enc.hex_str(i.point.view_of()) }
 
 /// A token of `tenant` for `subject`, good for `ttl_secs` from `now_secs`. It has no `kind`: Temper takes that for the
-/// kind of an agent, and would then not know the guest for a person.
+/// kind of an agent.
 pub fn Issuer.sign(i: Issuer, tenant: str, subject: str, now_secs: u64, ttl_secs: u64) -> str {
     i.sign_for(subject, i.realm.audience, [("tenant", std.json.encode(tenant))], now_secs, ttl_secs)
 }
 
-/// A token for `subject` and for `audience`, which says `more` besides, each value as JSON.
+/// A token for `subject` and for `audience`, which says `more` besides, each value as JSON. One for a guest always says
+/// that it is, so that Temper never takes them for a person, whatever the token is for.
 pub fn Issuer.sign_for(i: Issuer, subject: str, audience: str, more: Vec<(str, str)>, now_secs: u64, ttl_secs: u64) -> str {
     let head = object([("alg", "\"ES256\""), ("typ", "\"JWT\""), ("kid", std.json.encode(i.realm.kid))])
     let claims: Vec<(str, str)> = [
@@ -56,6 +57,7 @@ pub fn Issuer.sign_for(i: Issuer, subject: str, audience: str, more: Vec<(str, s
         ("exp", "${now_secs + ttl_secs}"),
         ("iat", "$now_secs"),
     ]
+    if subject.starts_with(GUEST) { claims.push(("guest", "true")) }
     for one in more { claims.push(one.clone()) }
     let signed = "${wrapped(std.bytes.of_str(head))}.${wrapped(std.bytes.of_str(object(claims)))}"
     let der = tls.ecdsa_p256_sign(i.secret, std.crypto.sha256(std.bytes.of_str(signed)))
@@ -169,17 +171,28 @@ priv struct GuestAsk { previous: Option<str> = .None }
 /// What every guest's name starts with. No other subject this gateway signs for does.
 priv const GUEST: str = "guest-"
 
-/// Sign a guest in to an automaton of `tenant`: the one an earlier token of this gateway's names, or a new one called `fresh`.
-pub fn Issuer.guest(i: Issuer, tenant: str, body: Vec<u8>, fresh: str, now_secs: u64, ttl_secs: u64) -> Answer {
+/// A token that waits for Temper to say whether its automaton is there for a guest at all.
+@derive(Eq)
+pub struct GuestPass { pub token: str, pub subject: str, pub until_secs: u64 }
+
+/// What a guest is given.
+fn GuestPass.answer(p: GuestPass) -> Answer {
+    Answer.json(200, object([
+        ("token", std.json.encode(p.token)),
+        ("subject", std.json.encode(p.subject)),
+        ("expiresAt", "${p.until_secs * 1_000}"),
+    ]))
+}
+
+/// A token for a guest of the automaton `app` of `tenant`, and of no other: for the one an earlier token of this gateway's
+/// names, or for a new one called `fresh`. Nobody is given it before Temper has said that it is good for something.
+pub fn Issuer.guest(i: Issuer, tenant: str, app: str, body: Vec<u8>, fresh: str, now_secs: u64, ttl_secs: u64) -> Result<GuestPass, Answer> {
     let ask = GuestAsk {}
     if !body.is_empty() {
-        ask = std.json.decode_bytes(body) catch { std.json.Bad { .. } => return Answer.refuse(400, "the body should be a JSON object, and may have a previous token") }
+        ask = std.json.decode_bytes(body) catch { std.json.Bad { .. } => return .Err(Answer.refuse(400, "the body should be a JSON object, and may have a previous token")) }
     }
     let known: Option<str> = if ask.previous is .Some(token) { i.verify(token, now_secs) } else { .None }
     let subject: str = if known is .Some(one) && one.starts_with(GUEST) { one.clone() } else { "$GUEST$fresh" }
-    Answer.json(200, object([
-        ("token", std.json.encode(i.sign(tenant, subject, now_secs, ttl_secs))),
-        ("subject", std.json.encode(subject)),
-        ("expiresAt", "${(now_secs + ttl_secs) * 1_000}"),
-    ]))
+    let says: Vec<(str, str)> = [("tenant", std.json.encode(tenant)), ("only_automatons", "[${std.json.encode(app)}]")]
+    .Ok(GuestPass { token: i.sign_for(subject, i.realm.audience, says, now_secs, ttl_secs), subject, until_secs: now_secs + ttl_secs })
 }

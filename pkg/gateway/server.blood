@@ -81,6 +81,10 @@ priv enum Why {
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
     /// To know whether the record behind an agent's key stands, for the next key.
     KeyRenew { conn: u64, keep_alive: bool, key: str },
+    /// To know whether that key's person still is in its tenant.
+    KeyTenant { conn: u64, keep_alive: bool, key: str, tenant: str },
+    /// To know whether an automaton is there for a guest, before they get the token that asked.
+    Guest { conn: u64, keep_alive: bool, pass: GuestPass },
     /// To use up a link that signs one more device in.
     Device { conn: u64, keep_alive: bool, over_tls: bool },
     /// To know who somebody is by a way to sign in. `once` names them if nobody does.
@@ -466,6 +470,7 @@ priv fn Gateway.route(mut g: Gateway, i: u64, r: Request) needs { Loop } {
         return
     }
     if g.serve_hook(i, parts, r) { return }
+    if parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "auth" && parts[4] == "guest" { g.greet_guest(i, parts[2], r); return }
     if g.config.sessions.on && parts.len() == 3 && parts[1] == "auth" { g.serve_auth(i, parts[2], r); return }
     if g.config.dynamic && (g.serve_api(i, parts, r) || g.serve_surface(i, parts, r)) { return }
     g.conns[i].answer(g.page(parts, r), r.keep_alive)
@@ -474,15 +479,38 @@ priv fn Gateway.route(mut g: Gateway, i: u64, r: Request) needs { Loop } {
 /// Whether this part of a path stands for the automatons. Temper takes both words too.
 fn is_automatons(part: str) -> bool { part is "apps" | "automatons" }
 
+/// Sign somebody in as a guest of an automaton, if it is there for one. Temper is asked with their own token, for the names of
+/// the automaton's pages, which it tells whoever the automaton is there for: a forge or an app that does not exist, and
+/// one that no guest may see, get no token.
+priv fn Gateway.greet_guest(mut g: Gateway, i: u64, name: str, r: Request) needs { Loop } {
+    let conn = g.conns[i].token
+    let .Some(known) = g.known_as(name) else { g.reply_to(conn, no_guests(name), r.keep_alive); return }
+    if r.method != "POST" { g.reply_to(conn, Answer.refuse(405, "this path takes POST"), r.keep_alive); return }
+    let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
+    let (tenant, app) = sides_of(g.temper_name(known))
+    let pass = match g.issuer.guest(tenant, app, r.body, std.enc.hex_str(fresh.view_of()), wall_ms() / 1_000, g.config.guest_secs) {
+        .Ok(its) => its.clone(),
+        .Err(answer) => { g.reply_to(conn, answer, r.keep_alive); return },
+    }
+    g.conns[i].waiting = true
+    let errand: Errand = .Pass { method: "GET", path: "/tenants/$tenant/automatons/$app/surfaces", headers: [("Authorization", "Bearer ${pass.token}")], body: [], is_held: false }
+    g.ask(errand, .Guest { conn, keep_alive: r.keep_alive, pass })
+}
+
+priv fn no_guests(name: str) -> Answer { Answer.refuse(404, "there is no automaton `$name` for guests") }
+
+/// Temper has said whether the automaton is there for the guest.
+priv fn Gateway.guest_done(mut g: Gateway, conn: u64, keep_alive: bool, pass: GuestPass, reply: Reply) needs { std.sys.Clock } {
+    let answer = match reply {
+        .Passed { status: 200, .. } => pass.answer(),
+        .Passed { status, .. } if status < 500 => Answer.refuse(404, "there is no such automaton for guests"),
+        _ => Answer.refuse(502, "Temper gave no answer"),
+    }
+    g.reply_to(conn, answer, keep_alive)
+}
+
 /// The answer to a request that takes no more than this machine to answer.
 priv fn Gateway.page(g: Gateway, parts: Vec<str>, r: Request) -> Answer needs { Loop } {
-    if parts.len() == 5 && is_automatons(parts[1]) && parts[3] == "auth" && parts[4] == "guest" {
-        let .Some(app) = g.known_as(parts[2]) else { return Answer.refuse(404, "there is no automaton `${parts[2]}`") }
-        let (tenant, _) = sides_of(g.temper_name(app))
-        if r.method != "POST" { return Answer.refuse(405, "this path takes POST") }
-        let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => return Answer.refuse(502, "this machine has no random numbers") }
-        return g.issuer.guest(tenant, r.body, std.enc.hex_str(fresh.view_of()), wall_ms() / 1_000, g.config.guest_secs)
-    }
     if r.method != "GET" { return Answer.refuse(405, "this path takes GET") }
     if r.path == "/healthz" { return Answer.text(200, "ok") }
     if parts.len() >= 3 && parts[1] == ".well-known" {
@@ -616,7 +644,9 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .AgentTenant { conn, keep_alive, ask } => g.agent_tenant(conn, keep_alive, ask, found),
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, found),
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
+        .KeyTenant { conn, keep_alive, key, tenant } => g.key_tenant(conn, keep_alive, key, tenant, found),
         .RoleTenant { conn, keep_alive, subject, ask } => g.role_tenant(conn, keep_alive, subject, ask, found),
+        .Guest { conn, keep_alive, pass } => g.guest_done(conn, keep_alive, pass, reply),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
         .Way { conn, keep_alive, over_tls, once } => g.way_done(conn, keep_alive, over_tls, once, reply),
     }

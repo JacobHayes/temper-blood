@@ -44,7 +44,7 @@ test "a token says who it is for and holds until it ends" {
     let token = i.sign("home", "guest-1", NOW, 60)
     assert token.split(".").len() == 3
     assert (unwrapped(token.split(".")[2]) ?? []).len() == 64
-    assert claims_of(token) == r#"{"iss":"https://site.test/","aud":"records","sub":"guest-1","exp":1700000060,"iat":1700000000,"tenant":"home"}"#
+    assert claims_of(token) == r#"{"iss":"https://site.test/","aud":"records","sub":"guest-1","exp":1700000060,"iat":1700000000,"guest":true,"tenant":"home"}"#
     assert i.verify(token, NOW) == .Some("guest-1")
     assert i.verify(token, NOW + 59) == .Some("guest-1")
     assert i.verify(token, NOW + 60) == .None
@@ -96,9 +96,9 @@ test "a new key is a key, and no two are the same" {
 @derive(std.Json)
 priv struct Signed { token: str, subject: str, expiresAt: u64 }
 
-priv fn guest(i: Issuer, body: str, fresh: str, at: u64) -> Signed fails { std.json.Bad } {
-    let answer = i.guest("home", std.bytes.of_str(body), fresh, at, 60)
-    std.json.decode_bytes(answer.body)?
+priv fn guest(i: Issuer, body: str, fresh: str, at: u64) -> Signed needs { std.test.Asserts } fails { std.json.Bad } {
+    let .Ok(pass) = i.guest("home", "chores", std.bytes.of_str(body), fresh, at, 60) else { std.test.fail_msg("no token for `$body`"); return Signed { token: "", subject: "", expiresAt: 0 } }
+    std.json.decode_bytes(pass.answer().body)?
 }
 
 test "a guest is new, or who their last token says" {
@@ -117,5 +117,14 @@ test "a guest is new, or who their last token says" {
     // This gateway signs for itself too, and nobody may go on as it.
     let own = i.sign("home", "temper-gateway", NOW, 60)
     assert guest(i, object([("previous", std.json.encode(own))]), "bb22", NOW)?.subject == "guest-bb22"
-    assert i.guest("home", std.bytes.of_str("no"), "bb22", NOW, 60).status == 400
+    assert i.guest("home", "chores", std.bytes.of_str("no"), "bb22", NOW, 60) is .Err(answer) && answer.status == 400
+}
+
+test "a guest's token says that it is one, and which automaton it is for" {
+    let i = issuer()?
+    let says = says_more(guest(i, "", "aa11", NOW)?.token)
+    assert says.contains(("tenant", "\"home\"")) && says.contains(("only_automatons", "[\"chores\"]"))
+    // By whichever way it is signed: a record that is told who left hears of a guest too.
+    for token in [guest(i, "", "aa11", NOW)?.token, i.sign("home", "guest-aa11", NOW, 60)] { assert claims_of(token).contains("\"guest\":true") }
+    assert !claims_of(i.sign("home", "p-1", NOW, 60)).contains("guest")
 }

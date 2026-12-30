@@ -67,7 +67,7 @@ priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
             "system/molten/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
             _ => Snapshot { position: 0, body: "null" },
         } },
-        .Pass { path, .. } => .Passed { status: if path is "/tenants/home/automatons/chores/tdata/Task" | "/tenants/home/search?q=boat&top=5" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
+        .Pass { path, .. } => .Passed { status: if path is "/tenants/home/automatons/chores/tdata/Task" | "/tenants/home/automatons/chores/surfaces" | "/tenants/home/search?q=boat&top=5" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
         _ => .Refused { status: 404, body: "{}" },
     }
 }
@@ -172,6 +172,26 @@ priv fn roled_answer(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Or
     let fd = roled_call(g, "GET /api/automatons/chores/tdata/Task HTTP/1.1\r\nHost: home.test\r\nAuthorization: Bearer $token\r\n\r\n")?
     defer std.sys.Net.close_quiet(move fd)
     roled_turns(mut g, t, orders, done, fd, "}", 5_000)?.text
+}
+
+test "a guest gets a token for an automaton that Temper has for them, and none of any other" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway("")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[]" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        // An automaton that Temper shows no guest, a tenant that is not there, one of the install's own, and a name at this gateway alone.
+        for (path, status) in [("/tenants/home/apps/chores", "200"), ("/apps/chores", "200"), ("/tenants/home/apps/diary", "404"), ("/tenants/nowhere/apps/chores", "404"), ("/tenants/system/apps/molten", "404"), ("/apps/nobody", "404")] {
+            let asking = roled_call(g, "POST $path/auth/guest HTTP/1.1\r\nHost: gateway\r\nContent-Length: 2\r\n\r\n{}")?
+            defer std.sys.Net.close_quiet(move asking)
+            let said = roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
+            std.test.assert_eq("$path: $said", said.starts_with("HTTP/1.1 $status"), true)
+            std.test.assert_eq("a token for $path", roled_token_in(said).is_empty(), status != "200")
+        }
+    }
 }
 
 test "a request goes on to Temper with the token it came with, whoever is in the tenant now" {
@@ -355,6 +375,9 @@ test "an agent gets its next key with the one it has, for as long as the key's r
                 assert told.starts_with("HTTP/1.1 401") && told.contains("\"code\":\"delegation_ended\"")
             }
             t.key_who = "\"p-1\""
+            // Nor once its person is not in the tenant any more, whatever the key's record says.
+            let left = roled_renew(mut g, RoledTemper { members: "[]", ..t.clone() }, orders, done, old)?
+            assert left.starts_with("HTTP/1.1 401") && left.contains("\"code\":\"delegation_ended\"") && roled_key_in(left).is_empty()
         }
         // A key for the whole tenant ends with its approval too.
         let whole = roled_key_in(roled_key(mut g, t, orders, done, "p-1", "")?)
