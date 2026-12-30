@@ -110,7 +110,7 @@ priv fn hear_text(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.C
 }
 
 test "a socket is for those who may read, hears of moves and versions, and is let go of when it ends" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-ws")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?

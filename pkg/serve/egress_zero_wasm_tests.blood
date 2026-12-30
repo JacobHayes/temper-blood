@@ -315,7 +315,7 @@ priv fn http_reply(status: str, content_type: str, body: str) -> str {
 }
 
 test "end-to-end zero-WASM Tensorlake lifecycle: create, nested copy, SSE reconcile, and 404 idempotent delete" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-tl-2a")?
         defer std.r#test.TempDir.close(move dir)?
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
@@ -407,7 +407,7 @@ test "end-to-end zero-WASM Tensorlake lifecycle: create, nested copy, SSE reconc
 
 
 test "explicit signer with params under RunnerConfig.Disabled sends Bearer auth and 0-arg on_err still settles on non-2xx" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let spec = r#"
 @temper.automaton(name: "explicit_signer_demo", roles: ["owner"])
 @temper.module(name: "bearer", source_hash: "", form: Signing)

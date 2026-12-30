@@ -4,7 +4,7 @@ namespace temper_serve
 priv const AGAIN_NOTES: str = "againnotes"
 
 test "a list, a page and a source that are there already are taken as they are, with no new version" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-again")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("again")?)?

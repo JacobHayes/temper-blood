@@ -37,7 +37,7 @@ priv fn swap(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channe
 priv fn digest_of(body: Vec<u8>) -> str { "Repr-Digest: sha-256=:${std.enc.base64_str(std.crypto.sha256(body), .Standard)}:" }
 
 test "a record's file goes in by one move, and comes out as it went in" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-files")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.path() }, Edges.none())?

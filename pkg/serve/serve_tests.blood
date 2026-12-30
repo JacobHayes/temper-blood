@@ -7,7 +7,7 @@ namespace temper_serve
 priv const SQL_DIR: str = "/sql"
 
 /// What a server would need. SQLite leaves it alone.
-priv bundle Idle = { std.sys.Dns.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live }
+priv bundle Idle = { std.sys.Dns.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, temper_sealing.MlKem }
 
 // ---- Helpers
 
@@ -646,7 +646,7 @@ priv fn play_egress(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync
 }
 
 test "over real sockets, clients are answered and egresses are called" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-serve")?
         defer std.r#test.TempDir.close(move dir)?
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?

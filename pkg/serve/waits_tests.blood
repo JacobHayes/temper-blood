@@ -31,7 +31,7 @@ priv fn waits_member(answer: str, name: str) -> str {
 }
 
 test "whoever asks what automatons there are is held until a tenant of theirs has another, a changed one or one less" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-waits-status")?
         defer std.r#test.TempDir.close(move dir)?
         let server = Server.open(Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?, 0)?
@@ -88,7 +88,7 @@ test "whoever asks what automatons there are is held until a tenant of theirs ha
 }
 
 test "a request that waits ends with what let its caller in: the record behind a token, or their name on a list" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-waits-ended")?
         defer std.r#test.TempDir.close(move dir)?
         let server = Server.open_bound(Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?, std.sys.Ipv4Addr.LOCALHOST, 0, Gate { jwt_secret: .Some("k") })?

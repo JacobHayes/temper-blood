@@ -5,6 +5,10 @@ priv fn pinned_key(mut e: Engine, status: u64, app: str, version: u64, key: str,
     ask_plain(mut e, status, "POST /tenants/t1/apps/$app/vault/probe_token", "$by\r\nX-Temper-Vault-Version: $version\r\nX-Temper-Vault-For: $pin", key)
 }
 
+priv fn send_sealed(mut e: Engine, status: u64, version: u64, pin: str, body: str) -> str needs { Outside, std.test.Asserts } {
+    ask_plain(mut e, status, "POST /tenants/t1/apps/inbox/vault/probe_token", "$OWNER\r\nContent-Type: $VAULT_SEALED\r\nX-Temper-Vault-Version: $version\r\nX-Temper-Vault-For: $pin", body)
+}
+
 /// How many calls a new probe of `watchloop` sends out.
 priv fn pinned_key_calls(mut e: Engine, id: str) -> u64 needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } {
     assert make(mut e, probe(id), "create", "", CREATE).status == 200
@@ -51,5 +55,32 @@ test "a key that is pinned is used for what it was pinned to alone, whatever a l
         assert pinned_key_calls(mut a, "p1") > 0
         let _ = pinned_key(mut a, 200, "watchloop", 2, "one", "https://status.example.com#another")
         std.test.assert_eq("calls with a key for another signer", pinned_key_calls(mut a, "p2"), 0)
+    }
+}
+
+test "a key that was sealed on the way is taken for what it was sealed for alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = Engine.open("a", .Files { dir: SQL_DIR.clone() }, sealed_edges())?
+        defer Engine.close(move a)
+        assert a.admit("t1", INBOX).status == 200
+        file(mut a, "x", "one", 1)
+        let public = member(ask_plain(mut a, 200, "GET /tenants/t1/automatons/inbox/vault", OWNER), "seal_to")
+        let pin = "ingress:carrier#dd44"
+        let mine = temper_sealing.seal(public, std.bytes.of_str("first"), "t1/inbox/probe_token#1 for $pin")?
+        // Neither the key as it is, nor one for another automaton, version or use.
+        for (at, body) in [(pin.clone(), "first"), (pin.clone(), temper_sealing.seal(public, std.bytes.of_str("first"), "t2/inbox/probe_token#1 for $pin")?), ("webhooks", mine.clone())] {
+            assert has(send_sealed(mut a, 400, 0, at, body), ["\"code\":\"bad_seal\""])
+        }
+        assert knock(mut a, "first", "x") == 401
+        let _ = send_sealed(mut a, 200, 0, pin, mine)
+        assert knock(mut a, "first", "x") == 200
+        // It makes version 1 and no other, so nobody who kept it puts it back later.
+        let _ = send_sealed(mut a, 400, 1, pin, mine)
+        // What is sealed is held to what any key is.
+        let odd = temper_sealing.seal(public, std.bytes.of_str("two\nlines"), "t1/inbox/probe_token#2 for $pin")?
+        assert has(send_sealed(mut a, 400, 1, pin, odd), ["\"code\":\"bad_key\""])
+        // Whoever may not write is told that first, and not whether it opened.
+        let _ = ask_plain(mut a, 403, "POST /tenants/t1/apps/inbox/vault/probe_token", "$OWNER\r\nX-Caller-Agent: bot\r\nContent-Type: $VAULT_SEALED\r\nX-Temper-Vault-Version: 1", "first")
     }
 }

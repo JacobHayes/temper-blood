@@ -294,7 +294,7 @@ test "a token reaches the automatons of its tenant and of the system's, and no o
 }
 
 test "the roles of a token count in its own tenant, and a system automaton gives callers of every tenant roles of its own" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-tenants")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("tenants")?)?
@@ -340,7 +340,7 @@ test "automatons of the system tenant are made by whoever looks after the instal
 
 test "a record of a system automaton says who somebody is in every tenant, and one of another tenant in none" {
     for (keeper, said) in [("system", "system/"), ("t1", "")] {
-        provide { std.sys.Host } {
+        provide { std.sys.Host, temper_sealing.MlKem } {
             let dir = std.r#test.TempDir.with_prefix("temper-shared")?
             defer std.r#test.TempDir.close(move dir)?
             let e = node("a", .None, dir.join("shared")?)?

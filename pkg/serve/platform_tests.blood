@@ -43,7 +43,7 @@ priv fn tenants_album() -> str needs { std.sys.Fs } fails { std.sys.IoError, std
 priv fn with_key(word: str, key: str) -> str { "$word\r\nIdempotency-Key: $key" }
 
 test "tenants, whose tokens they take and what is made for them hold on every node of either database" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-tenants")?
         defer std.r#test.TempDir.close(move dir)?
         let source = tenants_album()?
@@ -306,7 +306,7 @@ test "an address takes one file of one record for five minutes, from the page it
 // ---- What a list may tell
 
 test "a search of every field finds nothing in one that its reader may not read" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-search")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {

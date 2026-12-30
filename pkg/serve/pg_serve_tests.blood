@@ -33,7 +33,7 @@ priv fn wait_for_call(mut e: Engine, ms: u64) -> Option<Outbound> needs { Outsid
 }
 
 test "nodes on one Postgres answer for every record, and do each other's work once" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let .Some(url) = std.sys.Env.var_non_empty("TEMPER_PG_URL") else { assert std.sys.Env.var_non_empty("TEMPER_PG_URL").is_none(); return }
         let config = pg.Config.from_url(url)?
         let before = pg_engine("before", config)?

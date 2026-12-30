@@ -162,7 +162,7 @@ priv fn keep_ear(listener: std.os.Fd, answers: Vec<str>) -> Vec<Asked> needs { s
 }
 
 test "over real sockets, an address hears of each move until it says that it has" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-webhook")?
         defer std.r#test.TempDir.close(move dir)?
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?

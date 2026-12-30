@@ -8,7 +8,7 @@
 namespace temper_serve
 
 /// What serving needs from the system.
-pub bundle Outside = { std.sys.Fs, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+pub bundle Outside = { std.sys.Fs, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, temper_sealing.MlKem }
 
 pub enum Backend {
     /// SQLite files in this directory.

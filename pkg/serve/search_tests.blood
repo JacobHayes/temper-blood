@@ -161,7 +161,7 @@ test "a search looks only into the automatons that a token names, and not into o
 }
 
 test "a hit says where its words are, and nothing that is no text for people" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-words")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {

@@ -62,7 +62,7 @@ priv fn scoped_listed(mut e: Engine, gate: Gate, headers: str) -> Vec<str> needs
 }
 
 test "a token for some automatons alone is refused every other, by either key and on either database" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -143,7 +143,7 @@ priv fn scoped_holds(mut e: Engine, signer: ScopedSigner) needs { Outside, std.t
 }
 
 test "a token for some automatons alone deploys no source that sends to another, by any path" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-sends")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -183,7 +183,7 @@ test "a token for some automatons alone deploys no source that sends to another,
 }
 
 test "a token for some automatons alone deploys no source that listens to another" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-hears")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -207,7 +207,7 @@ test "a token for some automatons alone deploys no source that listens to anothe
 }
 
 test "a tenant's token for some automatons alone is refused the tenant's others" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-tenants")?
         defer std.r#test.TempDir.close(move dir)?
         let source = tenants_album()?
@@ -251,7 +251,7 @@ priv const MOVES_NEW: str = "movesnew"
 priv fn scoped_to_moves(moves: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":[\"owner\",\"scribe\"],\"only_moves\":$moves}", "k")}" }
 
 test "a token for some moves alone makes those, reads what its holder reads, and changes nothing else" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-moves")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -299,7 +299,7 @@ test "a token for some moves alone makes those, reads what its holder reads, and
 priv fn scoped_held(roles: str, more: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000,\"roles\":$roles$more}", "k")}" }
 
 test "an agent that is capped at what its person holds is let by their roles as they are then, and changes no automaton" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-held")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("held")?)?
@@ -323,7 +323,7 @@ test "an agent that is capped at what its person holds is let by their roles as 
 }
 
 test "an agent's delegation is told with its moves, and one that is no id is no token" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-scoped-under")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("under")?)?

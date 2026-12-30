@@ -13,6 +13,7 @@ Package {
         Dep { name: "pg", caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "temper_remote", caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "temper_modules", caps: [.Clock, .Fs, .Net, .Process] }
+        Dep { name: "temper_sealing", caps: [.Random], allow_ffi: true }
         Dep { name: "tls", caps: [.Fs] }
     ]
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

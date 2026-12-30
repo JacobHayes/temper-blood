@@ -12,7 +12,7 @@ priv fn deploying(path: str, source: str, file: str, module: str) -> Line {
 }
 
 test "an automaton that comes with a module's source is deployed once that is built, and keeps it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-bundle")?
         defer std.r#test.TempDir.close(move dir)?
         let at = dir.path()

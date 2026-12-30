@@ -41,7 +41,7 @@ priv fn club_holds(mut a: Engine, mut b: Engine, app: str) needs { Outside, std.
 }
 
 test "a room's moves write the notes under it, and a member's moves give a role, on every node" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-club")?
         defer std.r#test.TempDir.close(move dir)?
         let source = std.sys.Fs.read_text("fixtures/club.blood")?.replace("@temper.automaton(name: \"club\"", "@temper.automaton(name: \"club_served\"")

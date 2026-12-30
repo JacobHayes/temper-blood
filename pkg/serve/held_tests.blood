@@ -36,7 +36,7 @@ priv fn held_asks(mut e: Engine, method: str, path: str, person: str, body: str,
 }
 
 test "whoever a record names holds the role, in every type of record and from their next request on, and no grant gives it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-held")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {

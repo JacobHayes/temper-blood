@@ -234,7 +234,7 @@ priv fn say_lines(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.C
 priv fn wasm_runner(dir: str) -> temper_modules.RunnerConfig { .Process { cmd: ["node", RUNNER], wasm_dir: dir.clone(), timeout_ms: MODULE_MS, max_output_bytes: BODY_MAX } }
 
 test "a module's output is what its record goes on with" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-wasm")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?
@@ -260,7 +260,7 @@ test "a module's output is what its record goes on with" {
 }
 
 test "a hook is believed when its route's module says so" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-wasm")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?
@@ -335,7 +335,7 @@ priv fn serve_one(move stream: tls.io.Stream, answer: str) -> Option<Asked> need
 }
 
 test "an egress over TLS gets the request its module signed, and its answer goes on to the record" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-tls")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?

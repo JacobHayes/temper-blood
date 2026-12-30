@@ -41,7 +41,7 @@ impl Leave {
 priv fn leave_token(more: str) -> str { "Authorization: Bearer ${token(HS256, "{\"sub\":\"rita\",\"exp\":4000000000$more}", "k")}" }
 
 test "a token that a record stands behind is good while the record names its person, and is held to what it and the record say" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-leaves")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("leaves")?)?

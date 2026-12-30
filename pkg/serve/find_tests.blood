@@ -34,7 +34,7 @@ impl Chore {
 "#
 
 test "a field that may hold nobody is asked whose name it contains" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-find")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {

@@ -160,7 +160,7 @@ test "an agent deploys three versions in ten minutes and no more, and a person s
 }
 
 test "over real sockets, a rule is put on, holds, and is taken off" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-guardrail")?
         defer std.r#test.TempDir.close(move dir)?
         let refund = "/tenants/t1/automatons/refunds/Refund/r"

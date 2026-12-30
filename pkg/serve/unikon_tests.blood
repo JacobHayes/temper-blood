@@ -95,7 +95,7 @@ priv fn is_quiet(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Ch
 }
 
 test "a read waits for the position it names, and nobody waits for it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-await")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
@@ -146,7 +146,7 @@ test "a read waits for the position it names, and nobody waits for it" {
 }
 
 test "a read hears of what another node does to its record" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-await-other")?
         defer std.r#test.TempDir.close(move dir)?
         let sql = dir.join("sql")?
@@ -187,7 +187,7 @@ priv fn do_later(sql: str, command: Option<Command>, ms: i64) -> u64 needs { Out
 }
 
 test "a read that waits for nothing is answered when its time is up, or its token's" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-await-end")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?

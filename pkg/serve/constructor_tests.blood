@@ -47,7 +47,7 @@ test "a token is its issuer's" {
 }
 
 test "an automaton shows the last page its owner put there" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-surface")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.path() }, Edges.none())?
@@ -105,7 +105,7 @@ priv fn asked(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Chann
 priv fn page_said(got: (str, Vec<u8>)) -> str { std.text.from_utf8_lossy(got.1).trim() }
 
 test "an automaton shows several pages, each under a name, beside the one it shows" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-pages")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.path() }, Edges.none())?
@@ -184,7 +184,7 @@ test "an automaton shows several pages, each under a name, beside the one it sho
 }
 
 test "a node that proves first refuses a rule that any values at all break" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let prover = temper_admit.Prover { solver: find_program(["cvc5"]) ?? "no solver on the PATH", checker: find_program(["carcara"]), scratch: std.sys.temp_dir() }
         let dir = std.r#test.TempDir.with_prefix("temper-smt")?
         defer std.r#test.TempDir.close(move dir)?
@@ -289,7 +289,7 @@ test "the callers that may deploy are named as a policy names them" {
 }
 
 test "a tenant's callers make automatons where the node and their issuer both let them" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-creators")?
         defer std.r#test.TempDir.close(move dir)?
         let source = tenants_album()?

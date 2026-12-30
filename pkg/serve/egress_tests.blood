@@ -150,7 +150,7 @@ priv fn keep_courier(listener: std.os.Fd, n: u64) -> Vec<Asked> needs { std.sys.
 }
 
 test "a module's call leaves through its egress with the egress's secret, and the module hears no secret" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-calls")?
         defer std.r#test.TempDir.close(move dir)?
         std.sys.Fs.write(dir.join("carrier.wasm")?, calling_guest(asking("courier", "parcels", "to the sea")))?
@@ -195,7 +195,7 @@ priv const PRYING: str = "let told = ''; process.stdin.on('data', (d) => { told 
   console.log(JSON.stringify(came)) })"
 
 test "a run's calls are for its own destinations, and for whoever has its nonce" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let parsed = temper_parse.parse_spec(PARCELS, 1)
         assert parsed.is_ok()
         let .Ok(app) = parsed else { return }
@@ -232,7 +232,7 @@ test "a run's calls are for its own destinations, and for whoever has its nonce"
 }
 
 test "a module that may have made its calls once does not make them twice" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-calls")?
         defer std.r#test.TempDir.close(move dir)?
         let e = Engine.open("a", .Files { dir: dir.path() }, courier_edges(9))?

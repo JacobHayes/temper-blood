@@ -91,7 +91,7 @@ priv fn place_order(id: str, stage: str) -> Vec<Line> {
 }
 
 test "an egress that repeats its secret, breaks off, is slow or says no gives it to nobody" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         let source = with_modules(dir.path())?.replace("deadline_ms: 10000", "deadline_ms: 3000")
@@ -142,7 +142,7 @@ test "an egress that repeats its secret, breaks off, is slow or says no gives it
 }
 
 test "a module that repeats its key, or fails with it, gives it to nobody" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         // Nobody is at the shop's address.
@@ -304,7 +304,7 @@ priv fn keep_given_key(mut a: Engine, app: str) -> Vec<str> needs { Outside, std
 }
 
 test "a key that a node was given by its paths is in no answer, error, log or database" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-canary")?
         defer std.r#test.TempDir.close(move dir)?
         let app: str = "given_inbox"

@@ -674,7 +674,7 @@ priv fn open_stream(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync
 }
 
 test "a stream tells each watcher the moves they may hear of, from this node and others" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-stream")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
@@ -728,7 +728,7 @@ test "a stream tells each watcher the moves they may hear of, from this node and
 }
 
 test "a stream ends with the token it came with, and one that nobody reads is cut off" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-stream-end")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?

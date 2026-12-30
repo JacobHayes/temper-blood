@@ -243,7 +243,7 @@ priv fn next_random(mut state: u64) -> u64 {
 // ---- The node
 
 /// Run a node until it is told to stop.
-priv fn run_node(move side: std.sync.Shared<std.sync.Mutex<SimSide>>, move baton: std.sync.Shared<std.sync.Mutex<SimBaton>>) {
+priv fn run_node(move side: std.sync.Shared<std.sync.Mutex<SimSide>>, move baton: std.sync.Shared<std.sync.Mutex<SimBaton>>) needs { temper_sealing.MlKem } {
     provide { std.sys.Fs.Empty, SimDns, SimClock(side), SimRandom(side), SimNet(side, baton), SimPoll(side, baton) } {
         obey(baton)
     }

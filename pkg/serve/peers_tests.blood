@@ -34,7 +34,7 @@ priv fn load_there(mut a: Engine, mut b: Engine, name: str) -> (f64, f64) needs 
 }
 
 test "a node loads what another one admitted without proving it again" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let sql = dir.join("sql")?
@@ -64,7 +64,7 @@ test "a node loads what another one admitted without proving it again" {
 }
 
 test "a source that was changed in the database is not run, whatever was written down of it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let sql = dir.join("sql")?
@@ -88,7 +88,7 @@ priv fn tally_that(body: str) -> str {
 }
 
 test "an automaton that an older kernel deployed runs as that one read it, until its next version" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let sql = dir.join("sql")?
@@ -126,7 +126,7 @@ test "an automaton that an older kernel deployed runs as that one read it, until
 }
 
 test "a source that reads otherwise under this kernel becomes a new version when it is sent again as it is" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let sql = dir.join("sql")?
@@ -191,7 +191,7 @@ priv fn rounds_while(mut s: Server, jobs: std.sync.Channel<Order>, done: std.syn
 }
 
 test "a node answers others while a worker judges a large automaton" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("temper-peers")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
@@ -257,7 +257,7 @@ priv fn middle_and_most(all: Vec<f64>) -> (f64, f64) {
 priv const WOKEN: str = "refunds_woken"
 
 test "a move on one node wakes who waits for it on another at once" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let .Some(url) = std.sys.Env.var_non_empty("TEMPER_PG_URL") else { assert std.sys.Env.var_non_empty("TEMPER_PG_URL").is_none(); return }
         let config = pg.Config.from_url(url)?
         let a = pg_engine("a", config, "peers")?
@@ -328,7 +328,7 @@ test "a move on one node wakes who waits for it on another at once" {
 priv fn hear_until(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, want: str) -> bool needs { Outside } fails { std.sys.IoError } { hear(mut s, jobs, done, client, want)?.contains(want) }
 
 test "a node on Postgres loads what another one admitted at once" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let .Some(url) = std.sys.Env.var_non_empty("TEMPER_PG_URL") else { assert std.sys.Env.var_non_empty("TEMPER_PG_URL").is_none(); return }
         let config = pg.Config.from_url(url)?
         let a = pg_engine("a", config, "peers")?
@@ -346,7 +346,7 @@ test "a node on Postgres loads what another one admitted at once" {
 // ---- A database that does not answer
 
 test "a statement that takes too long is a 503, and the node goes on" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let .Some(url) = std.sys.Env.var_non_empty("TEMPER_PG_URL") else { assert std.sys.Env.var_non_empty("TEMPER_PG_URL").is_none(); return }
         let config = pg.Config.from_url(url)?
         let a = pg_engine("a", config, "refunds_slow", 300)?
@@ -398,7 +398,7 @@ priv fn half_postgres(listener: std.os.Fd) needs { std.sys.Net } {
 }
 
 test "a server that has vanished without a word is a 503 in the end, not a node that hangs" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
         defer std.sys.Net.close_quiet(move listener)
         let config = pg.Config { host: "127.0.0.1", port: std.sys.Net.local_port(listener)?, user: "temper", database: "apps", sslmode: .Disable, connect_timeout_ms: DIAL_MS }

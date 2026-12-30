@@ -58,7 +58,7 @@ priv fn is_listed(mut e: Engine, name: str, headers: str) -> bool needs { Outsid
 }
 
 test "a private automaton is not there for a caller its policy has no permit for" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-private")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -149,7 +149,7 @@ priv fn veiled_swap(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync
 priv fn veiled_bearer(claims: str) -> str { "Authorization: Bearer ${token(HS256, "{\"exp\":4000000000,$claims}", "k")}" }
 
 test "a private automaton's pages, stream and socket are for its callers, and a new version says who those are" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-private-ws")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
@@ -204,7 +204,7 @@ test "a private automaton's pages, stream and socket are for its callers, and a 
 }
 
 test "a private automaton of a tenant is not there for another tenant's token, nor for one of its own that it has no permit for" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-private-tenants")?
         defer std.r#test.TempDir.close(move dir)?
         let source = edited(fixture("album")?, "@temper.automaton(", "@temper.automaton(visibility: \"private\", ")

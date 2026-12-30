@@ -12,7 +12,7 @@ priv fn listed_writes(mut e: Engine, person: str, id: str) -> u64 needs { Outsid
 }
 
 test "an automaton that was granted a record's list gives each one on it the role it names, for as long as it does" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-listed")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -77,7 +77,7 @@ priv fn listed_open_writes(mut e: Engine, headers: str, id: str) -> u64 needs { 
 }
 
 test "an automaton that is for a list's people alone has nobody else, whatever they hold and whatever its policy lets a person do" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-listed-alone")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -126,7 +126,7 @@ test "an automaton that is for a list's people alone has nobody else, whatever t
 }
 
 test "an automaton takes no roles from a record of another tenant's automaton" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-listed-tenants")?
         defer std.r#test.TempDir.close(move dir)?
         let source = tenants_album()?
@@ -168,7 +168,7 @@ priv fn listed_crew_now(mut e: Engine) -> str needs { Outside, std.test.Asserts 
 }
 
 test "a move gives another automaton the list of its record, if that automaton's policy lets it by name, and is told what came of it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-listed-given")?
         defer std.r#test.TempDir.close(move dir)?
         for at in stores_there()? {
@@ -221,7 +221,7 @@ priv fn listed_asks(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync
 }
 
 test "whoever watches by a list is let go of once they are off it, on a stream and on a socket" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-listed-watch")?
         defer std.r#test.TempDir.close(move dir)?
         let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?
@@ -282,7 +282,7 @@ priv fn makes_one(mut e: Engine, gate: Gate, tenant: str, who: str, more: str, n
 }
 
 test "whoever makes an automaton holds a role in its tenant, by the tenant's record as it is then" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, temper_sealing.MlKem } {
         let dir = std.r#test.TempDir.with_prefix("temper-makers")?
         defer std.r#test.TempDir.close(move dir)?
         let e = node("a", .None, dir.join("makers")?)?
