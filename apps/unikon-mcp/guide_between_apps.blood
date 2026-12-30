@@ -41,7 +41,7 @@ temper.send_app(tally, Tally, id, "hear", { what: what }, applied: "told_it", fa
 
 One app keeps who belongs: a record with a field `members: Map<User, Role>`, where `Role` is an enum whose names are role names. Other apps take their callers' roles from it. Nothing is copied: the list is read at each request, so someone taken off it is out at their next request.
 
-- `{"listed": "<app>/<Record>/<id>.<field>"}` as a grant: everyone on the list holds, in your app, the role the list names for them, if your app declares a role of that name.
+- `{"listed": "<app>/<Record>/<id>.<field>"}` as a grant: everyone on the list holds, in your app, the role the list names for them, if your app declares a role of that name. A field that only says who (`Set<User>`) is given with the role they hold: `"<app>/<Record>/<id>.<field>=<role>"`.
 - `{"members": "<app>/<Record>/<id>.<field>"}`: the same, and your app is then for those people alone. Nobody else is let do or read anything, whatever your policy says.
 - The app that keeps the list can give and take these itself, from a move:
 

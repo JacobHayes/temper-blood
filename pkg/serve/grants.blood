@@ -157,7 +157,7 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
         let j = e.load(lister) catch { Turned { .. } => continue }
         // Whoever asked knows this automaton by where it was.
         if e.place_of(app) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
-        out = e.named_in(j, list, out, roles, alone.contains(said))?
+        out = e.named_in(j, list, out, roles, alone.contains(said), list.role)?
     }
     out
 }

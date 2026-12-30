@@ -30,23 +30,27 @@ pub struct Holding { pub roles: Vec<str>, pub groups: Vec<str>, pub lists: Vec<s
 
 /// A field of one record of another automaton that maps people to roles: `automaton/Record/id.field`. A grant of it
 /// gives everyone whom the field names the role it names for them, for as long as it does. `app` is said as an import says
-/// it, so a list can be of the same tenant, or of `system/<automaton>`.
+/// it, so a list can be of the same tenant, or of `system/<automaton>`. A field that only says who, as a set of people does,
+/// is given with the `role` that each of them holds: `automaton/Record/id.field=role`.
 @derive(Eq, Show)
-pub struct ListedIn { pub app: str, pub record: str, pub id: str, pub field: str }
+pub struct ListedIn { pub app: str, pub record: str, pub id: str, pub field: str, pub role: str = "" }
 
 pub fn ListedIn.of(said: str) -> Option<ListedIn> {
     let parts: Vec<str> = [part.clone() for part in said.split("/")]
     if parts.len() == 4 && parts[0] == SYSTEM {
         let .Some(its) = ListedIn.of(said[SYSTEM.len() + 1..].clone()) else { return .None }
-        return .Some(ListedIn { app: "$SYSTEM/${its.app}", record: its.record.clone(), id: its.id.clone(), field: its.field.clone() })
+        return .Some(ListedIn { app: "$SYSTEM/${its.app}", record: its.record.clone(), id: its.id.clone(), field: its.field.clone(), role: its.role.clone() })
     }
     if parts.len() != 3 { return .None }
     let last: Vec<str> = [part.clone() for part in parts[2].split(".")]
     if last.len() < 2 { return .None }
-    let field = last[last.len() - 1].clone()
-    let id: str = parts[2][0..parts[2].len() - field.len() - 1].clone()
+    let said = last[last.len() - 1].clone()
+    let id: str = parts[2][0..parts[2].len() - said.len() - 1].clone()
+    let named: Vec<str> = [part.clone() for part in said.split("=")]
+    if named.len() > 2 || named.len() == 2 && named[1].is_empty() { return .None }
+    let field = named[0].clone()
     if parts[0].is_empty() || parts[1].is_empty() || id.is_empty() || field.is_empty() { return .None }
-    .Some(ListedIn { app: parts[0].clone(), record: parts[1].clone(), id, field })
+    .Some(ListedIn { app: parts[0].clone(), record: parts[1].clone(), id, field, role: if named.len() == 2 { named[1].clone() } else { "" } })
 }
 
 /// The word that a value stands for, if it is one: a role's name, or who a person is.

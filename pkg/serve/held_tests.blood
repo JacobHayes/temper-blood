@@ -71,3 +71,32 @@ test "whoever a record names holds the role, in every type of record and from th
         }
     }
 }
+
+test "a set of people that another automaton keeps gives each of them the role that the grant names" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-held-set")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, ["heldshop", "heldnotes"])?
+            let e = node("a", at, dir.join("held-set")?)?
+            defer Engine.close(move e)
+            let gate = Gate {}
+            let rita = listed_as("rita", "keeper, owner")
+            for source in [HELD_BY_GRANT, edited(fixture("notes")?, "name: \"notes\"", "name: \"heldnotes\"")] { assert web(mut e, gate, sent("POST /tenants/t1/automatons", rita, source)).status == 200 }
+            for (path, body) in [("open", "{}"), ("add", "{\"who\":\"ann\"}")] { assert held_asks(mut e, "POST", "Shop/main/$path", "rita", body, "keeper") == 200 }
+            let grants = "POST /tenants/t1/automatons/heldnotes/grants"
+            for wrong in ["owners=", "owners=scribe=judge", "=scribe"] { std.test.assert_eq(wrong, web(mut e, gate, sent(grants, rita, "{\"listed\":\"heldshop/Shop/main.$wrong\"}")).status, 422) }
+            let note_at = "POST /tenants/t1/automatons/heldnotes/Note"
+            let note = "{\"title\":\"t\",\"mark\":1}"
+            // Without a role in the grant, a set gives none.
+            assert web(mut e, gate, sent(grants, rita, "{\"listed\":\"heldshop/Shop/main.owners\"}")).status == 200
+            std.test.assert_eq("no role", web(mut e, gate, sent("$note_at/n1/write", listed_as("ann"), note)).status, 403)
+            assert web(mut e, gate, sent(grants, rita, "{\"listed\":\"heldshop/Shop/main.owners=scribe\"}")).status == 200
+            std.test.assert_eq("one of the set", web(mut e, gate, sent("$note_at/n1/write", listed_as("ann"), note)).status, 200)
+            std.test.assert_eq("somebody else", web(mut e, gate, sent("$note_at/n2/write", listed_as("max"), note)).status, 403)
+            assert held_asks(mut e, "POST", "Shop/main/drop", "rita", "{\"who\":\"ann\"}", "owner") == 200
+            std.test.assert_eq("taken out of it", web(mut e, gate, sent("$note_at/n3/write", listed_as("ann"), note)).status, 403)
+            forget(at, ["heldshop", "heldnotes"])?
+        }
+    }
+}
