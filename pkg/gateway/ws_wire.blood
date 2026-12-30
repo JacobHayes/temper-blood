@@ -4,11 +4,11 @@ namespace temper_gateway
 /// What the key of a handshake is hashed with (RFC 6455, 1.3).
 priv const MAGIC: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-/// The longest message a client may send, in one frame or in many.
-pub const MESSAGE_MAX: u64 = 16_384
+/// The longest message a client may send, in one frame or in many: a STREAM with the most it may hold, and what is around that.
+pub const MESSAGE_MAX: u64 = STREAM_MAX + 1_024
 
-/// The codes this server closes with (RFC 6455, 7.4.1), and two of its own that tell a client not to come
-/// back: its player opened the record elsewhere, or the record is closed for good.
+/// The codes this server closes with (RFC 6455, 7.4.1), and three of its own: the client did not read a STREAM as fast as it
+/// came, and two that tell it not to come back, since its player opened the record elsewhere or the record is closed for good.
 pub const GOING_AWAY: u16 = 1001
 pub const BAD_PROTOCOL: u16 = 1002
 pub const NOT_TEXT: u16 = 1003
@@ -16,6 +16,7 @@ pub const BAD_TEXT: u16 = 1007
 /// The caller may hear no more: their token has ended.
 pub const NOT_ALLOWED: u16 = 1008
 pub const TOO_BIG: u16 = 1009
+pub const FELL_BEHIND: u16 = 4408
 pub const OPENED_ELSEWHERE: u16 = 4409
 pub const RECORD_CLOSED: u16 = 4410
 
@@ -161,6 +162,7 @@ priv fn close_words(code: u16) -> str {
         BAD_TEXT => "Not UTF-8",
         NOT_ALLOWED => "Not allowed any more",
         TOO_BIG => "Message too long",
+        FELL_BEHIND => "Fell behind",
         OPENED_ELSEWHERE => "Opened elsewhere",
         RECORD_CLOSED => "Room closed",
         _ => "",

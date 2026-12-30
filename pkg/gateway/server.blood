@@ -31,6 +31,9 @@ priv const LINGER_MS: u64 = 2_000
 /// How much may wait for a browser that does not read.
 priv const UNSENT_MAX: u64 = 1_048_576
 
+/// How much of what has left a connection's buffer before the rest is moved up, so that one which is never empty does not grow.
+priv const SENT_KEPT: u64 = 262_144
+
 /// The longest the loop waits when nothing is due.
 priv const TICK_MS: u64 = 250
 
@@ -368,6 +371,10 @@ priv fn Conn.send(mut c: Conn) needs { std.sys.Clock, std.sys.Net } {
     while !c.broken && c.sent < c.sending.len() {
         let n = std.sys.Net.send_from(c.fd, c.sending, c.sent) catch { e => {
             if !would_block(e) || (c.is_socket && c.sending.len() - c.sent > UNSENT_MAX) { c.broken = true }
+            if c.sent >= SENT_KEPT {
+                c.sending.consume(c.sent)
+                c.sent = 0
+            }
             return
         } }
         c.sent += n
@@ -748,6 +755,7 @@ priv fn Gateway.do_ask(mut g: Gateway, k: u64, text: str) needs { Loop } {
             // A frame that nobody may have takes no turn from one that they may.
             if g.verdict(k, key, channel) is .Relay { .. } && g.sockets[k].lanes.offer(key, channel, data, now, g.config.gap_ms) { g.relay(k, key, channel, data) }
         },
+        .Stream { channel, data, target } => g.stream(k, key_of(own, target), channel, data),
     }
 }
 
@@ -1086,15 +1094,32 @@ priv fn Gateway.player_of(g: Gateway, app: str, subject: str) -> str { g.players
 /// Pass a frame on to everyone else who may have it.
 priv fn Gateway.relay(mut g: Gateway, k: u64, key: Key, channel: str, data: str) {
     let .Relay { from, only } = g.verdict(k, key, channel) else { return }
-    let sender = g.sockets[k].at
     let text = ephemeral_text(target_of(key), channel, from, data)
+    for one in g.hearers(k, key, only) { g.say(one, text) }
+}
+
+/// Pass a frame of a stream on at once, to the same people. None is left out: a sender whose frame goes to nobody is told so if
+/// that is because they may not send it, and somebody who does not read as fast as the frames come is hung up on, with the code
+/// that says so. Whoever has the record open later hears what comes then.
+priv fn Gateway.stream(mut g: Gateway, k: u64, key: Key, channel: str, data: str) needs { std.sys.Clock } {
+    let .Relay { from, only } = g.verdict(k, key, channel) else { g.say_error(g.sockets[k].at, .None, 403, "nothing can be sent there: the record is not open on this socket, or a rule keeps the channel from it"); return }
+    let text = stream_text(target_of(key), channel, from, data)
+    for one in g.hearers(k, key, only) {
+        let .Some(i) = g.conn_at(one) else { continue }
+        // Room is left for the close frame, so that the code gets there.
+        if g.conns[i].sending.len() - g.conns[i].sent + text.len() > UNSENT_MAX - 1_024 { g.hang_up(one, FELL_BEHIND) } else { g.say(one, text) }
+    }
+}
+
+/// The sockets that a frame of socket `k` about a record goes to: all others that have it open, or those of `only`.
+priv fn Gateway.hearers(g: Gateway, k: u64, key: Key, only: Option<Vec<str>>) -> Vec<u64> {
     let to: Vec<u64> = []
     for o in g.sockets {
-        if o.at == sender || !o.subs.any({ sub => sub.key == key && sub.is_there }) { continue }
+        if o.at == g.sockets[k].at || !o.subs.any({ sub => sub.key == key && sub.is_there }) { continue }
         if only is .Some(players) && !players.contains(g.player_of(key.app, o.subject)) { continue }
         to.push(o.at)
     }
-    for one in to { g.say(one, text) }
+    to
 }
 
 /// Send the frames whose turn has come, if they may still go.

@@ -60,6 +60,9 @@ test "a message that asks for nothing is an error, with the move's own name if i
     }
     let long = "x".repeat(EPHEMERAL_MAX)
     assert refused("{\"type\":\"EPHEMERAL\",\"channel\":\"POINT\",\"data\":\"$long\"}").is_some()
+    // A stream takes as much as that, and has an end too.
+    assert refused("{\"type\":\"STREAM\",\"channel\":\"out\",\"data\":\"$long\"}").is_none()
+    assert refused("{\"type\":\"STREAM\",\"channel\":\"out\",\"data\":\"${"x".repeat(STREAM_MAX)}\"}").is_some()
 }
 
 test "what is sent has the shape that browsers read" {

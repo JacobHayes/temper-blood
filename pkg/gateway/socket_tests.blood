@@ -146,6 +146,81 @@ test "a frame that no record keeps goes to those the record is there for, and co
     }
 }
 
+priv fn stream_frame(data: str) -> Vec<u8> { text_frame(0x81, "{\"type\":\"STREAM\",\"channel\":\"out\",\"data\":\"$data\"}") }
+
+test "every frame of a stream arrives, in the order it was sent, at whoever the record is there for" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()?, none_for: ["lee"] }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let vera = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move vera)
+        let ada = played_socket(g, t, "ada", 600)?
+        defer std.sys.Net.close_quiet(move ada)
+        let lee = played_socket(g, t, "lee", 600)?
+        defer std.sys.Net.close_quiet(move lee)
+        // One that comes before its sender was shown the record is not lost without a word.
+        played_send(vera, stream_frame("too-early"))?
+        assert played_turns(mut g, t, orders, done, vera, "\"SNAPSHOT\"", 5_000)?.text.contains("\"ERROR\"")
+        let _ = played_turns(mut g, t, orders, done, ada, "\"SNAPSHOT\"", 5_000)?
+        let _ = played_turns(mut g, t, orders, done, lee, "\"SNAPSHOT\"", 5_000)?
+
+        // All at once, which signals would keep the first and the last of.
+        for n in 0..100 { played_send(vera, stream_frame("<$n>"))? }
+        let heard = played_turns(mut g, t, orders, done, ada, "<99>", 5_000)?.text
+        let from: u64 = 0
+        for n in 0..100 {
+            let at = heard[from..heard.len()].find("<$n>")?
+            from += at
+        }
+        assert !played_turns(mut g, t, orders, done, lee, "<99>", 400)?.text.contains("<")
+        played_send(lee, stream_frame("from-lee"))?
+        assert played_turns(mut g, t, orders, done, lee, "\"ERROR\"", 5_000)?.text.contains("\"status\":403")
+    }
+}
+
+test "whoever does not read a stream as fast as it comes is hung up on with a code that says so, and its sender is not" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()? }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let vera = played_socket(g, t, "vera", 600)?
+        defer std.sys.Net.close_quiet(move vera)
+        let ada = played_socket(g, t, "ada", 600)?
+        defer std.sys.Net.close_quiet(move ada)
+        assert played_turns(mut g, t, orders, done, vera, "\"SNAPSHOT\"", 5_000)?.closed.is_none()
+        assert played_turns(mut g, t, orders, done, ada, "\"SNAPSHOT\"", 5_000)?.closed.is_none()
+        // Longer than what the system keeps for a connection that nobody reads.
+        let long = stream_frame("x".repeat(STREAM_MAX - 2))
+        for _ in 0..600 {
+            if g.sockets.len() < 2 { break }
+            played_send(vera, long)?
+            assert played_turns(mut g, t, orders, done, vera, "-", 1)?.closed.is_none()
+        }
+        // Now she reads all that was on its way.
+        let rest = std.bytes.Bytes.new()
+        let until = elapsed_ms() + 5_000
+        while elapsed_ms() < until {
+            let n = std.sys.Net.recv_upto(ada, mut rest, 1_048_576) catch { e => { if would_block(e) { g.turn(orders, done)?; continue } else { fail e } } }
+            if n == 0 { break }
+        }
+        let end = std.bytes.Bytes.new()
+        write_close(mut end, FELL_BEHIND)
+        let said = std.bytes.Bytes.into_vec(move rest)
+        assert said.slice(std.u64.saturating_sub(said.len(), end.len()), said.len()) == std.bytes.Bytes.into_vec(move end)
+        played_send(vera, text_frame(0x81, "{\"type\":\"PING\"}"))?
+        assert played_turns(mut g, t, orders, done, vera, "\"PONG\"", 5_000)?.closed.is_none()
+    }
+}
+
 test "a record that Temper has for a socket's caller and not for the gateway's reader is sent as that caller may read it" {
     provide { std.sys.Host, std.os.Libc } {
         let g = played_gateway()?

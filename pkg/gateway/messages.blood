@@ -1,7 +1,8 @@
 /// What a browser and this gateway say to each other, one JSON object in each WebSocket message.
 ///
-/// A browser sends MOVE, EPHEMERAL, SUBSCRIBE, UNSUBSCRIBE and PING. It is sent HELLO, SNAPSHOT, CHANGES, ACK, ERROR,
-/// EPHEMERAL, EVOLVED and PONG. A MOVE or an EPHEMERAL that names no record is about the one in the socket's path.
+/// A browser sends MOVE, EPHEMERAL, STREAM, SUBSCRIBE, UNSUBSCRIBE and PING. It is sent HELLO, SNAPSHOT, CHANGES, ACK, ERROR,
+/// EPHEMERAL, STREAM, EVOLVED and PONG. A MOVE, an EPHEMERAL or a STREAM that names no record is about the one in the socket's
+/// path.
 /// A SUBSCRIBE names a record, or with `set` a type of record, whose records it then hears of as they change.
 namespace temper_gateway
 
@@ -15,6 +16,8 @@ pub enum Ask {
     Move { command: str, name: str, input: str, target: Option<Target> },
     /// `data` is JSON.
     Ephemeral { channel: str, data: str, target: Option<Target> },
+    /// The same, and every one of them goes on, in the order they came. `data` is JSON.
+    Stream { channel: str, data: str, target: Option<Target> },
     /// `is_back` if the client has seen the record before.
     Subscribe { target: Target, is_back: bool },
     Unsubscribe { target: Target },
@@ -30,6 +33,8 @@ pub struct BadAsk { pub command: Option<str>, pub why: str }
 
 /// The most an EPHEMERAL may hold. It goes to everyone on the record, many times a second.
 pub const EPHEMERAL_MAX: u64 = 2_048
+/// The most a STREAM may hold.
+pub const STREAM_MAX: u64 = 65_536
 pub const CHANNEL_MAX: u64 = 32
 
 pub fn Ask.parse(text: str) -> Ask fails { BadAsk } {
@@ -52,12 +57,12 @@ pub fn Ask.parse(text: str) -> Ask fails { BadAsk } {
             .Move { command, name, input, target }
         },
         "EPHEMERAL" => {
-            let channel = text_in(root, "channel") ?? ""
-            if channel.is_empty() || channel.len() > CHANNEL_MAX { fail wrong("the channel should be a name of up to $CHANNEL_MAX bytes") }
-            let .Some(data) = root.get("data") else { fail wrong("there is no data") }
-            let said = data.encode()
-            if said.len() > EPHEMERAL_MAX { fail wrong("the data is longer than $EPHEMERAL_MAX bytes") }
-            .Ephemeral { channel, data: said, target: target_in(root)? }
+            let (channel, data) = frame_of(root, EPHEMERAL_MAX)?
+            .Ephemeral { channel, data, target: target_in(root)? }
+        },
+        "STREAM" => {
+            let (channel, data) = frame_of(root, STREAM_MAX)?
+            .Stream { channel, data, target: target_in(root)? }
         },
         "SUBSCRIBE" => {
             if set_in(root)? is .Some(set) { return .SubscribeSet { set, after: count_in(root, "after") } }
@@ -74,6 +79,16 @@ pub fn Ask.parse(text: str) -> Ask fails { BadAsk } {
 }
 
 priv fn wrong(why: str) -> BadAsk { BadAsk { command: .None, why: why.clone() } }
+
+/// The channel and the data of a message that no record keeps.
+priv fn frame_of(root: std.json.DocNode, most: u64) -> (str, str) fails { BadAsk } {
+    let channel = text_in(root, "channel") ?? ""
+    if channel.is_empty() || channel.len() > CHANNEL_MAX { fail wrong("the channel should be a name of up to $CHANNEL_MAX bytes") }
+    let .Some(data) = root.get("data") else { fail wrong("there is no data") }
+    let said = data.encode()
+    if said.len() > most { fail wrong("the data is longer than $most bytes") }
+    (channel, said)
+}
 
 priv fn text_in(n: std.json.DocNode, name: str) -> Option<str> { n.get(name)?.as_str() }
 
@@ -135,9 +150,13 @@ pub fn error_text(command: Option<str>, status: u64, error: str) -> str {
     object([("type", "\"ERROR\""), ("commandId", named), ("status", "$status"), ("error", error.clone())])
 }
 
-pub fn ephemeral_text(target: Target, channel: str, from: str, data: str) -> str {
+pub fn ephemeral_text(target: Target, channel: str, from: str, data: str) -> str { frame_text("EPHEMERAL", target, channel, from, data) }
+
+pub fn stream_text(target: Target, channel: str, from: str, data: str) -> str { frame_text("STREAM", target, channel, from, data) }
+
+priv fn frame_text(kind: str, target: Target, channel: str, from: str, data: str) -> str {
     object([
-        ("type", "\"EPHEMERAL\""),
+        ("type", std.json.encode(kind)),
         ("record", std.json.encode(target.record)),
         ("id", std.json.encode(target.id)),
         ("channel", std.json.encode(channel)),

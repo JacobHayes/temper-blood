@@ -48,7 +48,8 @@ export async function follow(tenant, app, record, id, { origin = location.origin
 ```
 
 - **What counts is a move. What passes is a signal.** A move is kept, checked and in the history. A signal (`EPHEMERAL`) is at most 2 KB, is never kept and may be lost. Don't send 60 moves a second: signal where a hand is, and move when it lets go.
-- A message is at most 16 KB, and one socket follows up to 8 records with `SUBSCRIBE {record, id}`.
+- What has to be whole and is not worth keeping, such as what a program writes while it runs, goes as a `STREAM {channel, data}`: up to 64 KB, in order, none dropped. It goes to those who have the record open then, so whoever comes later asks for what went before. Who does not keep up is closed with 4408.
+- One socket follows up to 8 records with `SUBSCRIBE {record, id}`.
 - Show the player's own move at once, marked as not yet kept, then draw what the next `SNAPSHOT` says. On `ERROR` put it back and show its words.
 - For something that moves fast, draw others about 100 ms late, between the last two places you heard. For a contest, send inputs and let a module decide: `unikon://skills/blood-wasm`.
 
