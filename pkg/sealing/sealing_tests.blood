@@ -1,0 +1,41 @@
+/// What is sealed opens with the other half of its key, for what it was sealed for, and in no other way.
+namespace temper_sealing
+
+test "what is sealed to a key opens with it, for what it was sealed for" {
+    provide { std.sys.Host, MlKem } {
+        let mine = std.sys.Random.bytes(SEED_LEN)?
+        let public = public_of(mine)?
+        for text in ["", "sk-something", "a key with ünïcode"] {
+            let sealed = seal(public, std.bytes.of_str(text), "one")?
+            assert std.Vec.to_str(open(mine, sealed, "one")?)? == text
+            assert (try open(mine, sealed, "another")).is_err()
+            assert (try open(std.sys.Random.bytes(SEED_LEN)?, sealed, "one")).is_err()
+            assert sealed != seal(public, std.bytes.of_str(text), "one")?
+        }
+    }
+}
+
+test "a sealed text that was changed anywhere, or cut, does not open" {
+    provide { std.sys.Host, MlKem } {
+        let mine: [u8; 32] = [9; 32]
+        let sealed = std.enc.base64_decode_vec(std.bytes.of_str(seal(public_of(mine)?, "sk-something", "one")?), .UrlNoPad)?
+        // In ML-KEM's part, in X25519's, in the text and in its tag.
+        for at in [0u64, 700, LATTICE_LEN + 3, CIPHER_LEN, sealed.len() - 1] {
+            let other = sealed.clone()
+            other[at] = other[at] ^ 1
+            assert (try open(mine, std.enc.base64_str(other, .UrlNoPad), "one")).is_err()
+        }
+        for most in [0u64, 40, CIPHER_LEN, sealed.len() - 1] { assert (try open(mine, std.enc.base64_str(sealed[0..most], .UrlNoPad), "one")).is_err() }
+        assert (try open(mine, "not base64!", "one")).is_err()
+        assert (try seal("AAAA", "x", "one")).is_err()
+    }
+}
+
+test "what a browser's library sealed opens here" {
+    provide { std.sys.Host, MlKem } {
+        // Made with `ml_kem768_x25519` of @noble/post-quantum 0.8.2, for a key of 32 sevens.
+        let seed: [u8; 32] = [7; 32]
+        assert std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(public_of(seed)?))) == "518d6279cef39d18d62d7693fd2a53bfa2b3348ef2a3ba1b095b64ab436b03e5"
+        assert std.Vec.to_str(open(seed, "__bccpYORlACiOosEWPsX7Dcc2GtXKJMEVegBY3FZYqWyZ2uqVNh7nGGq3r6a6JS1N-eghCKMP2OlXJa2lXT2_GvtOzq9VvUjQEhVjfMn6q5lXnmGLi67Qp9S8lK2a82EDIvpgJhlN0HEL_yLwjBGCKfTEHeTzEkXlJiLEf-eqDwJV_V9QwmSMk8a6lnhAVl-mFdHw92UvBN-9GaY8Nbr5Ne2vEj4tWzEVD6cVbc0mvPIgHAXpw-KBd4-TPNqPcK-iI4wrt02rZRNeWoskOY0IQfWMUJk_InmXvSXIdx8EQbPbVzRXFamgz6UhQCl58LNnm83d9fkXO5_F7abbkWHVy1irBVit8yJY2NLQ7tgyyxQRGLYpvJPBTzPW1PQSfEdbHinHeq6YlabwTHWCvQLckHZCytneCWLhvcfw6vDfASaCY4piOKrfzS4PzsCdS4f8etKhceWA4uLNiUQzcMOmiZZ6AEoLUDnr8f0nZbZATpwYXF1U5E68YtAtzwoJiO78f5Dw03EK6t_M7x3fzZ9w_23Z99AY54z8F18OW2boI1Ijj5jqAoWRmPChNEkRcLLJHGuL1n5OcfBCB95a9M6JbdDNjRSj4QhWDgQdCAQUArFFdlB7V1Uxotk31VS_2EaLKsyp3jVbMirHyINQA2cy_ho_kGN4RdQSiNfv53eBGcAZO088oH02wz3w-RI51TKb2EnSrFS_Y5mdXVobYN-Km53RPyxvbwtlTJcH2YkynCibEx77_QwVH2APwHWWQqwzupfRYs9-7XMV2JeQI9aGPpcwqUf_oL6tLqSUOJhL976IcVieEVtTnsjfts-itdAUCWDt9_VhweWHIDhBqtkQWShyAiQ9B9qzPpj9GzsJ36qiVaaa1rxPdkinok7qQNLYltRuSgPVyzLZuWbI9RpfTtM8aQNKrHsvWJDJ2Zh9IeVqBMEIgRe_hU5FAune277fX8YuaYdN9Lb1ilJ259P6K8bxGsJs-cRNsTwrS-FZyuP4dh8DBqdiYsSH9afa1Z_QB1zuoWIufVJLUMj4jG8hwuwIaU8fwT0g2K-4SxPgASFsqwiTyCS6A9Brkvg_eydfTkykHTWCwYqCugwkpyBbZxUgpChvxmK3BowdR4kimWsk0i4o8fzqSXhx3uwwuQ1swZzRnDPm9bQ06GqcUoVScN2gi6Oi8VQ91JvxgffY0gw88QiuQixrP8xa04G8qhLoekxP9jAuBvT7KC-agjY2UJVnZfJLuAuDfb5VfGtJ69Hl7ZP2Aj8mSf6yENlwYzavH04mpGHniRw0yKw0e2ND-K_meSTOxtStd2JoGBVlACGs42l3TCd702pNLLgglhH_ToSgTwy0YtKkKTlSoi2IpnoujtarAi4jWL6ncI9ejfyz82G8LnfKQlwjMoXv8m_zfZVWsjYnN1it9VTbjVzxMhXSOP7Y-Odj8gioJDvTC9Q9bI6aolA0-r9yR2xPSTM2msPu2jqNcfCvu21qItT_WQJ1GNcJgO16pZmVrOgJpfVKx2dadyygN_", "t1/inbox/key#1")?)? == "sk-browser"
+    }
+}

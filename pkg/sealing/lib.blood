@@ -1,0 +1,109 @@
+/// Sealing a text to a public key, so that whoever carries or keeps it can't read it: a browser seals a key that somebody
+/// types, and only the holder of the other half opens it.
+///
+/// The shared secret is X-Wing's (MLKEM768-X25519, draft-connolly-cfrg-xwing-kem): ML-KEM-768 and X25519 together, so
+/// that a sealed text that is kept now stays shut while either of them holds. The text is under AES-256-GCM with that
+/// secret as its key. Each text has a secret of its own, so the nonce is always zero. What the text is for is bound in, so
+/// one that was sealed for one thing opens as nothing else.
+///
+/// A sealed text is `<X-Wing ciphertext, 1120 bytes><text and its tag>` in base64url, a public key is X-Wing's 1216 bytes
+/// in base64url, and the secret half is the 32 bytes that everything else is made from. WebCrypto's `MLKEM768-X25519` and
+/// `@noble/post-quantum` make the same.
+namespace temper_sealing
+
+pub const SEED_LEN: u64 = 32
+priv const PUBLIC_LEN: u64 = 1184
+priv const SECRET_LEN: u64 = 2400
+priv const LATTICE_LEN: u64 = 1088
+priv const CIPHER_LEN: u64 = LATTICE_LEN + 32
+priv const NONCE: [u8; 12] = [0; 12]
+/// X-Wing's own label: `\.//^\`.
+priv const LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c]
+
+/// The C library: programs and tests `provide` it, and nothing else calls it. It keeps nothing between calls, so threads may share it.
+pub shareable extern service MlKem {
+    fn keypair(@ptr mut public: [u8], @ptr mut secret: [u8], @ptr coins: [u8]) -> i32 = "mlkem_keypair_derand"
+    fn encapsulate(@ptr mut cipher: [u8], @ptr mut shared: [u8], @ptr public: [u8], @ptr coins: [u8]) -> i32 = "mlkem_enc_derand"
+    fn decapsulate(@ptr mut shared: [u8], @ptr cipher: [u8], @ptr secret: [u8]) -> i32 = "mlkem_dec"
+}
+
+/// Why a text can't be sealed or opened. Which part of it was wrong is nobody's to know.
+@derive(Eq, Show)
+pub enum Unsealed { BadKey, NotOpened, NoRandom }
+
+/// Both halves, from the seed.
+struct Pair { public: Vec<u8>, secret: Vec<u8>, mine: [u8; 32], point: [u8; 32] }
+
+fn array32(from: [u8]) -> [u8; 32] requires from.len == 32 {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = from[i] }
+    out
+}
+
+fn pair(seed: [u8]) -> Pair needs { MlKem } fails { Unsealed } {
+    if seed.len != SEED_LEN { fail .BadKey }
+    let grown = std.crypto.shake256(seed, 96)
+    let public: Vec<u8> = Vec.filled(PUBLIC_LEN, 0)
+    let secret: Vec<u8> = Vec.filled(SECRET_LEN, 0)
+    if MlKem.keypair(mut public, mut secret, grown[0..64]) != 0 { fail .BadKey }
+    let mine = array32(grown[64..96])
+    Pair { public, secret, mine, point: std.crypto.x25519_public(mine) }
+}
+
+/// X-Wing's combiner.
+fn combined(lattice: [u8], curve: [u8], theirs: [u8], point: [u8]) -> [u8; 32] {
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(lattice)
+    all.push_bytes(curve)
+    all.push_bytes(theirs)
+    all.push_bytes(point)
+    all.push_bytes(LABEL)
+    std.crypto.sha3_256(all.view_of())
+}
+
+/// The public half of the key that `seed` is, as whoever seals to it is given it.
+pub fn public_of(seed: [u8]) -> str needs { MlKem } fails { Unsealed } {
+    let its = pair(seed)?
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(its.public)
+    all.push_bytes(its.point)
+    std.enc.base64_str(all.view_of(), .UrlNoPad)
+}
+
+/// Seal `text` to a public key, for `about` alone.
+pub fn seal(public: str, text: [u8], about: str) -> str needs { MlKem, std.sys.Random } fails { Unsealed } {
+    let to = std.enc.base64_decode_vec(std.bytes.of_str(public), .UrlNoPad) catch { std.Malformed { .. } => fail .BadKey }
+    if to.len() != PUBLIC_LEN + 32 { fail .BadKey }
+    let coins = std.sys.Random.bytes(64) catch { _ => fail .NoRandom }
+    let point = array32(to[PUBLIC_LEN..PUBLIC_LEN + 32])
+    let once = array32(coins[32..64])
+    let cipher: Vec<u8> = Vec.filled(LATTICE_LEN, 0)
+    let lattice: Vec<u8> = Vec.filled(32, 0)
+    if MlKem.encapsulate(mut cipher, mut lattice, to[0..PUBLIC_LEN], coins[0..32]) != 0 { fail .BadKey }
+    let theirs = std.crypto.x25519_public(once)
+    let curve = std.crypto.x25519_shared(once, point) catch { _ => fail .BadKey }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(cipher)
+    out.push_bytes(theirs)
+    let k = std.crypto.AesGcmKey.new(combined(lattice, curve, theirs, point)) catch { _ => fail .BadKey }
+    defer k.wipe()
+    k.seal(NONCE, std.bytes.of_str(about), text, mut out) catch { _ => fail .BadKey }
+    std.enc.base64_str(out.view_of(), .UrlNoPad)
+}
+
+/// What was sealed to the key that `seed` is, for `about`.
+pub fn open(seed: [u8], sealed: str, about: str) -> Vec<u8> needs { MlKem } fails { Unsealed } {
+    let its = pair(seed)?
+    let all = std.enc.base64_decode_vec(std.bytes.of_str(sealed), .UrlNoPad) catch { std.Malformed { .. } => fail .NotOpened }
+    if all.len() < CIPHER_LEN { fail .NotOpened }
+    let lattice: Vec<u8> = Vec.filled(32, 0)
+    // A ciphertext that is not to this key makes a secret that opens nothing.
+    if MlKem.decapsulate(mut lattice, all[0..LATTICE_LEN], its.secret) != 0 { fail .NotOpened }
+    let theirs = array32(all[LATTICE_LEN..CIPHER_LEN])
+    let curve = std.crypto.x25519_shared(its.mine, theirs) catch { _ => fail .NotOpened }
+    let k = std.crypto.AesGcmKey.new(combined(lattice, curve, theirs, its.point)) catch { _ => fail .NotOpened }
+    defer k.wipe()
+    let out = std.bytes.Bytes.new()
+    k.open(NONCE, std.bytes.of_str(about), all[CIPHER_LEN..all.len()], mut out) catch { _ => fail .NotOpened }
+    out.view_of().to_vec()
+}

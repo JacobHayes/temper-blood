@@ -1,0 +1,15 @@
+/// Sealing to a public key. The C is mlkem-native, as `mlkem/README.md` says.
+Package {
+    name: "temper_sealing"
+    src: "."
+    caps: [.Random]
+    ffi: Ffi {
+        symbols: ["mlkem_keypair_derand", "mlkem_enc_derand", "mlkem_dec"]
+        common: Link {
+            c_sources: ["mlkem/mlkem_native.c"]
+            include_dirs: ["mlkem"]
+            c_flags: ["-O3", "-DMLK_CONFIG_NO_RANDOMIZED_API", "-DMLK_CONFIG_NAMESPACE_PREFIX=mlkem"]
+        }
+    }
+    test_caps: [.Random]
+}

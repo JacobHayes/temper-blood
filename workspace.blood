@@ -11,6 +11,7 @@ Workspace {
         "pkg/step"
         "pkg/admit"
         "pkg/remote"
+        "pkg/sealing"
         "pkg/modules"
         "pkg/sqldb"
         "pkg/serve"
