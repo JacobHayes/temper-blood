@@ -72,11 +72,14 @@ priv fn played_turns(mut g: Gateway, t: PlayedTemper, orders: std.sync.Channel<O
 /// Open a socket on the record as `subject`, whose token lasts `secs`.
 priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> std.os.Fd needs { Loop } fails { std.sys.IoError } { socket_of(g, t.issuer.sign("home", subject, wall_ms() / 1_000, secs))? }
 
-priv fn socket_of(g: Gateway, token: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+priv fn socket_of(g: Gateway, token: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } { socket_asking(g, "?token=$token", "")? }
+
+/// Open a socket on the record with this query and these headers, each with its line's end.
+priv fn socket_asking(g: Gateway, query: str, headers: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
-    played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1?token=$token HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
+    played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1$query HTTP/1.1\r\n${headers}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
     fd
 }
 
@@ -113,6 +116,29 @@ test "a socket is sent a record's moves as its own caller may read them, also wh
         assert kept.text.contains("\"status\":403") && !kept.text.contains("\"position\":3,")
         t.position = 4
         assert !played_turns(mut g, t, orders, done, viewer, "\"position\":4,", 600)?.text.contains("\"SNAPSHOT\"")
+    }
+}
+
+test "a program opens a socket with its token in a header, which goes before one in the query" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()? }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let now = wall_ms() / 1_000
+        let (mine, other) = (t.issuer.sign("home", "pia", now, 600), t.issuer.sign("home", "vera", now, 600))
+        for (query, sent, want) in [("", mine.clone(), "\"shown_to\":\"pia\""), ("?token=$other", mine, "\"shown_to\":\"pia\""), ("?token=$other", "nonsense", "HTTP/1.1 401"), ("", "nonsense", "HTTP/1.1 401")] {
+            let client = socket_asking(g, query, "Authorization: Bearer $sent\r\n")?
+            defer std.sys.Net.close_quiet(move client)
+            let heard = played_turns(mut g, t, orders, done, client, want, 5_000)?
+            assert heard.text.contains(want) && !heard.text.contains("vera")
+        }
+        let bare = socket_asking(g, "", "")?
+        defer std.sys.Net.close_quiet(move bare)
+        assert played_turns(mut g, t, orders, done, bare, "HTTP/1.1 401", 5_000)?.text.contains("HTTP/1.1 401")
     }
 }
 

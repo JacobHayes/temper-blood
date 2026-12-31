@@ -663,17 +663,20 @@ priv fn words_of(reply: Reply) -> str {
 
 // ---- Sockets
 
-/// The record a socket may open, or what turns it away. What the browser wants to know is in the query,
-/// because it can set no headers on a WebSocket.
+/// The token that a socket is opened with. A browser puts it in the query, because a script can set no headers on a
+/// WebSocket. A program sends it as any request does, so that no log on the way has it, and that one goes first.
+priv fn socket_token(r: Request) -> Option<str> { if bearer_of(r) is .Some(sent) { .Some(sent) } else { r.asked("token") } }
+
+/// The record a socket may open, or what turns it away.
 priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -> Result<Key, Answer> {
     let known = g.known_as(app)
     if known.is_none() || !is_id(record) || !is_id(id) { return .Err(Answer.refuse(404, "there is no such record")) }
-    if r.asked("token").is_none() { return .Err(Answer.refuse(401, "token required")) }
+    if socket_token(r).is_none() { return .Err(Answer.refuse(401, "token required")) }
     .Ok(Key { app: known ?? app, record: record.clone(), id: id.clone() })
 }
 
 priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs { Loop } {
-    let token = r.asked("token") ?? ""
+    let token = socket_token(r) ?? ""
     let .Some(bearer) = g.issuer.read(token, g.config.realm.audience, wall_ms() / 1_000) else { g.conns[i].answer(Answer.refuse(401, "bad token"), r.keep_alive); return }
     let subject: str = bearer.subject.clone()
     let ws_key = match upgrade_key(r) {
