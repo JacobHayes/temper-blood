@@ -120,7 +120,7 @@ test "a socket is for those who may read, hears of moves and versions, and is le
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer std.sync.Channel.release(move done)
+        defer hang_up(move done)
         assert server.engine.admit("t1", INBOX).status == 200
         let staff = "\"sub\":\"kim\",\"groups\":[\"staff\"]"
 

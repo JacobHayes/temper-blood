@@ -548,7 +548,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     let jobs = std.sync.Channel.unbounded<Order>()
     defer std.sync.Channel.release(move jobs)
     let done = std.sync.Channel.unbounded<Finished>()
-    defer std.sync.Channel.release(move done)
+    defer hang_up(move done)
     std.sys.Stdio.eprintln("temper-blood: node $node serves http://${bind.text()}:$bound from $place")
     scope {
         let crew = fork { do_jobs(jobs, done, bell, runner) }

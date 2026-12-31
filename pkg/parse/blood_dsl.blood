@@ -472,6 +472,7 @@ priv fn bs_parse_app_change(mut p: BsParser) -> temper_ir.AppChangeKind fails { 
         "rename" | "AppRename" => .AppRename,
         "delete" | "AppDelete" => .AppDelete,
         "write_vault_key" | "AppWriteVaultKey" => .AppWriteVaultKey,
+        "use_vault_key" | "AppUseVaultKey" => .AppUseVaultKey,
         _ => fail wrong(p.peek().pos, "unknown app change `$w`"),
     }
 }

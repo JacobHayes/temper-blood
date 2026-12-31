@@ -144,6 +144,8 @@ pub enum Call {
     /// The roles and groups the automaton gives its callers.
     Grants { app: temper_sqldb.Address, caller: Caller, work: GrantWork },
     /// The keys it is given.
+    /// Send a request to a service with the automaton's keys in it.
+    Send { app: temper_sqldb.Address, caller: Caller, sending: Sending },
     Vault { app: temper_sqldb.Address, caller: Caller, work: VaultWork },
     /// Whether some moves could be made.
     Authorize { asked: MovesAsk, caller: Caller },
@@ -257,6 +259,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts.len() == 4 && parts[3] is "versions" | "rewind" | "replicate" { return versions_in(r, app, parts[3], caller) }
     if parts[3] == "grants" && (parts.len() == 4 || (parts.len() == 5 && parts[4] == "take")) { return grants_in(r, app, parts.len() == 5, caller, reach.is_some()) }
     if parts[3] == "vault" && parts.len() <= 5 { return vault_in(r, app, parts, caller) }
+    if parts.len() == 4 && parts[3] == "send" { return send_in(r, app, caller) }
     if parts.len() == 4 && parts[3] == "bundles" { return bundle_in(r, query, app, caller) }
     // Whoever sends to a hook brings no token, so the path says which tenant it is for.
     if of_path.is_some() && parts.len() >= 5 && parts[3] == "hooks" { return knock_in(r, query, app, parts.slice(4, parts.len())) }
@@ -602,6 +605,8 @@ priv enum Wait {
     Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
     /// The automatons that are there for its caller to be others than those they know of, or the time to be up.
     Status { ask: StatusAsk, caller: Caller, until_ms: u64, keep_alive: bool },
+    /// The answer to a request that a worker sends for it. The connection ends with that.
+    Sending { id: u64 },
     /// A worker to judge what it would deploy.
     Deploy { id: u64, until_ms: u64, keep_alive: bool },
 }
@@ -668,6 +673,8 @@ pub linear struct Server {
     priv backlog: Backlog,
     priv next_token: u64,
     priv gate: Gate,
+    /// What stops a worker that sends the request `id`.
+    priv stops: Vec<Stop> = [],
     /// The number of the last request that was handed to a worker.
     priv last_id: u64,
     /// When to look for the moves of other nodes next, for watchers and for waiting reads.
@@ -702,7 +709,8 @@ pub fn Server.open_bound(
 }
 
 pub fn Server.close(move s: Server) needs { Outside } {
-    let Server { engine, listener, poller, conns, .. } = move s
+    let Server { engine, listener, poller, conns, stops, .. } = move s
+    Vec.drain_with(move stops) { move one => Stop.release(move one) }
     Vec.drain_with(move conns) { move c => Conn.close(move c) }
     close_poller(mut poller)
     std.sys.Net.close_quiet(move listener)
@@ -799,7 +807,7 @@ priv fn Conn.receive(mut c: Conn) needs { std.sys.Clock, std.sys.Net } {
         return
     } }
     // One whole request may wait behind the one being answered. More than that is not a client's.
-    if n == 0 || c.received.len() > HEAD_MAX + FILE_MAX + 65_536 { c.broken = true }
+    if n == 0 || c.received.len() > HEAD_MAX + SEND_MAX + 65_536 { c.broken = true }
     c.active_ms = elapsed_ms()
 }
 
@@ -840,7 +848,7 @@ priv fn Server.take_in(mut s: Server, i: u64, r: Request, query: str) needs { Ou
 }
 
 /// Answer the request of connection `i`. What is said about an automaton says from which bundle it runs, a refusal too.
-priv fn Server.reply(mut s: Server, i: u64, answer: Answer, keep_alive: bool) {
+fn Server.reply(mut s: Server, i: u64, answer: Answer, keep_alive: bool) {
     let its = answer.clone()
     if its.bundle.is_empty() { if s.conns[i].about.clone() is .Some(app) { its.bundle = s.engine.bundle_of(app) } }
     its.headers.append_cloned(s.conns[i].shared())
@@ -900,6 +908,15 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Versions { app, caller } => s.engine.versions(app, caller),
         .Grants { app, caller, work } => s.engine.grants(app, caller, work),
         .Vault { app, caller, work } => s.engine.vault(app, caller, work),
+        .Send { app, caller, sending } => match s.engine.send(app, caller, sending) {
+            .Ok(request) => {
+                s.last_id += 1
+                s.conns[i].waiting = .Some(.Sending { id: s.last_id })
+                s.backlog.add(.Send { id: s.last_id, request: request.clone() }, SEND_MS)
+                return
+            },
+            .Err(answer) => answer.clone(),
+        },
         .Authorize { asked, caller } => s.engine.authorize(asked, caller),
         .Changes { app, ask, caller } => {
             let got = s.engine.changes(app, ask, 0, caller)
@@ -1152,6 +1169,7 @@ priv fn Server.sweep(mut s: Server) needs { std.sys.Clock, std.sys.Net } {
         let done = s.conns[i].last && s.conns[i].sending.is_empty()
         let quiet = s.conns[i].waiting.is_none() && s.conns[i].watcher.is_none() && now >= s.conns[i].active_ms + QUIET_MS
         if !(s.conns[i].broken || done || quiet) { i += 1; continue }
+        if s.conns[i].waiting is .Some(.Sending { id }) { s.stop_sending(id) }
         // Closing the socket takes it out of the poller too.
         if s.conns.try_remove(i) is .Some(c) { Conn.close(move c) }
     }
@@ -1178,17 +1196,21 @@ priv fn Server.reach_out(mut s: Server, jobs: std.sync.Channel<Order>) needs { O
             .Verify { id, check } => s.finish(.Verified { id, check: check.clone(), verdict: .Err(.Timeout { module: check.decl.name.clone(), after_ms: MODULE_MS }) }),
             .Tell { telling } => s.finish(.Told { telling: telling.clone(), why: .Some(busy) }),
             .Judge { id, .. } => s.finish(.Judged { id, judged: .Err(Answer.retry(busy)) }),
+            .Send { id, .. } => s.finish(.Sent { id, end: .Err(Answer.retry(busy)) }),
         }
     }
 }
 
 /// Take what the workers have finished to the records and connections that wait for it.
 priv fn Server.bring_back(mut s: Server, done: std.sync.Channel<Finished>) needs { Outside } {
-    for one in s.backlog.collect(done) { s.finish(one) }
+    Vec.drain_with(move s.backlog.collect(done)) { move one => s.finish(move one) }
 }
 
-priv fn Server.finish(mut s: Server, done: Finished) needs { Outside } {
-    match done {
+priv fn Server.finish(mut s: Server, move done: Finished) needs { Outside } {
+    match move done {
+        .Sending { id, stop } => s.sends(id, stop),
+        .Part { id, bytes } => s.pass_on(id, bytes),
+        .Sent { id, end } => s.end_sending(id, end),
         .Settled { app, effect, outcome, answer, trouble } => {
             if trouble is .Some(why) { s.engine.report(why) }
             s.engine.settle(app, effect, outcome, answer)

@@ -276,6 +276,12 @@ pub fn SqliteAppStore.vault(mut s: SqliteAppStore, ctx: temper_ir.Ctx) -> Vec<Se
     file_run<Vec<SealedKey>>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_vault<StoreError>(here, ctx, { q => ask_file(mut db, q)? }) })?
 }
 
+/// Refuse unless `ctx` may have requests sent with the keys.
+pub fn SqliteAppStore.may_send(mut s: SqliteAppStore, ctx: temper_ir.Ctx) needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
+    file_run<()>(mut s.db, "BEGIN IMMEDIATE", { mut db => try run_may_send<StoreError>(here, ctx, { q => ask_file(mut db, q)? }) })?
+}
+
 /// Put a sealed key in place of the one at version `at`, or with "" take it away, if `ctx` may.
 pub fn SqliteAppStore.write_key(mut s: SqliteAppStore, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx) -> KeyWritten needs { std.sys.Fs } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }

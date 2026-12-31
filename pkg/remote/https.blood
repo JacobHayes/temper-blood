@@ -76,6 +76,38 @@ pub fn send_http(req: HttpRequest) -> HttpResponse needs { std.sys.Clock, std.sy
 /// Send a request, and over `https://` trust only these anchors.
 pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResponse needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let url = parse_url(req.url)?
+    let poller = std.sys.Poll.open() catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false } }
+    defer close_poller(mut poller)
+    let reply = converse_with(req, url, roots, mut poller, { mut _r => () })?
+    HttpResponse { status: reply.status, headers: reply.headers, body: reply.body.into_vec() }
+}
+
+/// What has come of an answer: how it starts, once, and then its body as it comes.
+@derive(Eq)
+pub enum HttpPart { Head { status: u64, headers: Vec<Header> }, Body { bytes: Vec<u8> } }
+
+/// The token that a waker of the poller of `stream_http` has.
+pub const STOPPED: u64 = 2
+
+/// Send a request, and give `tell` its answer in parts as they come. An error may follow some of them. Whoever holds the
+/// waker of `poller` that has the token `STOPPED` ends it early, with an error.
+pub fn stream_http(req: HttpRequest, mut poller: std.sys.Poller, tell: |HttpPart| -> () from { tell }) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { HttpError } {
+    let url = parse_url(req.url)?
+    let roots = if url.secure { system_roots(url.host)? } else { tls.TrustStore.new() }
+    let told = false
+    let _ = converse_with(req, url, roots, mut poller, { mut r =>
+        if !(r.part is .Head) {
+            if !told { told = true; tell(.Head { status: r.status, headers: r.headers.clone() }) }
+            if r.body.len() > 0 {
+                r.taken += r.body.len()
+                tell(.Body { bytes: std.mem.replace(mut r.body, std.bytes.Bytes.new()).into_vec() })
+            }
+        }
+    })?
+}
+
+/// Send a request and read its answer. `heard` is called with it whenever more has come.
+priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller, heard: |mut Reply| -> () from { heard }) -> Reply needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let bytes = request_bytes(req, url)?
     let reply = Reply {
         host: url.host.clone(),
@@ -87,17 +119,16 @@ pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResp
         status: 0,
         headers: [],
         body: std.bytes.Bytes.new(),
+        taken: 0,
     }
-    let poller = std.sys.Poll.open() catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false } }
-    defer close_poller(mut poller)
     let until = deadline(std.sys.Clock.now(), req.timeout_ms)
     let fd = dial(url, req.bounds, mut poller, until)?
     if url.secure {
-        talk_tls(move fd, url, roots, bytes, mut poller, until, mut reply)?
+        talk_tls(move fd, url, roots, bytes, mut poller, until, mut reply, heard)?
     } else {
-        talk_plain(move fd, url, bytes, mut poller, until, mut reply)?
+        talk_plain(move fd, url, bytes, mut poller, until, mut reply, heard)?
     }
-    HttpResponse { status: reply.status, headers: reply.headers, body: reply.body.into_vec() }
+    reply
 }
 
 /// What the system trusts, for a server named `host`.
@@ -217,6 +248,7 @@ priv fn wait_for(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, interest: st
         now = std.sys.Clock.now()
     }
     std.sys.Poll.deregister_fd(mut poller, fd)?
+    if events.any({ e => e.token.raw == STOPPED }) { fail std.sys.io(.Other { code: std.os.ECANCELED }, "") }
     !events.is_empty()
 }
 
@@ -284,7 +316,7 @@ priv fn connect(host: str, address: std.sys.SocketAddr, mut poller: std.sys.Poll
 /// The most to read at once, in bytes.
 priv const READ: u64 = 65_536
 
-priv fn talk_plain(move fd: std.os.Fd, url: Url, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { HttpError } {
+priv fn talk_plain(move fd: std.os.Fd, url: Url, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply, heard: |mut Reply| -> () from { heard }) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { HttpError } {
     defer std.sys.Net.close_quiet(move fd)
     let at: u64 = 0
     // A server may refuse a long body and hang up before it has all of it. Its answer still counts.
@@ -303,13 +335,13 @@ priv fn talk_plain(move fd: std.os.Fd, url: Url, request: std.bytes.Bytes, mut p
             if !ready { fail .Timeout { host: url.host.clone(), sent } }
             continue
         } }
-        if reply.read(n == 0)? { return }
+        if reply.hear(n == 0, heard)? { return }
         if n == 0 { fail .Cut { host: url.host.clone(), reason: "the connection ended before the answer did", sent } }
         if std.sys.Clock.now() >= until { fail .Timeout { host: url.host.clone(), sent } }
     }
 }
 
-priv fn talk_tls(move fd: std.os.Fd, url: Url, roots: tls.TrustStore, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+priv fn talk_tls(move fd: std.os.Fd, url: Url, roots: tls.TrustStore, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply, heard: |mut Reply| -> () from { heard }) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let opened = open_tls(move fd, url, roots, mut poller, until)?
     // This takes the whole request at once. Each read then sends on what the socket had no room for.
     let (started, taken) = opened.write(request)
@@ -322,7 +354,7 @@ priv fn talk_tls(move fd: std.os.Fd, url: Url, roots: tls.TrustStore, request: s
         let sent = !next.wants_write()
         let late = std.sys.Clock.now() >= until
         let end: Option<HttpError> = match flow {
-            .Moved { .. } | .Ended => match (try reply.read(flow is .Ended)) {
+            .Moved { .. } | .Ended => match (try reply.hear(flow is .Ended, heard)) {
                 .Ok(true) => {
                     // The answer is whole, so it no longer matters if the server hears the goodbye.
                     let _ = next.shutdown_write().close()
@@ -409,6 +441,8 @@ priv struct Reply {
     priv status: u64,
     priv headers: Vec<Header>,
     priv body: std.bytes.Bytes,
+    /// How much of the body was handed on already and is in `body` no more.
+    priv taken: u64,
 }
 
 /// Read what has come. True once the answer is whole. `ended` says that no more will come.
@@ -418,6 +452,13 @@ priv fn Reply.read(mut r: Reply, ended: bool) -> bool fails { HttpError } {
     r.at = 0
     if ended && r.part is .ToEnd { r.part = .Whole }
     r.part is .Whole
+}
+
+/// The same, and say so.
+priv fn Reply.hear(mut r: Reply, ended: bool, heard: |mut Reply| -> () from { heard }) -> bool fails { HttpError } {
+    let is_whole = r.read(ended)?
+    heard(mut r)
+    is_whole
 }
 
 /// Read one part. False if that takes more bytes, or if there is nothing left to read.
@@ -441,7 +482,7 @@ priv fn Reply.step(mut r: Reply) -> bool fails { HttpError } {
         .ChunkSize => {
             let .Some(line) = r.line()? else { return false }
             let size = chunk_size(line) ?? { fail r.bad("a chunk has no size") }
-            if size > r.limit - r.body.len() { fail r.too_large(std.u64.saturating_add(r.body.len(), size)) }
+            if size > r.limit - r.taken - r.body.len() { fail r.too_large(std.u64.saturating_add(r.taken + r.body.len(), size)) }
             r.part = if size == 0 { .Trailer } else { .Chunk { left: size } }
             true
         }
@@ -473,7 +514,7 @@ priv fn Reply.too_large(r: Reply, bytes: u64) -> HttpError { .TooLarge { host: r
 /// Move up to `most` bytes to the body, and say how many there were.
 priv fn Reply.keep(mut r: Reply, most: u64) -> u64 fails { HttpError } {
     let n = std.num.min(most, r.got.len() - r.at)
-    if n > r.limit - r.body.len() { fail r.too_large(r.body.len() + n) }
+    if n > r.limit - r.taken - r.body.len() { fail r.too_large(r.taken + r.body.len() + n) }
     r.body.push_bytes(r.got.view_range(r.at, r.at + n))
     r.at += n
     n

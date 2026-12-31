@@ -31,6 +31,11 @@ priv fn run_vault<E>(here: Here, ctx: temper_ir.Ctx, ask: |SqlQuery| -> Vec<Vec<
     [SealedKey { sealed: "", ..k.clone() } for k in read_keys(ask(here.sealed_keys())?)? if !k.sealed.is_empty()]
 }
 
+/// Whether `ctx` may have requests sent with the keys there are.
+priv fn run_may_send<E>(here: Here, ctx: temper_ir.Ctx, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    run_allowed<E>(here, [.AppUseVaultKey], ctx, { q => ask(q)? })?
+}
+
 /// Put `sealed` in place of the key at version `at`, where 0 means there is none, or with "" take it away. Whether
 /// `ctx` may is said before anything about the version.
 priv fn run_write_key<E>(here: Here, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> KeyWritten fails { StoreError, E } {

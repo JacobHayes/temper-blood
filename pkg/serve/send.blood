@@ -1,0 +1,236 @@
+/// Requests that somebody has the node send with an automaton's keys in them, and whose answers they read as they come.
+///
+/// Whoever asks names a key and never has it. It goes to the addresses that it is pinned to and to no other, and the
+/// request goes where the automaton's own calls may.
+namespace temper_serve
+
+/// What says where a request goes: the header that has it, as JSON.
+pub const SEND_HEADER: str = "x-temper-send"
+
+/// What an answer that came from there says, so that it is told apart from the node's own.
+pub const SENT_HEADER: str = "x-temper-sent"
+
+/// How long a request may take, with its answer, and how long that may be.
+pub const SEND_MS: u64 = 900_000
+priv const SENT_MAX: u64 = 268_435_456
+
+/// `{{<key>}}` in a header stands for that key, and with `fill_body` in the body too. `tenant` is for an automaton of `system`,
+/// and names whom it asks for: the addresses that are listed for them count then.
+@derive(Eq, std.Json)
+priv struct SendAsk { url: str, method: str = "POST", headers: Map<str, str> = Map.new(), fill_body: bool = false, tenant: str = "" }
+
+/// A request to send on.
+@derive(Eq, Show)
+pub struct Sending { priv ask: str, priv body: Vec<u8> }
+
+/// `/automatons/<automaton>/send`.
+priv fn send_in(r: Request, app: temper_sqldb.Address, caller: Caller) -> Result<Call, Answer> {
+    if r.method != "POST" { return .Err(wrong_method("POST")) }
+    let .Some(ask) = r.header(SEND_HEADER) else { return .Err(bad_send("it says where the request goes, as JSON: `url`, and also `method`, `headers`, `fill_body` and `tenant`")) }
+    .Ok(.Send { app: app.clone(), caller: caller.clone(), sending: Sending { ask, body: r.body.clone() } })
+}
+
+priv fn bad_send(why: str) -> Answer { coded(400, "bad_send", "`$SEND_HEADER`: $why", SEND_HEADER) }
+
+/// The request as it goes out, if this caller may have it sent.
+pub fn Engine.send(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<temper_remote.HttpRequest, Answer> needs { Outside } {
+    for _ in 0..TURNS {
+        return e.send_once(app, caller, sending) catch {
+            Turned { answer } => .Err(answer),
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => .Err(e.answer_new(app, why)),
+        }
+    }
+    .Err(Answer.retry("the automaton ${app.name} is being changed"))
+}
+
+priv fn Engine.send_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<temper_remote.HttpRequest, Answer> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
+    let now = e.now()
+    let ctx = e.granted(i, caller, now)?.ctx(now, "")
+    let its = e.loaded[i].admitted
+    if caller.agent.is_some() && !its.app.statements.any({ s => s.what == .ChangesOfApp(.AppUseVaultKey) }) {
+        return .Err(coded(403, "not_allowed", "an agent uses no key of an automaton whose policy does not say who may `use_vault_key`"))
+    }
+    e.stores.may_send(app, its, ctx)?
+    let ask: SendAsk = std.json.decode(sending.ask) catch { std.json.Bad { .. } => return .Err(bad_send("it should be a JSON object with a `url`")) }
+    if !ask.tenant.is_empty() && ask.tenant != app.tenant && app.tenant != temper_sqldb.SYSTEM { return .Err(bad_send("only an automaton of `system` asks for another tenant")) }
+    let keys = e.keys_of(app, its)?
+    let filled = try fill_request(ask, sending.body, keys)
+    let (headers, body) = match filled { .Ok(both) => both.clone(), .Err(Unfilled { why }) => return .Err(coded(422, "no_such_key", why, SEND_HEADER)) }
+    .Ok(temper_remote.HttpRequest {
+        method: ask.method.clone(),
+        url: ask.url.clone(),
+        headers,
+        body,
+        timeout_ms: SEND_MS,
+        max_response_bytes: SENT_MAX,
+        bounds: e.bounds_for(if ask.tenant.is_empty() { app.tenant.clone() } else { ask.tenant.clone() }),
+    })
+}
+
+@derive(Eq, Show)
+priv struct Unfilled { why: str }
+
+/// How a key is written where it stands in.
+@derive(Copy, Eq)
+priv enum Spelled { Plain, Form, Json }
+
+/// The headers and the body with the keys that they name.
+priv fn fill_request(ask: SendAsk, body: Vec<u8>, keys: Map<str, str>) -> (Vec<temper_remote.Header>, Vec<u8>) fails { Unfilled } {
+    let uses = uses_of_url(ask.url)
+    let headers: Vec<temper_remote.Header> = []
+    let kind: str = ""
+    for (name, value) in ask.headers.entries() {
+        if is_header(name, "content-type") { kind = std.text.ascii_lower_str(value) }
+        headers.push(temper_remote.Header { name: name.clone(), value: fill(value, keys, uses, .Plain)? })
+    }
+    if !ask.fill_body { return (headers, body.clone()) }
+    let text = std.Vec.to_str(body) catch { std.Malformed { .. } => fail Unfilled { why: "a body that keys go into is text" } }
+    let spelled: Spelled = if kind.contains("json") { .Json } else if kind.contains("x-www-form-urlencoded") { .Form } else { .Plain }
+    (headers, std.bytes.of_str(fill(text, keys, uses, spelled)?))
+}
+
+/// What a request to `url` uses a key for, as a pin says it. Nothing, if no pin can name the address.
+priv fn uses_of_url(url: str) -> Vec<str> {
+    let halves = url.split("://")
+    if halves.len() < 2 { return [] }
+    let to = halves[1].len()
+    for i in 0..halves[1].len() { if halves[1].byte(i) == '/' || halves[1].byte(i) == '?' || halves[1].byte(i) == '#' { to = i; break } }
+    let .Some(origin) = Origin.parse(std.text.ascii_lower_str("${halves[0]}://${halves[1][0..to]}")) else { return [] }
+    egress_uses(origin, .None)
+}
+
+/// `text` with each `{{<key>}}` in it replaced by that key.
+priv fn fill(text: str, keys: Map<str, str>, uses: Vec<str>, spelled: Spelled) -> str fails { Unfilled } {
+    let parts = text.split("{{")
+    let out: str = parts[0].clone()
+    for part in parts.slice(1, parts.len()) {
+        let end = std.text.find(part, "}}") catch { std.NotFound => { out.push("{{"); out.push(part); continue } }
+        let name: str = part[0..end].clone()
+        if !is_name(name) { out.push("{{"); out.push(part); continue }
+        let .Some(held) = keys.get_view(name) else { fail Unfilled { why: "there is no key `$name`" } }
+        // One that says nothing of where it may go goes nowhere, since the address is the caller's to choose.
+        let key: Option<str> = if pin_of(held.to_owned()).is_empty() { .None } else { key_for(held.to_owned(), uses) }
+        let .Some(secret) = key else { fail Unfilled { why: "the key `$name` is not pinned to that address" } }
+        out.push(match spelled {
+            .Plain => secret,
+            .Form => form_spelled(secret),
+            .Json => { let quoted = std.json.encode(secret); quoted[1..quoted.len() - 1].clone() },
+        })
+        out.push(part[end + 2..part.len()])
+    }
+    out
+}
+
+priv fn form_spelled(text: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(text) {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain { out.push(text_of([b])) } else { out.push("%${std.enc.hex_str([b])}") }
+    }
+    out
+}
+
+priv fn text_of(bytes: Vec<u8>) -> str { std.Vec.to_str(bytes) ?? "" }
+
+// ---- The worker's side
+
+/// Send the request and give `tell` what the connection `id` is to be sent of the answer. True once all of it was.
+priv fn send_on(id: u64, request: temper_remote.HttpRequest, tell: |move Finished| -> () from { tell }) -> Result<bool, Answer> needs { Abroad } {
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return .Err(Answer.retry("this node can't wait for another request now")) }
+    defer close_poller(mut poller)
+    let stop = poller.waker(std.sys.Token { raw: temper_remote.STOPPED }) catch { std.sys.IoError { .. } => return .Err(Answer.retry("this node can't wait for another request now")) }
+    tell(.Sending { id, stop })
+    let has_begun = false
+    let end = try {
+        // What goes there has keys and what people said in it.
+        if std.text.ascii_lower_str(request.url).starts_with("http://") && temper_remote.judged(request.url, request.bounds)?.any({ at => !at.1 }) {
+            fail temper_remote.HttpError.NotAllowed { host: "", reason: "the address has to start with https://, unless whoever runs the server lists it" }
+        }
+        temper_remote.stream_http(request, mut poller, { part =>
+            match part {
+                .Head { status, headers } => { has_begun = true; tell(.Part { id, bytes: head_of(status, headers) }) },
+                .Body { bytes } => tell(.Part { id, bytes: chunk_of(bytes) }),
+            }
+        })?
+    }
+    match end {
+        .Ok(()) => .Ok(true),
+        .Err(_) if has_begun => .Ok(false),
+        .Err(temper_remote.HttpError.NotAllowed { reason, .. }) => .Err(coded(403, "address_not_allowed", reason, SEND_HEADER)),
+        .Err(why) => .Err(coded(502, "not_reached", "$why", SEND_HEADER)),
+    }
+}
+
+/// How the answer starts for whoever asked: as it came, without what is about the connection it came on.
+priv fn head_of(status: u64, headers: Vec<temper_remote.Header>) -> Vec<u8> {
+    let out: str = "HTTP/1.1 $status ${phrase(status)}\r\n$SENT_HEADER: true\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n"
+    for h in headers {
+        if ["connection", "keep-alive", "transfer-encoding", "content-length", "trailer", "upgrade", "set-cookie", SENT_HEADER].any({ own => is_header(h.name, own) }) { continue }
+        out.push("${h.name}: ${h.value}\r\n")
+    }
+    std.bytes.of_str("$out\r\n")
+}
+
+priv fn chunk_of(bytes: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    out.push_hex(bytes.len(), 8, .Lower)
+    out.push_str("\r\n")
+    out.push_bytes(bytes)
+    out.push_str("\r\n")
+    out.into_vec()
+}
+
+// ---- The loop's side
+
+/// Close what the workers put what they have done in.
+pub fn hang_up(move done: std.sync.Channel<Finished>) {
+    std.sync.Channel.close_drain(move done) { move one => Finished.drop(move one) }
+}
+
+fn Finished.drop(move f: Finished) {
+    match move f {
+        .Sending { stop, .. } => std.sys.Waker.release(move stop),
+        .Settled { .. } | .Verified { .. } | .Told { .. } | .Judged { .. } | .Part { .. } | .Sent { .. } | .Heard { .. } | .Listening | .Deaf { .. } => (),
+    }
+}
+
+/// Tell the loop. The channel has room for any number, and one that is closed has nobody left to tell.
+priv fn put(done: std.sync.Channel<Finished>, move one: Finished) {
+    match move done.send(move one) { .Ok(_) => (), .Err(.Closed { item }) => Finished.drop(move item), .Err(.Full { item }) => Finished.drop(move item) }
+}
+
+/// What ends the sending of the request `id`.
+priv struct Stop { priv id: u64, priv by: std.sys.Waker }
+
+fn Stop.release(move s: Stop) { let Stop { by, .. } = move s; std.sys.Waker.release(move by) }
+
+fn Server.waits_for(s: Server, id: u64) -> Option<u64> { s.conns.find_index({ c => c.waiting is .Some(.Sending { id: its }) && its == id }) }
+
+/// A worker has begun on it. Whoever asked may be gone already.
+fn Server.sends(mut s: Server, id: u64, move stop: std.sys.Waker) {
+    if s.waits_for(id).is_none() { stop.wake() }
+    s.stops.push(Stop { id, by: stop })
+}
+
+/// Whoever asked is gone.
+fn Server.stop_sending(mut s: Server, id: u64) {
+    s.backlog.drop_send(id)
+    if s.stops.find_index({ one => one.id == id }) is .Some(i) { s.stops[i].by.wake() }
+}
+
+fn Server.pass_on(mut s: Server, id: u64, bytes: Vec<u8>) {
+    if s.waits_for(id) is .Some(i) { s.conns[i].sending.push_bytes(bytes) }
+}
+
+fn Server.end_sending(mut s: Server, id: u64, end: Result<bool, Answer>) {
+    if s.stops.find_index({ one => one.id == id }) is .Some(at) { if s.stops.try_remove(at) is .Some(one) { Stop.release(move one) } }
+    let .Some(i) = s.waits_for(id) else { return }
+    s.conns[i].waiting = .None
+    match end {
+        .Err(answer) => s.reply(i, answer, false),
+        // An answer that broke off ends without its last chunk, so nobody takes it for a whole one.
+        .Ok(whole) => { if whole { s.conns[i].sending.push_str("0\r\n\r\n") }; s.conns[i].last = true },
+    }
+}

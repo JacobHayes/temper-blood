@@ -32,6 +32,15 @@ pub const BODY_MAX: u64 = 1_048_576
 /// page an automaton shows may be as long.
 pub const FILE_MAX: u64 = 8_388_608
 
+/// The most a request may have that the node sends on: a question to a service with the files that belong to it.
+pub const SEND_MAX: u64 = 33_554_432
+
+/// Whether the path is where an automaton has a request sent on.
+priv fn is_send_path(plain: str) -> bool {
+    let parts = plain.split("/")
+    parts.len() >= 4 && parts[parts.len() - 1] == "send" && is_automatons(parts[parts.len() - 3])
+}
+
 /// Whether an automaton is sent to this path, and with it perhaps modules that are built already.
 priv fn takes_modules(path: str) -> bool { ["/automatons", "/apps", "/evolve", "/bundles"].any { end => path.ends_with(end) } }
 
@@ -75,7 +84,7 @@ pub fn parse_request(sent: [u8], longest: Option<u64> = .None) -> Parsed {
     let plain = percent_decode(path) ?? ""
     let is_file = first[0] == "PUT" && plain.ends_with("/$$value") || first[0] == "POST" && (plain.ends_with("/surface") || takes_modules(plain) || is_page_path(plain))
     if is_socket_path(plain) { add_query_token(mut headers, first[1]) }
-    let most = longest ?? if is_file { FILE_MAX } else { BODY_MAX }
+    let most = longest ?? if is_file { FILE_MAX } else if first[0] == "POST" && is_send_path(plain) { SEND_MAX } else { BODY_MAX }
     if size > most { return bad(413, "the body is longer than $most bytes") }
     let used = end + 4 + size
     if sent.len() < used { return .Partial }

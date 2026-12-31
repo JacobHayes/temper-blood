@@ -511,6 +511,7 @@ pub enum AppChangeKind {
     AppRename,
     AppDelete,
     AppWriteVaultKey,
+    AppUseVaultKey,
 }
 
 /// A part of the automaton itself that can be read.

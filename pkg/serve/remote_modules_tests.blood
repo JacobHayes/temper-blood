@@ -203,7 +203,7 @@ priv fn converse(at: str, move edges: Edges, runner: temper_modules.RunnerConfig
     let jobs = std.sync.Channel.unbounded<Order>()
     defer std.sync.Channel.release(move jobs)
     let done = std.sync.Channel.unbounded<Finished>()
-    defer std.sync.Channel.release(move done)
+    defer hang_up(move done)
     let ended = scope {
         let crew = fork { do_jobs(jobs, done, bell, runner) }
         let heard = try say_lines(mut server, jobs, done, client, lines)

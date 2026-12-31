@@ -18,6 +18,8 @@ priv const TELLERS: u64 = 4
 /// Judging an automaton can take seconds of a whole processor. There are two, so that a large one does not hold up a
 /// small one.
 priv const BUILDERS: u64 = 2
+/// Requests that somebody waits for the answer to, which can take minutes to come.
+priv const SENDERS: u64 = 16
 
 /// What a worker is asked to do. It may hold keys, so it has no `Show`.
 pub enum Job {
@@ -28,6 +30,8 @@ pub enum Job {
     Tell { telling: Telling },
     /// Judge what the connection waiting on `id` would deploy, with `prover` if there is one.
     Judge { id: u64, proposal: Proposal, prover: Option<temper_admit.Prover> },
+    /// Send a request, whose answer goes to the connection waiting on `id` as it comes.
+    Send { id: u64, request: temper_remote.HttpRequest },
 }
 
 /// A job, and when its time is up by the clock that only goes forward.
@@ -40,6 +44,12 @@ pub enum Finished {
     /// What came of a notice, for `Engine.told`.
     Told { telling: Telling, why: Option<str> },
     Judged { id: u64, judged: Result<Candidate, Answer> },
+    /// A worker has begun to send for `id`, and `stop` ends that.
+    Sending { id: u64, stop: std.sys.Waker },
+    /// More for the connection waiting on `id`.
+    Part { id: u64, bytes: Vec<u8> },
+    /// The answer has ended, or it broke off once some of it had come (false), or there was none and why.
+    Sent { id: u64, end: Result<bool, Answer> },
     /// What other nodes did, that they are heard from now on, and that they are not any more. These come from `hear_peers`.
     Heard { words: Vec<temper_sqldb.Word> },
     Listening,
@@ -54,7 +64,7 @@ pub bundle Abroad = { Outside, std.sys.Process, std.sys.TlsRoots }
 pub fn do_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, bell: std.sys.Waker, runner: temper_modules.RunnerConfig) needs { Abroad, std.tasks.Tasks } {
     scope {
         let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..CALLERS + RUNNERS + ASKERS + TELLERS + BUILDERS { hands.push_linear(fork { take_jobs(jobs, done, bell, runner) }) }
+        for _ in 0..CALLERS + RUNNERS + ASKERS + TELLERS + BUILDERS + SENDERS { hands.push_linear(fork { take_jobs(jobs, done, bell, runner) }) }
         Vec.drain_with(move hands) { move hand => std.tasks.Task.join_ok(move hand) }
     }
 }
@@ -62,8 +72,13 @@ pub fn do_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, 
 priv fn take_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, bell: std.sys.Waker, runner: temper_modules.RunnerConfig) needs { Abroad, std.tasks.Tasks } {
     loop {
         let order = jobs.recv() catch { std.sync.ChannelClosed => return }
-        // It has room for any number, and it is open until every worker has gone.
-        let _ = done.send(carry_out(runner, order)).is_ok()
+        if order.job is .Send { id, request } {
+            let end = send_on(id, request, { move part => put(done, move part); bell.wake() })
+            put(done, .Sent { id, end })
+            bell.wake()
+            continue
+        }
+        put(done, carry_out(runner, order))
         bell.wake()
     }
 }
@@ -92,6 +107,8 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
         },
         .Judge { id, proposal, prover } => .Judged { id, judged: judge(runner, proposal, prover) },
         .Tell { telling } => .Told { telling: telling.clone(), why: tell_address(telling, left_ms(order.until_ms)) },
+        // `take_jobs` does these, whose answers come in parts.
+        .Send { id, .. } => .Sent { id, end: .Ok(false) },
     }
 }
 
@@ -419,11 +436,11 @@ pub struct Backlog { priv waiting: Vec<Order>, priv busy: Vec<Tag> }
 
 /// Which job a worker has.
 @derive(Eq)
-priv enum Tag { Effect { name: str, share: Share }, Knocked { id: u64 }, Notice { name: str }, Deploy { id: u64 } }
+priv enum Tag { Effect { name: str, share: Share }, Knocked { id: u64 }, Notice { name: str }, Deploy { id: u64 }, Sending { id: u64 } }
 
 /// The workers that do one kind of job.
 @derive(Copy, Eq)
-priv enum Share { Callers, Runners, Askers, Tellers, Builders }
+priv enum Share { Callers, Runners, Askers, Tellers, Builders, Senders }
 
 priv fn Job.tag(j: Job) -> Tag {
     match j {
@@ -432,19 +449,36 @@ priv fn Job.tag(j: Job) -> Tag {
         .Verify { id, .. } => .Knocked { id },
         .Tell { telling } => .Notice { name: telling.name() },
         .Judge { id, .. } => .Deploy { id },
+        .Send { id, .. } => .Sending { id },
     }
 }
+
+/// The job that this is the end of, if it is one's.
+priv fn Finished.ends(f: Finished) -> Option<Tag> {
+    match f {
+        .Settled { app, effect, .. } => .Some(.Effect { name: effect_name(app, effect), share: .Callers }),
+        .Verified { id, .. } => .Some(.Knocked { id }),
+        .Told { telling, .. } => .Some(.Notice { name: telling.name() }),
+        .Judged { id, .. } => .Some(.Deploy { id }),
+        .Sent { id, .. } => .Some(.Sending { id }),
+        _ => .None,
+    }
+}
+
+/// Whether both are of the same job. An effect's name says which it is, whatever workers do it.
+priv fn Tag.same_job(t: Tag, other: Tag) -> bool { match (t, other) { (.Effect { name, .. }, .Effect { name: its, .. }) => name == its, _ => t == other } }
 
 priv fn Tag.share(t: Tag) -> Share {
     match t {
         .Effect { share, .. } => share,
         .Notice { .. } => .Tellers,
         .Deploy { .. } => .Builders,
+        .Sending { .. } => .Senders,
         .Knocked { .. } => .Runners,
     }
 }
 
-priv fn Share.size(s: Share) -> u64 { match s { .Callers => CALLERS, .Runners => RUNNERS, .Askers => ASKERS, .Tellers => TELLERS, .Builders => BUILDERS } }
+priv fn Share.size(s: Share) -> u64 { match s { .Callers => CALLERS, .Runners => RUNNERS, .Askers => ASKERS, .Tellers => TELLERS, .Builders => BUILDERS, .Senders => SENDERS } }
 
 pub fn Backlog.new() -> Backlog { Backlog { waiting: [], busy: [] } }
 
@@ -483,8 +517,12 @@ pub fn Backlog.drop_app(mut b: Backlog, app: temper_sqldb.Address) {
         .Verify { .. } => true,
         .Tell { telling } => telling.app != app,
         .Judge { .. } => true,
+        .Send { .. } => true,
     } }
 }
+
+/// Drop the request `id` if no worker has it yet.
+pub fn Backlog.drop_send(mut b: Backlog, id: u64) { b.waiting.retain { o => !(o.job is .Send { id: its, .. } && its == id) } }
 
 /// Give a job to each worker that is free, first come first served, and hand back the jobs whose time ran out.
 pub fn Backlog.hand_out(mut b: Backlog, jobs: std.sync.Channel<Order>) -> Vec<Order> needs { std.sys.Clock } {
@@ -504,16 +542,8 @@ pub fn Backlog.hand_out(mut b: Backlog, jobs: std.sync.Channel<Order>) -> Vec<Or
 
 /// What the workers have finished.
 pub fn Backlog.collect(mut b: Backlog, finished: std.sync.Channel<Finished>) -> Vec<Finished> {
-    let all: Vec<Finished> = []
-    while finished.try_recv() is .Ok(done) {
-        b.busy.retain { t => match (t, done) {
-            (.Effect { name, .. }, .Settled { app, effect, .. }) => name != effect_name(app, effect),
-            (.Knocked { id }, .Verified { id: its, .. }) => id != its,
-            (.Notice { name }, .Told { telling, .. }) => name != telling.name(),
-            (.Deploy { id }, .Judged { id: its, .. }) => id != its,
-            _ => true,
-        } }
-        all.push(done)
-    }
+    let all = Vec.new_linear<Finished>()
+    let _ = finished.drain(mut all)
+    for i in 0..all.len_linear() { if all[i].ends() is .Some(tag) { b.busy.retain { t => !t.same_job(tag) } } }
     all
 }

@@ -39,7 +39,7 @@ test "whoever asks what automatons there are is held until a tenant of theirs ha
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer std.sync.Channel.release(move done)
+        defer hang_up(move done)
         let roster = fixture("roster")?
         assert server.engine.admit("t1", roster).status == 200
         let first = waits_sent(server, waits_asking(""))?
@@ -96,7 +96,7 @@ test "a request that waits ends with what let its caller in: the record behind a
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer std.sync.Channel.release(move done)
+        defer hang_up(move done)
         let keeper = waits_as("rita", ",\"roles\":[\"owner\",\"keeper\"]")
         for source in [fixture("roster")?, LEAVES, listed_open("waitnotes")?] { assert server.engine.admit("t1", source).status == 200 }
         let asks: Vec<(str, str, str)> = [

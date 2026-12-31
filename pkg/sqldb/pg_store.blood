@@ -277,6 +277,12 @@ pub fn PgAppStore.vault(mut s: PgAppStore, ctx: temper_ir.Ctx) -> Vec<SealedKey>
     server_run<Vec<SealedKey>>(mut s.conn, "BEGIN", { mut c => try run_vault<StoreError>(here, ctx, { q => ask_server(mut c, q)? }) })?
 }
 
+/// Refuse unless `ctx` may have requests sent with the keys.
+pub fn PgAppStore.may_send(mut s: PgAppStore, ctx: temper_ir.Ctx) needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }
+    server_run<()>(mut s.conn, "BEGIN", { mut c => try run_may_send<StoreError>(here, ctx, { q => ask_server(mut c, q)? }) })?
+}
+
 /// Put a sealed key in place of the one at version `at`, or with "" take it away, if `ctx` may.
 pub fn PgAppStore.write_key(mut s: PgAppStore, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx) -> KeyWritten needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }

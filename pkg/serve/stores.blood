@@ -462,6 +462,11 @@ pub fn Stores.vault(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.Ad
     match s.turn(app, a)? { .Some(i) => s.files[i].store.vault(ctx)?, .None => s.lines[0].vault(ctx)? }
 }
 
+/// Refuse unless the caller may have requests sent with the automaton's keys.
+pub fn Stores.may_send(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, ctx: temper_ir.Ctx) needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(app, a)? { .Some(i) => s.files[i].store.may_send(ctx)?, .None => s.lines[0].may_send(ctx)? }
+}
+
 /// Put a sealed key in place of the one at version `at`, or with "" take it away.
 pub fn Stores.write_key(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx) -> temper_sqldb.KeyWritten needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(app, a)? { .Some(i) => s.files[i].store.write_key(handle, at, sealed, ctx)?, .None => s.lines[0].write_key(handle, at, sealed, ctx)? }

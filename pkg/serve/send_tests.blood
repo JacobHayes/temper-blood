@@ -1,0 +1,152 @@
+/// Requests that the node sends with an automaton's keys in them, over real sockets.
+namespace temper_serve
+
+priv const DIALER: str = r#"
+@temper.automaton(name: "dialer", roles: ["owner", "dials"])
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton write_vault_key")
+@temper.statement("permit role(dials) on automaton use_vault_key")
+@temper.statement("permit role(owner) on Note moves [add]")
+pub enum Noted { Kept }
+
+@derive(temper.Entity)
+pub struct Note { pub status: Noted }
+
+@derive(temper.Transitions)
+impl Note {
+    @temper.action
+    pub fn add() -> Note { Note { status: Noted.Kept } }
+}
+"#
+
+priv const DIALS: str = "X-Caller-Role: dials"
+priv const DIAL_KEY: str = "sk-\"dial&5521"
+
+priv fn dialed(caller: str, ask: str, body: str) -> str { sent("POST /tenants/t1/apps/dialer/send", "$caller\r\n$SEND_HEADER: $ask", body) }
+
+/// Another connection to the server.
+priv fn dial_in(s: Server) -> std.os.Fd needs { Outside } fails { std.sys.IoError } {
+    let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(s.port()?), .None)?
+    errdefer std.sys.Net.close_quiet(move client)
+    std.sys.Net.set_nonblocking(client, true)?
+    client
+}
+
+/// What a request on a connection of its own is answered, up to `want`.
+priv fn dial_once(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, text: str, want: str) -> str needs { Outside } fails { std.sys.IoError } {
+    let client = dial_in(s)?
+    defer std.sys.Net.close_quiet(move client)
+    send_text(client, text)?
+    hear(mut s, jobs, done, client, want)?
+}
+
+priv fn dial_server(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd, list: str) -> Vec<str> needs { Outside } fails { std.sys.IoError } {
+    let heard: Vec<str> = []
+    let port = std.sys.Net.local_port(listener)?
+    let at = "http://127.0.0.1:$port"
+    let _ = dial_once(mut s, jobs, done, sent("POST /tenants/t1/apps", OWNER, DIALER), "}\n")?
+    for (key, pin) in [("mine", at.clone()), ("other", "https://other.example.com"), ("loose", "")] {
+        let _ = dial_once(mut s, jobs, done, sent("POST /tenants/t1/apps/dialer/vault/$key", "$OWNER\r\nX-Temper-Vault-Version: 0\r\nX-Temper-Vault-For: $pin", DIAL_KEY), "}\n")?
+    }
+    let ask = "{\"url\":\"$at/v1/ask\",\"headers\":{\"Authorization\":\"Bearer {{mine}}\",\"Content-Type\":\"application/json\"}}"
+    // Nobody reaches this machine until it is listed, and none of these is sent.
+    heard.push(dial_once(mut s, jobs, done, dialed(DIALS, ask, "{}"), "}\n")?)
+    std.sys.write_text(list, "127.0.0.1 t1\n")?
+    for (caller, text) in [(OWNER, ask.clone()), (DIALS, ask.replace("{{mine}}", "{{other}}")), (DIALS, ask.replace("{{mine}}", "{{loose}}")), (DIALS, ask.replace("{{mine}}", "{{none}}")), ("$DIALS\r\nX-Caller-Agent: bot", ask.replace("$at/", "http://127.0.0.1:1/"))] {
+        heard.push(dial_once(mut s, jobs, done, dialed(caller, text, "{}"), "}\n")?)
+    }
+
+    // An answer is passed on while it comes.
+    heard.append_cloned(play_call(mut s, jobs, done, listener, dialed(DIALS, ask, "say {{mine}}"), "}}", [("HTTP/1.1 429 Slow\r\nX-Said: yes\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n", "first\r\n"), ("4\r\nlast\r\n0\r\n\r\n", "0\r\n\r\n")])?)
+    // With `fill_body` the key is written as the body's kind has it. One that breaks off does not end as a whole one.
+    let token = dialed(DIALS, "{\"url\":\"$at/token\",\"fill_body\":true,\"headers\":{\"Content-Type\":\"application/x-www-form-urlencoded\"}}", "a=1&token={{mine}}&end")
+    heard.append_cloned(play_call(mut s, jobs, done, listener, token, "&end", [("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\nhalf", "0\r\n\r\n")])?)
+    heard.append_cloned(play_call(mut s, jobs, done, listener, dialed(DIALS, ask, "{}"), "{}", [("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n", "half\r\n"), ("no size\r\n", "never")])?.slice(1, 3))
+    heard.push(hang_up_on(mut s, jobs, done, listener, dialed(DIALS, ask, "{}"))?)
+    for _ in 0..20 { s.turn(jobs, done, 1)? }
+    heard
+}
+
+/// Play the service: what it was asked, up to `end`, and for each thing it then says what the client has heard, up to a word.
+priv fn play_call(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd, text: str, end: str, says: Vec<(str, str)>) -> Vec<str> needs { Outside } fails { std.sys.IoError } {
+    let client = dial_in(s)?
+    defer std.sys.Net.close_quiet(move client)
+    send_text(client, text)?
+    let service = answer_call(mut s, jobs, done, listener)?
+    defer std.sys.Net.close_quiet(move service)
+    let heard = [hear(mut s, jobs, done, service, end)?]
+    for (says_it, want) in says {
+        send_text(service, says_it)?
+        heard.push(hear(mut s, jobs, done, client, want)?)
+    }
+    heard
+}
+
+/// Whoever hangs up ends it, though the service says nothing.
+priv fn hang_up_on(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd, text: str) -> str needs { Outside } fails { std.sys.IoError } {
+    let client = dial_in(s)?
+    let service = {
+        errdefer std.sys.Net.close_quiet(move client)
+        send_text(client, text)?
+        answer_call(mut s, jobs, done, listener)?
+    }
+    std.sys.Net.close_quiet(move client)
+    defer std.sys.Net.close_quiet(move service)
+    let from = elapsed_ms()
+    let _ = hear(mut s, jobs, done, service, "never")?
+    if elapsed_ms() - from < 5_000 { "ended" } else { "went on" }
+}
+
+/// The connection that the server's worker makes to the service.
+priv fn answer_call(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd) -> std.os.Fd needs { Outside } fails { std.sys.IoError } {
+    let service = loop {
+        s.turn(jobs, done, 1)?
+        break std.sys.Net.accept_nonblocking(listener) catch { e => { if would_block(e) { continue } else { fail e } } }
+    }
+    errdefer std.sys.Net.close_quiet(move service)
+    std.sys.Net.set_nonblocking(service, true)?
+    service
+}
+
+test "a request is sent with a key that its sender never has, where the key may go alone, and its answer is passed on as it comes" {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-send")?
+        defer std.r#test.TempDir.close(move dir)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let list = "${dir.path()}/allow"
+        std.sys.write_text(list, "")?
+        let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges { outbound_allow: list.clone(), ..sealed_edges() })?
+        let server = Server.open(move engine, 0)?
+        defer Server.close(move server)
+        let bell = server.bell()?
+        defer std.sys.Waker.release(move bell)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer hang_up(move done)
+        let ended = scope {
+            let crew = fork { do_jobs(jobs, done, bell, temper_modules.RunnerConfig.Disabled) }
+            let heard = try dial_server(mut server, jobs, done, listener, list)
+            jobs.close()
+            std.tasks.Task.join_ok(move crew)
+            heard
+        }
+        let heard = ended?
+        assert has(heard[0], ["HTTP/1.1 403 ", "\"code\":\"address_not_allowed\""])
+        assert has(heard[1], ["HTTP/1.1 403 "])
+        for i in 2..5 { assert has(heard[i], ["HTTP/1.1 422 ", "\"code\":\"no_such_key\""]) }
+        assert has(heard[5], ["HTTP/1.1 422 "])
+        assert has(heard[6], ["POST /v1/ask HTTP/1.1\r\n", "Authorization: Bearer $DIAL_KEY\r\n", "say {{mine}}"])
+        assert has(heard[7], ["HTTP/1.1 429 ", "$SENT_HEADER: true\r\n", "X-Said: yes\r\n", "5\r\nfirst\r\n"])
+        assert has(heard[8], ["4\r\nlast\r\n"])
+        assert has(heard[9], ["token=sk-%22dial%265521&end"])
+        assert has(heard[10], ["4\r\nhalf\r\n0\r\n\r\n"])
+        assert has(heard[11], ["4\r\nhalf\r\n"]) && !heard[12].contains("0\r\n\r\n")
+        assert heard[13] == "ended"
+        for i in 0..heard.len() { assert i == 6 || i == 9 || !heard[i].contains("5521") }
+        assert server.backlog.is_empty() && server.stops.len() == 0
+    }
+}

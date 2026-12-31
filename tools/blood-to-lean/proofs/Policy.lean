@@ -98,6 +98,7 @@ inductive temper_ir.AppChangeKind where
   | AppRename
   | AppDelete
   | AppWriteVaultKey
+  | AppUseVaultKey
 deriving DecidableEq
 
 -- pkg/ir/ir.blood:340
