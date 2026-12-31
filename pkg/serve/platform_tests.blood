@@ -190,8 +190,9 @@ test "a bundle is one file or many in frames, and its hash is of every byte" {
     assert bundle_digest(bytes("abc")) == std.enc.hex_str(std.crypto.sha256(bytes("\0\0\0\0\0\0\0\u{15}\0\0\0\0\0\0\0\u{3}abc")))
     let one = Bundle.read(bytes("@temper.automaton(\"a\")"))?
     assert one.source == "@temper.automaton(\"a\")" && one.parent.is_none() && one.digest == bundle_digest(bytes("@temper.automaton(\"a\")"))
-    let many = Bundle.read(bytes("3 a.md\nx\ny\n64 parent\n${bundle_digest([1])}\n16 app.blood\n@temper.automaton(\"a\")\n2 wasm/m.blood\nfn\n"))?
-    assert many.source == "@temper.automaton(\"a\")" && many.parent == .Some(bundle_digest([1])) && many.skipped == ["a.md"]
+    let spec = "@temper.automaton(\"a\")"
+    let many = Bundle.read(bytes("3 a.md\nx\ny\n64 parent\n${bundle_digest([1])}\n${spec.len()} app.blood\n$spec\n2 wasm/m.blood\nfn\n"))?
+    assert many.source == spec && many.parent == .Some(bundle_digest([1])) && many.skipped == ["a.md"]
     assert many.modules == [temper_admit.ModuleSource { file: "m.blood", source: "fn" }]
     for (bad, why) in [
         ("4 a.blood\nabc\n", "`a.blood` is not as long"), ("3 a.blood\nabc", "`a.blood` is not as long"), ("3 a.blood\nabc\nrest", "no `<byte length> <path>` line at byte 14"),
