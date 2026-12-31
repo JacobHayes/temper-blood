@@ -2,7 +2,7 @@ namespace temper_admit
 
 // ---- Helpers
 
-/// The cvc5 and the z3 of this machine, where they are usually installed. A test that needs one fails with neither.
+/// The cvc5 and the z3 of this machine, on the PATH or where they are usually installed. A test that needs one fails with neither.
 priv fn solvers() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.test.Asserts } {
     let found: Vec<str> = []
     for name in ["cvc5", "z3"] { if installed(name) is .Some(path) { found.push(path.clone()) } }
@@ -12,8 +12,10 @@ priv fn solvers() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.test.Asserts 
 
 priv fn installed(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
-    for dir in ["$home/opt/solvers", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        if std.sys.Fs.exists("$dir/$name") ?? false { return .Some("$dir/$name") }
+    let dirs = (std.sys.Env.var_non_empty("PATH") ?? "").split(":")
+    for usual in ["$home/opt/solvers", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] { dirs.push(usual.clone()) }
+    for dir in dirs {
+        if !dir.is_empty() && (std.sys.Fs.exists("$dir/$name") ?? false) { return .Some("$dir/$name") }
     }
     .None
 }

@@ -82,6 +82,8 @@ What is left to trust is Carcara, the translation of the automaton into question
 
 It was made with cvc5 1.5.0 (`cvc5-macOS-arm64-static.zip` of its releases) and Carcara 1.2.0 (`cargo install --git https://github.com/ufmg-smite/carcara --tag carcara-1.2.0 carcara`).
 
+The tests of all this need both programs too, and fail without them. On Linux x86_64 `scripts/test-with-solvers.sh [blood test args...]` downloads the two into `bin/solvers` and runs the tests with them.
+
 With `--smt-on-admit` a node asks that solver about each automaton and each new version before it deploys it. The answer says in `unbounded` what was proved of each rule. One that some values break is a 422 with the code `SmtCounterexample` and those values, and it is not deployed. So is one with a proof that Carcara rejects, with the code `SmtProofRejected`. A rule that is proved has a `certificate` there. A node doesn't start with it unless `cvc5` and `carcara` are on the `PATH`, and if they can't be run later on it is a 503. The solver may take any message at any time with any values, also ones that nothing in the automaton sends, so it refuses more than the walk does.
 
 ### Where records are kept
