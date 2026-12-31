@@ -46,12 +46,12 @@ test "a browser that came over TLS is to send its session over nothing else" {
 priv fn parsed_flags(flags: str) -> Result<Config, BadArgs> { try Config.parse("--temper http://127.0.0.1:1 --issuer x --dynamic$flags".split(" ")) }
 
 test "the rules of sessions are read, and need sessions" {
-    let c = parsed_flags(" --sessions --sandbox-pages --own-role system --token-ttl-secs 60 --roles-from system/molten/Forge=members --device-link system/molten/DeviceLink=redeem,who")?
+    let c = parsed_flags(" --sessions --sandbox-pages --own-role system --token-ttl-secs 60 --roles-from system/quicksilver/Forge=members --device-link system/quicksilver/DeviceLink=redeem,who")?
     assert c.sandbox_pages && c.sessions.on && c.sessions.token_secs == 60 && c.sessions.own_role == .Some("system")
-    assert c.sessions.roles == .Some(RolesRule { kind: Kind { app: "system/molten", record: "Forge" }, members: "members" })
-    assert c.sessions.device == .Some(DeviceRule { kind: Kind { app: "system/molten", record: "DeviceLink" }, name: "redeem", who: "who" })
+    assert c.sessions.roles == .Some(RolesRule { kind: Kind { app: "system/quicksilver", record: "Forge" }, members: "members" })
+    assert c.sessions.device == .Some(DeviceRule { kind: Kind { app: "system/quicksilver", record: "DeviceLink" }, name: "redeem", who: "who" })
     assert !parsed_flags("")?.sessions.on
-    for flags in [" --roles-from system/molten/Forge=members", " --device-link system/molten/DeviceLink=redeem,who", " --sessions --roles-from home/molten/Forge=members", " --sessions --device-link molten=redeem,who"] { assert parsed_flags(flags).is_err() }
+    for flags in [" --roles-from system/quicksilver/Forge=members", " --device-link system/quicksilver/DeviceLink=redeem,who", " --sessions --roles-from home/quicksilver/Forge=members", " --sessions --device-link quicksilver=redeem,who"] { assert parsed_flags(flags).is_err() }
 }
 
 // ---- Against a Temper that these tests play
@@ -63,8 +63,8 @@ priv struct RoledTemper { members: str, key_who: str = "null", key_more: str = "
 priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
     match errand {
         .Read { key, .. } => .Seen { snapshot: match "${key.app}/${key.record}/${key.id}" {
-            "system/molten/Forge/home" => Snapshot { position: 1, body: "{\"fields\":{\"members\":${t.members}}}" },
-            "system/molten/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
+            "system/quicksilver/Forge/home" => Snapshot { position: 1, body: "{\"fields\":{\"members\":${t.members}}}" },
+            "system/quicksilver/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
             _ => Snapshot { position: 0, body: "null" },
         } },
         .Pass { path, .. } => .Passed { status: if path is "/tenants/home/automatons/chores/tdata/Task" | "/tenants/home/automatons/chores/surfaces" | "/tenants/home/search?q=boat&top=5" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
@@ -72,9 +72,9 @@ priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
     }
 }
 
-/// A gateway that gives roles by the records of `molten`, and listens on a port of its own.
+/// A gateway that gives roles by the records of `quicksilver`, and listens on a port of its own.
 priv fn roled_gateway(more: str) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
-    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --dynamic --listen 127.0.0.1:0 --sessions --roles-from system/molten/Forge=members$more".split(" "))?, issuer()?)?
+    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --dynamic --listen 127.0.0.1:0 --sessions --roles-from system/quicksilver/Forge=members$more".split(" "))?, issuer()?)?
 }
 
 /// What a connection has been sent, and the code it was closed with if it was a socket that was closed.
@@ -184,7 +184,7 @@ test "a guest gets a token for an automaton that Temper has for them, and none o
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         // An automaton that Temper shows no guest, a tenant that is not there, one of the install's own, and a name at this gateway alone.
-        for (path, status) in [("/tenants/home/apps/chores", "200"), ("/apps/chores", "200"), ("/tenants/home/apps/diary", "404"), ("/tenants/nowhere/apps/chores", "404"), ("/tenants/system/apps/molten", "404"), ("/apps/nobody", "404")] {
+        for (path, status) in [("/tenants/home/apps/chores", "200"), ("/apps/chores", "200"), ("/tenants/home/apps/diary", "404"), ("/tenants/nowhere/apps/chores", "404"), ("/tenants/system/apps/quicksilver", "404"), ("/apps/nobody", "404")] {
             let asking = roled_call(g, "POST $path/auth/guest HTTP/1.1\r\nHost: gateway\r\nContent-Length: 2\r\n\r\n{}")?
             defer std.sys.Net.close_quiet(move asking)
             let said = roled_turns(mut g, t, orders, done, asking, "}", 5_000)?.text
@@ -288,7 +288,7 @@ priv fn roled_key_in(answer: str) -> str {
 
 test "a person's key is a token that Temper takes from their agent, for as long as the key's record names them" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-ttl-secs 5000")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who --agent-key-ttl-secs 5000")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"],[\"p-2\",\"viewer\"]]", key_who: "\"p-1\"" }
         let orders = std.sync.Channel.unbounded<Order>()
@@ -305,7 +305,7 @@ test "a person's key is a token that Temper takes from their agent, for as long 
         // Temper takes it: it names the agent, the record that stands behind it and its automatons, and no role.
         assert issuer()?.verify(key, now) == .Some("p-1")
         let says = claims_of(key)
-        for said in ["\"agent\":\"helper\"", "\"delegation\":\"k1\"", "\"delegation_in\":\"system/molten/AgentKey/k1.who\"", "\"only_automatons\":[\"chores\"]"] { std.test.assert_eq("$said in $says", says.contains(said), true) }
+        for said in ["\"agent\":\"helper\"", "\"delegation\":\"k1\"", "\"delegation_in\":\"system/quicksilver/AgentKey/k1.who\"", "\"only_automatons\":[\"chores\"]"] { std.test.assert_eq("$said in $says", says.contains(said), true) }
         // What kind of agent it is, is not taken on its person's word: a policy may let a kind do more than them.
         assert !says.contains("\"roles\"") && !says.contains("agent_kind")
         // The gateway asks nothing when it is used, whoever the record names by then.
@@ -316,7 +316,7 @@ test "a person's key is a token that Temper takes from their agent, for as long 
 
 test "a key for some automatons may name one that the install has for everyone, and none of another tenant" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
         let orders = std.sync.Channel.unbounded<Order>()
@@ -345,7 +345,7 @@ priv fn roled_renew(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Ord
 
 test "an agent gets its next key with the one it has, for as long as the key's record stands" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-wide wide,approved_by --agent-key-ttl-secs 5000")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who --agent-key-wide wide,approved_by --agent-key-ttl-secs 5000")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"", key_more: ",\"wide\":true,\"approved_by\":\"p-9\"" }
         let orders = std.sync.Channel.unbounded<Order>()
@@ -394,7 +394,7 @@ test "the next key says the role of now, and only a kind of agent that the gatew
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
         for (kinds, kind) in [(" --agent-key-kinds builder", "\"builder\""), (" --agent-key-kinds tester", ""), ("", "")] {
-            let g = roled_gateway(" --agent-key system/molten/AgentKey=who$kinds")?
+            let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who$kinds")?
             defer Gateway.close(move g)
             // It was given while its person was an editor, and builders were a kind that a key may name.
             let old = issuer()?.sign_for("p-1", "records", [("tenant", "\"home\""), ("agent", "\"helper\""), ("role", "\"editor\""), ("delegation", "\"k1\""), ("only_automatons", "[\"chores\"]"), ("agent_kind", "\"builder\"")], wall_ms() / 1_000, 600)
@@ -416,7 +416,7 @@ priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Or
 
 test "a key is given only for the tenant that its record names, where the gateway is told which field says so" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who,forge --agent-key-wide wide,approved_by")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who,forge --agent-key-wide wide,approved_by")?
         defer Gateway.close(move g)
         let approved = ",\"wide\":true,\"approved_by\":\"p-9\""
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
@@ -457,7 +457,7 @@ test "whatever comes from Temper is sent as a page of no address, by each path t
 
 test "a key may be left for a code, which fetches it once and holds nothing itself" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
         let orders = std.sync.Channel.unbounded<Order>()
@@ -482,7 +482,7 @@ test "a key may be left for a code, which fetches it once and holds nothing itse
 
 test "a key for the whole tenant is given only once its record says that somebody approved it, and is held to its tenant alone" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who --agent-key-wide wide,approved_by")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who --agent-key-wide wide,approved_by")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"" }
         let orders = std.sync.Channel.unbounded<Order>()
@@ -497,7 +497,7 @@ test "a key for the whole tenant is given only once its record says that somebod
         }
         t.key_more = ",\"wide\":true,\"approved_by\":\"p-9\""
         let says = claims_of(roled_key_in(roled_key(mut g, t, orders, done, "p-1", "")?))
-        for said in ["\"tenant\":\"home\"", "\"delegation_in\":\"system/molten/AgentKey/k1.who\""] { std.test.assert_eq("$said in $says", says.contains(said), true) }
+        for said in ["\"tenant\":\"home\"", "\"delegation_in\":\"system/quicksilver/AgentKey/k1.who\""] { std.test.assert_eq("$said in $says", says.contains(said), true) }
         assert !says.contains("only_automatons")
         // A key for some automatons is as it was.
         assert claims_of(roled_key_in(roled_key(mut g, t, orders, done, "p-1", "[\"chores\"]")?)).contains("\"only_automatons\":[\"chores\"]")
@@ -506,7 +506,7 @@ test "a key for the whole tenant is given only once its record says that somebod
 
 test "a key for the whole tenant is asked of a gateway that gives none as a key that says too little" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --agent-key system/molten/AgentKey=who")?
+        let g = roled_gateway(" --agent-key system/quicksilver/AgentKey=who")?
         defer Gateway.close(move g)
         let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-1\"", key_more: ",\"wide\":true,\"approved_by\":\"p-9\"" }
         let orders = std.sync.Channel.unbounded<Order>()

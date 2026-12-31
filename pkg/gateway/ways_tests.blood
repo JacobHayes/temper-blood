@@ -52,9 +52,9 @@ test "settings that say nothing turn nothing on" {
 }
 
 test "the flag names the record, and the one with the settings" {
-    let c = parsed_flags(" --sessions --ways-in system/molten/WayIn=Install/main")?
-    assert c.sessions.ways == .Some(WaysRule { kind: Kind { app: "system/molten", record: "WayIn" }, settings: "Install", settings_id: "main" })
-    for flags in [" --ways-in system/molten/WayIn=Install/main", " --sessions --ways-in home/molten/WayIn=Install/main", " --sessions --ways-in system/molten/WayIn=Install", " --sessions --ways-in system/molten/WayIn=Install/"] { assert parsed_flags(flags).is_err() }
+    let c = parsed_flags(" --sessions --ways-in system/quicksilver/WayIn=Install/main")?
+    assert c.sessions.ways == .Some(WaysRule { kind: Kind { app: "system/quicksilver", record: "WayIn" }, settings: "Install", settings_id: "main" })
+    for flags in [" --ways-in system/quicksilver/WayIn=Install/main", " --sessions --ways-in home/quicksilver/WayIn=Install/main", " --sessions --ways-in system/quicksilver/WayIn=Install", " --sessions --ways-in system/quicksilver/WayIn=Install/"] { assert parsed_flags(flags).is_err() }
 }
 
 // ---- Against a Temper on a port of this machine
@@ -72,7 +72,7 @@ priv fn KeptWay.fields(w: KeptWay) -> str {
 
 /// Its answer to a request, as a status and a body.
 priv fn WaySite.answer(mut s: WaySite, line: str, body: str) -> (u64, str) {
-    let home = "/tenants/system/automatons/molten"
+    let home = "/tenants/system/automatons/quicksilver"
     if line.starts_with("GET $home/openapi.json ") {
         let names = ["who", "provider", "subject", "title", "key", "host", "proxies", "direct", "owners"]
         let all = std.text.join([ "\"$name\":{}" for name in names ], ",")
@@ -134,7 +134,7 @@ priv fn ways_found(settings: str, ways: Vec<KeptWay>, asks: Vec<(Whence, WayAsk)
     defer { let _ = std.sync.Mutex.into_inner(move shapes) }
     let site = std.sync.Mutex.new(WaySite { settings: settings.clone(), ways: ways.clone() })
     defer { let _ = std.sync.Mutex.into_inner(move site) }
-    let rule = WaysRule { kind: Kind { app: "system/molten", record: "WayIn" }, settings: "Install", settings_id: "main" }
+    let rule = WaysRule { kind: Kind { app: "system/quicksilver", record: "WayIn" }, settings: "Install", settings_id: "main" }
     scope {
         let temper = fork { way_site(listener, site, stop) }
         let ends: Vec<WayEnd> = []
@@ -250,7 +250,7 @@ test "Tailscale's own program is asked over its socket" {
 
 test "a browser is told how it signed in for as long as it is, and one that signed out is not signed in unasked" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = roled_gateway(" --ways-in system/molten/WayIn=Install/main")?
+        let g = roled_gateway(" --ways-in system/quicksilver/WayIn=Install/main")?
         defer Gateway.close(move g)
         let orders = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move orders)
