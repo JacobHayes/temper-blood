@@ -9,6 +9,7 @@
 //   and a rewrite that needs them to be something can't be proved.
 // - `:list` stands for any number of arguments of `and`, `or` or `+`. Here it is what those come to, which is any
 //   value. That is only so while it stays under one operator, which is checked.
+// - `@N0` and `@N1` are Int or Real, in any mix. Here they are one type with a total order, since each Int is a Real.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -36,7 +37,9 @@ function read(text) {
   return stack[0]
 }
 
-const SORTS = { Int: 'Int', Bool: 'Prop', '@T': 'α' }
+const SORTS = { Int: 'Int', Bool: 'Prop', '@T': 'α', '@N0': 'ν', '@N1': 'ν' }
+/** What a type that a rule is about stands for. */
+const TYPES = { '@T': ['{α : Type}'], '@N0': ['{ν : Type} [LE ν] [LT ν] [Std.LawfulOrderLT ν] [Std.IsLinearOrder ν]'], '@N1': [] }
 const INFIX = { '=': '=', and: '∧', or: '∨', '=>': '→', '+': '+', '-': '-', '*': '*', '<': '<', '<=': '≤', '>': '>', '>=': '≥' }
 
 function term(t, lists, under = '') {
@@ -52,6 +55,7 @@ function term(t, lists, under = '') {
   const said = rest.map(a => term(a, lists, op))
   if (op === 'not' && said.length === 1) return `(¬ ${said[0]})`
   if (op === '-' && said.length === 1) return `(- ${said[0]})`
+  if (op === 'abs' && said.length === 1) return `(if ${said[0]} ≥ 0 then ${said[0]} else (- ${said[0]}))`
   if (op === 'ite' && said.length === 3) return `(if ${said[0]} then ${said[1]} else ${said[2]})`
   if (op === 'div' && said.length === 2) return `(sdiv z ${said[0]} ${said[1]})`
   if (op === 'mod' && said.length === 2) return `(smod w ${said[0]} ${said[1]})`
@@ -69,7 +73,7 @@ for (const rule of read(source)) {
   const lists = new Map()
   const binders = []
   for (const [p, sort, ...marks] of params) {
-    if (sort === 'Type') { binders.push('{α : Type}'); continue }
+    if (sort === 'Type') { binders.push(...TYPES[p]); continue }
     if (!SORTS[sort] || marks.some(m => m !== ':list')) throw new Error(`${name}: what is ${p}?`)
     if (marks.length) lists.set(p, new Set())
     binders.push(`(${p} : ${SORTS[sort]})`)

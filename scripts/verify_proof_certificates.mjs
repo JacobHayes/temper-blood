@@ -61,7 +61,7 @@ for (const [n, file] of files.entries()) {
     const lines = sums.trim().split('\n').map(l => l.split('  '))
     const whole = sha256(sums) === certificate && lines.every(([sum, name]) => sha256(readFileSync(join(at, name))) === sum) && lines.length === 1 + 2 * moves
     const proofs = lines.map(l => l[1]).filter(name => name.endsWith('.alethe'))
-    const verdicts = proofs.map(name => spawnSync(carcara, ['check', '--rare-file', join(kept, 'rules.eo'), join(at, name), join(at, name.replace('.alethe', '.smt2'))], { encoding: 'utf8' }).stdout.trim())
+    const verdicts = proofs.map(name => spawnSync(carcara, ['check', '--allow-int-real-subtyping', '--rare-file', join(kept, 'rules.eo'), join(at, name), join(at, name.replace('.alethe', '.smt2'))], { encoding: 'utf8' }).stdout.trim())
     check(whole && verdicts.every(v => v === 'valid') && again.includes(certificate), `${rule.padEnd(24)} ${moves} moves | ${solver} ${solveMs} ms | ${checker} ${checkMs} ms | ${certificate.slice(0, 16)}… is its files' digest, and the same the next time`)
   }
 }

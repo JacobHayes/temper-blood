@@ -4,6 +4,7 @@ namespace temper_admit
 /// wrong would let a wrong proof through. `scripts/prove_rules.mjs` has Lean prove every one of them from this text.
 ///
 /// They are cvc5's own (`proofs/alethe/rewrites.eo` in cvc5 1.5.0), for the types that `smt_encode.blood` writes.
+/// A proof also adds up fractions of numbers, so three of them take a real too: `@N0` and `@N1` are Int or Real.
 /// Left out are those that hold only where `x / 0` is 0, such as `mod-elim`: SMT-LIB lets it be anything.
 /// A proof that uses a rewrite that is not here proves nothing.
 priv const PROOF_RULES: str = r#"
@@ -29,10 +30,10 @@ priv const PROOF_RULES: str = r#"
   :premises ((= (< s1 0) true))
   :args (t1 s1)
   :conclusion (= (mod t1 s1) (mod t1 (- s1))))
-(declare-rare-rule arith-elim-gt ((t1 Int) (s1 Int))
+(declare-rare-rule arith-elim-gt ((@N0 Type) (@N1 Type) (t1 @N0) (s1 @N1))
   :args (t1 s1)
   :conclusion (= (> t1 s1) (not (>= s1 t1))))
-(declare-rare-rule arith-elim-lt ((t1 Int) (s1 Int))
+(declare-rare-rule arith-elim-lt ((@N0 Type) (@N1 Type) (t1 @N0) (s1 @N1))
   :args (t1 s1)
   :conclusion (= (< t1 s1) (not (>= t1 s1))))
 (declare-rare-rule arith-elim-int-gt ((t1 Int) (s1 Int))
@@ -41,7 +42,7 @@ priv const PROOF_RULES: str = r#"
 (declare-rare-rule arith-elim-int-lt ((t1 Int) (s1 Int))
   :args (t1 s1)
   :conclusion (= (< t1 s1) (>= s1 (+ t1 1))))
-(declare-rare-rule arith-elim-leq ((t1 Int) (s1 Int))
+(declare-rare-rule arith-elim-leq ((@N0 Type) (@N1 Type) (t1 @N0) (s1 @N1))
   :args (t1 s1)
   :conclusion (= (<= t1 s1) (>= s1 t1)))
 (declare-rare-rule arith-leq-norm ((t1 Int) (s1 Int))
@@ -60,6 +61,12 @@ priv const PROOF_RULES: str = r#"
   :premises ((= (= c1 0) false))
   :args (c1 ts1 r1 ss1)
   :conclusion (= (mod (+ ts1 (mod r1 c1) ss1) c1) (mod (+ ts1 r1 ss1) c1)))
+(declare-rare-rule arith-abs-eq ((x1 Int) (y1 Int))
+  :args (x1 y1)
+  :conclusion (= (= (abs x1) (abs y1)) (or (= x1 y1) (= x1 (- y1)))))
+(declare-rare-rule arith-abs-int-gt ((x1 Int) (y1 Int))
+  :args (x1 y1)
+  :conclusion (= (> (abs x1) (abs y1)) (ite (>= x1 0) (ite (>= y1 0) (> x1 y1) (> x1 (- y1))) (ite (>= y1 0) (> (- x1) y1) (> (- x1) (- y1))))))
 (declare-rare-rule arith-geq-ite-lift ((C1 Bool) (t1 Int) (s1 Int) (r1 Int))
   :args (C1 t1 s1 r1)
   :conclusion (= (>= (ite C1 t1 s1) r1) (ite C1 (>= t1 r1) (>= s1 r1))))

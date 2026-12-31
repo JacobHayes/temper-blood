@@ -559,6 +559,21 @@ priv fn Script.short(mut s: Script, sort: Sort, move value: str) -> str {
     name
 }
 
+/// Names for the quotient and the rest of `x` by `y`, cut off towards zero as the server does it. Where `y` isn't zero
+/// there is one such pair and always one, so saying this rules nothing out. Where it is, they can be anything.
+///
+/// The solver's own `div` won't do. It can be anything too where `y` is zero, and cvc5 has a function of its own for
+/// what it is then, `int_div_by_zero`, which a proof in the Alethe format can't name. That is so whatever keeps `y` from
+/// being zero.
+priv fn Script.divide(mut s: Script, x: str, y: str) -> (str, str) {
+    let (quotient, rest) = ("quotient.${s.named}", "rest.${s.named}")
+    s.named = s.named + 1
+    let size = "(ite (<= 0 $y) $y (- $y))"
+    s.text.push("(declare-const $quotient Int)\n(declare-const $rest Int)\n")
+    s.assert("(=> (not (= $y 0)) (and (= $x (+ (* $y $quotient) $rest)) (ite (<= 0 $x) (<= 0 $rest) (<= $rest 0)) (< (- $rest) $size) (< $rest $size)))")
+    (quotient, rest)
+}
+
 const CAUSES: [str; 5] = ["ByRequest", "ByTimer", "ByIntent", "ByMessage", "ByEffectAnswer"]
 const CALLERS: [str; 7] = ["Person", "Agent", "App", "Platform", "Hook", "Anonymous", "Guest"]
 
@@ -789,7 +804,7 @@ priv fn encode_expr(
     parts.sort_by { a, b => a.index().cmp(b.index()) }
     let done = Map.new<temper_ir.ExprId, Term>()
     for at in parts {
-        let t = encode_node(app, rec, scope, app.exprs.node(at), done)?
+        let t = encode_node(app, rec, scope, app.exprs.node(at), done, mut s)?
         t.some = s.short(.Bool, t.some.clone())
         t.ok = s.short(.Bool, t.ok.clone())
         if t.kind.sort() is .Some(sort) { t.val = s.short(sort, t.val.clone()) }
@@ -803,7 +818,7 @@ priv fn term_of(done: Map<temper_ir.ExprId, Term>, id: temper_ir.ExprId) -> view
 }
 
 priv fn encode_node(
-    app: temper_ir.AppIr, rec: temper_ir.RecordIr, scope: Scope, node: temper_ir.ExprNode, done: Map<temper_ir.ExprId, Term>,
+    app: temper_ir.AppIr, rec: temper_ir.RecordIr, scope: Scope, node: temper_ir.ExprNode, done: Map<temper_ir.ExprId, Term>, mut s: Script,
 ) -> Term fails { SmtEncodeError } {
     match node {
         .Lit(v) => literal(rec, v)?,
@@ -832,7 +847,7 @@ priv fn encode_node(
             plain(.Bool, "(and (= ctx_who 1) (= ctx_agent_kind ${str_text(kind)?}))")
         },
         .Unary { op, arg } => encode_unary(op, term_of(done, arg)?)?,
-        .Binary { op, left, right } => encode_binary(op, term_of(done, left)?, term_of(done, right)?)?,
+        .Binary { op, left, right } => encode_binary(op, term_of(done, left)?, term_of(done, right)?, mut s)?,
         .If { cond, then_e, else_e } => encode_if(term_of(done, cond)?, term_of(done, then_e)?, term_of(done, else_e)?)?,
         .OrElse { opt, fallback } => encode_or_else(term_of(done, opt)?, term_of(done, fallback)?)?,
         .CollLen(coll) => {
@@ -936,7 +951,7 @@ priv fn encode_unary(op: temper_ir.UnaryOp, t: Term) -> Term fails { SmtEncodeEr
     }
 }
 
-priv fn encode_binary(op: temper_ir.BinaryOp, a: Term, b: Term) -> Term fails { SmtEncodeError } {
+priv fn encode_binary(op: temper_ir.BinaryOp, a: Term, b: Term, mut s: Script) -> Term fails { SmtEncodeError } {
     let ok = both(a.ok, b.ok)
     let made = match op {
         // The right side is only read where the left doesn't decide, so only there must it have a value.
@@ -965,10 +980,8 @@ priv fn encode_binary(op: temper_ir.BinaryOp, a: Term, b: Term) -> Term fails { 
             let x = int_val(a)?
             let y = int_val(b)?
             ok = both(ok, "(not (= $y 0))")
-            // The server cuts a quotient off towards zero. The solver's own keeps the remainder from
-            // going below zero, which is the same thing only while `x` isn't negative.
-            let word = if op is .Div { "div" } else { "mod" }
-            plain(.Int, "(ite (<= 0 $x) ($word $x $y) (- ($word (- $x) $y)))")
+            let (quotient, rest) = s.divide(x, y)
+            plain(.Int, if op is .Div { quotient } else { rest })
         },
     }
     made.ok = ok

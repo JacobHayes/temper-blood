@@ -107,7 +107,8 @@ priv fn check_proof(mut b: Binder, q: SmtObligation, proof: str) -> Checked need
         put_file("${b.dir}/$file.$ending", text)?
         b.sums.push(sum_line("$file.$ending", text))
     }
-    carcara.args = ["check", "--rare-file", "${b.dir}/../$RULES_FILE", "${b.dir}/$file.alethe", "${b.dir}/$file.smt2"]
+    // cvc5 adds halves of whole numbers to whole numbers, as in `x + -1/2 * y`, without saying that `x` is then a real.
+    carcara.args = ["check", "--allow-int-real-subtyping", "--rare-file", "${b.dir}/../$RULES_FILE", "${b.dir}/$file.alethe", "${b.dir}/$file.smt2"]
     let .Some(out) = run_solver(carcara, "")? else { return .Unsure { why: "$name didn't get through the proof in time" } }
     b.check_ms = b.check_ms + out.elapsed_ms
     read_check(name, out)?

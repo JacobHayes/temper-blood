@@ -333,6 +333,26 @@ test "a move that divides by zero is not made, so it breaks nothing" {
     }
 }
 
+test "a rule on a quotient or on what a division leaves is proved, whatever it is divided by" {
+    provide { std.sys.Host } {
+        let rule = "    @temper.invariant(\"A share is small.\")\n    pub fn share_small(self) -> bool {\n        self.share >= LOW && self.share <= HIGH\n    }\n\n    @temper.step_rule(\"An edit is never older"
+        for (low, high, share, want) in [
+            ("0", "100", "100 / parts", "share_small:4"),
+            ("-100", "0", "-100 / parts", "share_small:4"),
+            ("0", "99", "100 / parts", "share_small!edit"),
+            ("0", "100", "100 % parts", "share_small:4"),
+            ("-6", "6", "parts % 7", "share_small:4"),
+            ("0", "5", "parts % 7", "share_small!edit"),
+            // By a field, which only the guard on the input keeps from being zero.
+            ("-100", "100", "self.share / (parts + parts)", "share_small:4"),
+        ] {
+            let ruled = changed(NOTES, "    @temper.step_rule(\"An edit is never older", rule.replace("LOW", low).replace("HIGH", high))
+            let source = changed(ruled, "self.share = 100 / parts", "self.share = $share")
+            for solver in solvers() { std.test.assert_eq("$share in $low..$high", verdicts(rule_proofs(source, solver)).contains(by(solver, want)), true) }
+        }
+    }
+}
+
 // ---- The encoder against `eval_expr`
 
 /// The claim that expression `id`, which reads nothing, is worth to the solver what `eval_expr` makes
