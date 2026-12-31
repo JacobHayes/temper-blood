@@ -1,0 +1,22 @@
+# What the kernel is built and tested with. `mise install` fetches it, and `mise exec -- blood test pkg/admit` runs with it.
+[settings]
+lockfile = true
+
+[tools]
+blood = "0.0.25"
+# The solver and the proof checker that `admit --smt`, `--smt-on-admit` and the tests of pkg/admit and pkg/serve run.
+# Carcara's releases have a program for Linux on x86_64 alone. Elsewhere it is built from the same tag, which takes Rust.
+"github:ufmg-smite/carcara" = { version = "1.2.0", version_prefix = "carcara-", os = ["linux/x64"] }
+"cargo:https://github.com/ufmg-smite/carcara" = { version = "tag:carcara-1.2.0", crate = "carcara", os = ["linux/arm64", "macos"] }
+
+[tools."github:cvc5/cvc5"]
+version = "1.5.0"
+version_prefix = "cvc5-"
+strip_components = 1
+bin_path = "bin"
+
+[tools."github:cvc5/cvc5".platforms]
+linux-x64 = { asset_pattern = "cvc5-Linux-x86_64-static.zip" }
+linux-arm64 = { asset_pattern = "cvc5-Linux-arm64-static.zip" }
+macos-arm64 = { asset_pattern = "cvc5-macOS-arm64-static.zip" }
+macos-x64 = { asset_pattern = "cvc5-macOS-x86_64-static.zip" }

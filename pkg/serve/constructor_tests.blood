@@ -185,7 +185,11 @@ test "an automaton shows several pages, each under a name, beside the one it sho
 
 test "a node that proves first refuses a rule that any values at all break" {
     provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
-        let prover = temper_admit.Prover { solver: find_program(["cvc5"]) ?? "no solver on the PATH", checker: find_program(["carcara"]), scratch: std.sys.temp_dir() }
+        let (.Some(solver), .Some(checker)) = (find_program(["cvc5"]), find_program(["carcara"])) else {
+            std.r#test.fail_msg("cvc5 and carcara have to be on the PATH: run `mise install` in this checkout, which has their versions in mise.toml")
+            return
+        }
+        let prover = temper_admit.Prover { solver, checker: .Some(checker.clone()), scratch: std.sys.temp_dir() }
         let dir = std.r#test.TempDir.with_prefix("temper-smt")?
         defer std.r#test.TempDir.close(move dir)?
         let good = fixture("shows")?

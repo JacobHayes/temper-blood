@@ -22,7 +22,7 @@ What Temper deploys is an **automaton**: record types, their moves, the policy t
 
 ## Quickstart
 
-Needs Blood `v0.0.23` on the `PATH`. The demo also needs `curl`, `python3` and ports 18001, 18002 and 18080.
+Needs Blood `v0.0.25` on the `PATH`, which `mise install` fetches. The demo also needs `curl`, `python3` and ports 18001, 18002 and 18080.
 
 ```sh
 blood build pkg/serve --release -o /tmp/temper-blood
@@ -80,9 +80,7 @@ Unbounded SMT Proved for all values on 9 moves by cvc5 in 101 ms: within_budget.
 
 What is left to trust is Carcara, the translation of the automaton into questions (`pkg/admit/smt_encode.blood`), and that asking about each move is enough. Carcara takes the 74 rewrites of `pkg/admit/proof_rules.blood` for true, so `scripts/prove_rules.mjs` has Lean 4 prove them. A proof with a step that Carcara can't check (it says `holey`), or with another rewrite, proves nothing: the rule is printed as not proved. So is every rule without a `carcara`, and with a `z3` in place of `cvc5`, which gives no proof in that format and only finds what breaks a rule.
 
-It was made with cvc5 1.5.0 (`cvc5-macOS-arm64-static.zip` of its releases) and Carcara 1.2.0 (`cargo install --git https://github.com/ufmg-smite/carcara --tag carcara-1.2.0 carcara`).
-
-The tests of all this need both programs too, and fail without them. On Linux x86_64 `scripts/test-with-solvers.sh [blood test args...]` downloads the two into `bin/solvers` and runs the tests with them.
+Both programs are a prerequisite of the tests, as Blood is: `mise.toml` has the versions (cvc5 1.5.0, Carcara 1.2.0), and `mise install` fetches them. `blood test` then finds them on the `PATH`, in a shell with mise or after `mise exec --`. Without mise, take cvc5 from [its releases](https://github.com/cvc5/cvc5/releases) and build Carcara with `cargo install --git https://github.com/ufmg-smite/carcara --tag carcara-1.2.0 carcara`.
 
 With `--smt-on-admit` a node asks that solver about each automaton and each new version before it deploys it. The answer says in `unbounded` what was proved of each rule. One that some values break is a 422 with the code `SmtCounterexample` and those values, and it is not deployed. So is one with a proof that Carcara rejects, with the code `SmtProofRejected`. A rule that is proved has a `certificate` there. A node doesn't start with it unless `cvc5` and `carcara` are on the `PATH`, and if they can't be run later on it is a 503. The solver may take any message at any time with any values, also ones that nothing in the automaton sends, so it refuses more than the walk does.
 

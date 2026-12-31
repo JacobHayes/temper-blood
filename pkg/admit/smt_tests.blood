@@ -2,36 +2,32 @@ namespace temper_admit
 
 // ---- Helpers
 
-/// The cvc5 and the z3 of this machine, on the PATH or where they are usually installed. A test that needs one fails with neither.
+/// The cvc5 of this machine, and its z3 if it has one.
 priv fn solvers() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.test.Asserts } {
-    let found: Vec<str> = []
-    for name in ["cvc5", "z3"] { if installed(name) is .Some(path) { found.push(path.clone()) } }
-    assert !found.is_empty()
+    let found = [needed("cvc5")]
+    if on_path("z3") is .Some(z3) { found.push(z3.clone()) }
     found
 }
 
-priv fn installed(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let dirs = (std.sys.Env.var_non_empty("PATH") ?? "").split(":")
-    for usual in ["$home/opt/solvers", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] { dirs.push(usual.clone()) }
-    for dir in dirs {
+priv fn on_path(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for dir in (std.sys.Env.var_non_empty("PATH") ?? "").split(":") {
         if !dir.is_empty() && (std.sys.Fs.exists("$dir/$name") ?? false) { return .Some("$dir/$name") }
     }
     .None
 }
 
-/// The cvc5 of this machine, which a test of proofs can't do without.
-priv fn cvc5() -> str needs { std.sys.Env, std.sys.Fs, std.test.Asserts } {
-    let found = installed("cvc5")
-    assert found.is_some()
+/// Where the program `name` is, which a test of proofs can't do without.
+priv fn needed(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.test.Asserts } {
+    let found = on_path(name)
+    if found.is_none() { std.test.fail_msg("$name is not on the PATH: run `mise install` in this checkout, which has the version in mise.toml") }
     found ?? ""
 }
 
-/// `solver` with the Carcara of this machine, which a test of proofs can't do without either.
+priv fn cvc5() -> str needs { std.sys.Env, std.sys.Fs, std.test.Asserts } { needed("cvc5") }
+
+/// `solver` with the Carcara of this machine.
 priv fn prover_of(solver: str) -> Prover needs { std.sys.Env, std.sys.Fs, std.test.Asserts } {
-    let checker = installed("carcara")
-    assert checker.is_some()
-    Prover { solver: solver.clone(), checker, scratch: std.sys.temp_dir() }
+    Prover { solver: solver.clone(), checker: .Some(needed("carcara")), scratch: std.sys.temp_dir() }
 }
 
 /// What `solver` makes of rules that a cvc5 makes `want` of. A z3 breaks the same ones, and proves none.
