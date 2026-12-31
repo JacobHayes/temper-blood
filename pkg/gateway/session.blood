@@ -442,9 +442,13 @@ fn Gateway.key_tenant(mut g: Gateway, conn: u64, keep_alive: bool, key: str, ten
     let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this tenant"), keep_alive); return }
     let now = wall_ms() / 1_000
     let who = g.issuer.verify(key, now) ?? ""
-    if who.is_empty() || role_in(rule, snapshot, who).is_none() { g.reply_to(conn, coded(401, "delegation_ended", "this key's person is not in `$tenant` any more"), keep_alive); return }
+    let role = role_in(rule, snapshot, who) ?? ""
+    if who.is_empty() || role.is_empty() { g.reply_to(conn, coded(401, "delegation_ended", "this key's person is not in `$tenant` any more"), keep_alive); return }
     let secs = g.config.sessions.key_secs
-    let next = g.issuer.sign_for(who, g.config.realm.audience, says_more(key), now, secs)
+    // The next key says what one given now would: the role of now, and no kind of agent that this gateway is told of no more.
+    let kinds = [std.json.encode(kind) for kind in g.config.sessions.key_kinds]
+    let says = [if m.0 == "role" { ("role", std.json.encode(role)) } else { m.clone() } for m in says_more(key) if m.0 != "agent_kind" || kinds.contains(m.1)]
+    let next = g.issuer.sign_for(who, g.config.realm.audience, says, now, secs)
     g.reply_to(conn, Answer.json(200, object([("key", std.json.encode(next)), ("expiresAt", "${(now + secs) * 1_000}")])), keep_alive)
 }
 

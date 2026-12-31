@@ -386,6 +386,26 @@ test "an agent gets its next key with the one it has, for as long as the key's r
     }
 }
 
+test "the next key says the role of now, and only a kind of agent that the gateway is told of still" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = RoledTemper { members: "[[\"p-1\",\"viewer\"]]", key_who: "\"p-1\"" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        for (kinds, kind) in [(" --agent-key-kinds builder", "\"builder\""), (" --agent-key-kinds tester", ""), ("", "")] {
+            let g = roled_gateway(" --agent-key system/molten/AgentKey=who$kinds")?
+            defer Gateway.close(move g)
+            // It was given while its person was an editor, and builders were a kind that a key may name.
+            let old = issuer()?.sign_for("p-1", "records", [("tenant", "\"home\""), ("agent", "\"helper\""), ("role", "\"editor\""), ("delegation", "\"k1\""), ("only_automatons", "[\"chores\"]"), ("agent_kind", "\"builder\"")], wall_ms() / 1_000, 600)
+            let next = roled_key_in(roled_renew(mut g, t, orders, done, old)?)
+            assert !next.is_empty()
+            std.test.assert_eq("with$kinds", says_as(next, "agent_kind"), kind.clone())
+            std.test.assert_eq("the role with$kinds", says_as(next, "role"), "\"viewer\"")
+        }
+    }
+}
+
 /// Bring a code for the key that waits for it.
 priv fn roled_redeem(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, code: str) -> str needs { Loop } fails { std.sys.IoError } {
     let body = "{\"code\":\"$code\"}"
