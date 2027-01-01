@@ -118,10 +118,8 @@ fn Gateway.look(mut g: Gateway) needs { std.sys.Clock } {
     g.live.again = false
     g.live.asked_ms = elapsed_ms()
     let token = g.own_token(wall_ms() / 1_000)
-    let after: Option<str> = if g.held < HELD_MAX { g.live.status.at.clone() } else { .None }
-    let is_held = after.is_some()
-    if is_held { g.held += 1 }
-    g.ask(.Look { token, after }, .Look { is_held })
+    let after: Option<str> = if g.may_hold("") { g.live.status.at.clone() } else { .None }
+    g.ask(.Look { token, after }, .Look)
 }
 
 fn Gateway.look_soon(mut g: Gateway) {
@@ -264,7 +262,7 @@ fn Gateway.serve_hook(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -> bo
     if parts.slice(4, parts.len()).any({ p => decoded(p) is .None | .Some("" | "." | "..") }) { return false }
     g.conns[i].waiting = true
     let path = if r.query.is_empty() { r.path.clone() } else { "${r.path}?${r.query}" }
-    g.ask(.Pass { method: r.method.clone(), path, headers: hook_headers(r), body: r.body.clone(), is_held: false }, .Pass { conn: g.conns[i].token, keep_alive: r.keep_alive, changes: false, is_held: false })
+    g.ask(.Pass { method: r.method.clone(), path, headers: hook_headers(r), body: r.body.clone(), is_held: false }, .Pass { conn: g.conns[i].token, keep_alive: r.keep_alive, changes: false })
     true
 }
 
@@ -333,12 +331,17 @@ priv fn Gateway.start_api(mut g: Gateway, i: u64, parts: Vec<str>, r: Request) -
 
 /// Ask Temper which automatons there are, at this path of its own. That is Temper's to say to each caller, so it is asked as
 /// whoever asks, and holds the question if they say what they know already.
-priv fn Gateway.list(mut g: Gateway, i: u64, r: Request, path: str) {
+priv fn Gateway.list(mut g: Gateway, i: u64, r: Request, path: str) needs { std.sys.Clock } {
     let may_wait = r.query.contains("after=")
-    let is_held = may_wait && g.held < HELD_MAX
-    if is_held { g.held += 1 }
+    let who = g.asker(r)
+    let is_held = may_wait && g.may_hold(who)
     g.conns[i].waiting = true
-    g.ask(.Pass { method: "GET", path: asked_at(path, r.query, is_held || !may_wait), headers: passed_on(r), body: [], is_held }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive, is_held })
+    g.ask(.Pass { method: "GET", path: asked_at(path, r.query, is_held || !may_wait), headers: passed_on(r), body: [], is_held }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive }, who)
+}
+
+/// Whose share a request that Temper holds is of. Those whose token this gateway did not sign have one among them.
+priv fn Gateway.asker(g: Gateway, r: Request) -> str needs { std.sys.Clock } {
+    if bearer_of(r) is .Some(token) && g.issuer.read(token, g.config.realm.audience, wall_ms() / 1_000) is .Some(bearer) { bearer.subject.clone() } else { "?" }
 }
 
 /// A path with its query. Where there is no room for one more question that Temper holds, it is told to answer now.
@@ -350,10 +353,10 @@ priv fn asked_at(path: str, query: str, may_hold: bool) -> str {
 priv fn Gateway.pass(mut g: Gateway, i: u64, r: Request, path: str, changes: bool) needs { std.sys.Clock } {
     g.conns[i].waiting = true
     let may_wait = path.ends_with("/tdata/$$events")
-    let is_held = r.method == "GET" && may_wait && g.held < HELD_MAX
-    if is_held { g.held += 1 }
+    let who = g.asker(r)
+    let is_held = r.method == "GET" && may_wait && g.may_hold(who)
     let whole = asked_at(path, r.query, is_held || !may_wait)
-    g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
+    g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, who, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
 }
 
 /// Have Temper deploy a new automaton, as whoever asks. Only with `--dev-constructor-token` does someone this gateway

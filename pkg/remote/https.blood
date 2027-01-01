@@ -78,8 +78,7 @@ pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResp
     let url = parse_url(req.url)?
     let poller = std.sys.Poll.open() catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false } }
     defer close_poller(mut poller)
-    let reply = converse_with(req, url, roots, mut poller, { mut _r => () })?
-    HttpResponse { status: reply.status, headers: reply.headers, body: reply.body.into_vec() }
+    converse_with(req, url, roots, mut poller, { mut _r => () })?
 }
 
 /// What has come of an answer: how it starts, once, and then its body as it comes.
@@ -107,28 +106,27 @@ pub fn stream_http(req: HttpRequest, mut poller: std.sys.Poller, tell: |HttpPart
 }
 
 /// Send a request and read its answer. `heard` is called with it whenever more has come.
-priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller, heard: |mut Reply| -> () from { heard }) -> Reply needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
-    let bytes = request_bytes(req, url)?
-    let reply = Reply {
-        host: url.host.clone(),
-        got: std.bytes.Bytes.new(),
-        at: 0,
-        part: .Head,
-        no_body: req.method == "HEAD",
-        limit: req.max_response_bytes,
-        status: 0,
-        headers: [],
-        body: std.bytes.Bytes.new(),
-        taken: 0,
-    }
+priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller, heard: |mut Reply| -> () from { heard }) -> HttpResponse needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let until = deadline(std.sys.Clock.now(), req.timeout_ms)
-    let fd = dial(url, req.bounds, mut poller, until)?
-    if url.secure {
-        talk_tls(move fd, url, roots, bytes, mut poller, until, mut reply, heard)?
-    } else {
-        talk_plain(move fd, url, bytes, mut poller, until, mut reply, heard)?
+    let x = Exchange.open(req, url, roots, addresses(url)?, until, 1)?
+    defer Exchange.close(move x)
+    let is_ready = false
+    loop {
+        let went = x.go_on(mut poller, is_ready)?
+        heard(mut x.reply)
+        match went {
+            .Whole => return x.take_answer(),
+            .More => continue,
+            .Waits => {},
+        }
+        let events: Vec<std.sys.PollEvent> = []
+        let now = std.sys.Clock.now()
+        is_ready = false
+        if now >= x.due_ns() { continue }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(x.due_ns() - now)) catch { e => fail x.cut(e.kind.message()) }
+        if events.any({ e => e.token.raw == STOPPED }) { fail x.cut(std.sys.io(.Other { code: std.os.ECANCELED }, "").kind.message()) }
+        is_ready = !events.is_empty()
     }
-    reply
 }
 
 /// What the system trusts, for a server named `host`.
@@ -236,178 +234,6 @@ priv fn is_token(text: str) -> bool {
     !text.is_empty()
 }
 
-// ---- The connection
-
-/// Wait until the socket is ready. False once the time is up.
-priv fn wait_for(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, interest: std.sys.Interest, until: u64) -> bool needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
-    std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 1 }, interest)?
-    let events: Vec<std.sys.PollEvent> = []
-    let now = std.sys.Clock.now()
-    while events.is_empty() && now < until {
-        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(until - now))?
-        now = std.sys.Clock.now()
-    }
-    std.sys.Poll.deregister_fd(mut poller, fd)?
-    if events.any({ e => e.token.raw == STOPPED }) { fail std.sys.io(.Other { code: std.os.ECANCELED }, "") }
-    !events.is_empty()
-}
-
-/// Wait until there is more to read, or room for the rest of the request.
-priv fn wait_to_talk(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, writing: bool, until: u64) -> bool needs { std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
-    let reading = std.sys.Interest.of(.Readable)
-    wait_for(mut poller, fd, if writing { reading.with(.Writable) } else { reading }, until)?
-}
-
-/// Connect to the first of the host's addresses that answers. Each gets an even share of the time that
-/// is left, so one that is silent does not use up the others'.
-priv fn dial(url: Url, bounds: Bounds, mut poller: std.sys.Poller, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll } fails { HttpError } {
-    let all = addresses(url)?
-    // One that is outside spoils them all: a name with a public address and a private one is no accident.
-    for a in all { if refusal(url.host, url.port, a.ip(), bounds) is .Some(reason) { fail .NotAllowed { host: url.host.clone(), reason } } }
-    let why: HttpError = .Dns { host: url.host.clone(), reason: "it has no address" }
-    for i in 0..all.len() {
-        let now = std.sys.Clock.now()
-        if now >= until { fail .Timeout { host: url.host.clone(), sent: false } }
-        let share = now + (until - now) / (all.len() - i)
-        let fd = connect(url.host, all[i], mut poller, share) catch { e => {
-            why = e
-            continue
-        } }
-        return fd
-    }
-    fail why
-}
-
-priv fn addresses(url: Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { HttpError } {
-    // `localhost` is this machine, whatever a name server says.
-    if url.host == "localhost" { return [std.sys.SocketAddr.localhost(url.port), std.sys.SocketAddr.localhost_v6(url.port)] }
-    if (try std.sys.IpAddr.parse(url.host)) is .Ok(ip) { return [std.sys.SocketAddr.from_ip(ip, url.port)] }
-    let found = std.sys.Dns.resolve(url.host) catch { e => fail .Dns { host: url.host.clone(), reason: dns_reason(e) } }
-    let out: Vec<std.sys.SocketAddr> = []
-    for text in found { if (try std.sys.IpAddr.parse(text)) is .Ok(ip) { out.push(std.sys.SocketAddr.from_ip(ip, url.port)) } }
-    out
-}
-
-priv fn dns_reason(e: std.sys.DnsError) -> str {
-    match e {
-        .InvalidHost { .. } => "it is not a host's name",
-        .NotFound { .. } => "there is no such host",
-        .TemporaryFailure { .. } => "the name server did not answer",
-        .ServerFailure { .. } => "the name server failed",
-        .OutOfMemory { .. } => "the resolver ran out of memory",
-        .Platform { code, .. } => "the resolver failed with $code",
-    }
-}
-
-priv fn connect(host: str, address: std.sys.SocketAddr, mut poller: std.sys.Poller, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { HttpError } {
-    let started = std.sys.Net.connect_start(address) catch { e => fail .Connect { host: host.clone(), reason: e.kind.message() } }
-    match move started {
-        .Connected { fd } => fd,
-        .InProgress { fd } => {
-            errdefer std.sys.Net.close_quiet(move fd)
-            let ready = wait_for(mut poller, fd.borrow(), std.sys.Interest.of(.Writable), until) catch { e => fail .Connect { host: host.clone(), reason: e.kind.message() } }
-            if !ready { fail .Timeout { host: host.clone(), sent: false } }
-            std.sys.Net.connect_finish(fd) catch { e => fail .Connect { host: host.clone(), reason: e.kind.message() } }
-            fd
-        }
-    }
-}
-
-/// The most to read at once, in bytes.
-priv const READ: u64 = 65_536
-
-priv fn talk_plain(move fd: std.os.Fd, url: Url, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply, heard: |mut Reply| -> () from { heard }) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { HttpError } {
-    defer std.sys.Net.close_quiet(move fd)
-    let at: u64 = 0
-    // A server may refuse a long body and hang up before it has all of it. Its answer still counts.
-    let refused = false
-    loop {
-        while at < request.len() && !refused {
-            at += std.sys.Net.send_from(fd, request, at) catch { e => {
-                refused = !(e.kind is .WouldBlock)
-                break
-            } }
-        }
-        let sent = at == request.len()
-        let n = std.sys.Net.recv_upto(fd, mut reply.got, READ) catch { e => {
-            if !(e.kind is .WouldBlock) { fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent } }
-            let ready = wait_to_talk(mut poller, fd.borrow(), !sent && !refused, until) catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent } }
-            if !ready { fail .Timeout { host: url.host.clone(), sent } }
-            continue
-        } }
-        if reply.hear(n == 0, heard)? { return }
-        if n == 0 { fail .Cut { host: url.host.clone(), reason: "the connection ended before the answer did", sent } }
-        if std.sys.Clock.now() >= until { fail .Timeout { host: url.host.clone(), sent } }
-    }
-}
-
-priv fn talk_tls(move fd: std.os.Fd, url: Url, roots: tls.TrustStore, request: std.bytes.Bytes, mut poller: std.sys.Poller, until: u64, mut reply: Reply, heard: |mut Reply| -> () from { heard }) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
-    let opened = open_tls(move fd, url, roots, mut poller, until)?
-    // This takes the whole request at once. Each read then sends on what the socket had no room for.
-    let (started, taken) = opened.write(request)
-    if taken is .Failed(error) {
-        started.close()
-        fail .Tls { host: url.host.clone(), reason: "$error", sent: false }
-    }
-    loop (stream: tls.io.Stream = started) {
-        let (next, flow) = stream.read(mut reply.got)
-        let sent = !next.wants_write()
-        let late = std.sys.Clock.now() >= until
-        let end: Option<HttpError> = match flow {
-            .Moved { .. } | .Ended => match (try reply.hear(flow is .Ended, heard)) {
-                .Ok(true) => {
-                    // The answer is whole, so it no longer matters if the server hears the goodbye.
-                    let _ = next.shutdown_write().close()
-                    return
-                }
-                .Ok(false) if flow is .Ended => .Some(.Cut { host: url.host.clone(), reason: "the connection ended before the answer did", sent }),
-                .Ok(false) if late => .Some(.Timeout { host: url.host.clone(), sent }),
-                .Ok(false) => .None,
-                .Err(e) => .Some(e.clone()),
-            },
-            .Blocked => match (try wait_to_talk(mut poller, next.borrow_fd(), next.wants_write(), until)) {
-                .Ok(true) => .None,
-                .Ok(false) => .Some(.Timeout { host: url.host.clone(), sent }),
-                .Err(e) => .Some(.Cut { host: url.host.clone(), reason: e.kind.message(), sent }),
-            },
-            // A stream that fails forgets what it had left to send, so the server may have it all.
-            .Failed(error) => .Some(.Tls { host: url.host.clone(), reason: "$error", sent: true }),
-        }
-        if end is .Some(e) {
-            next.close()
-            fail e.clone()
-        }
-        continue(next)
-    }
-}
-
-/// Shake hands, and make sure of who is on the other side.
-priv fn open_tls(move fd: std.os.Fd, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller, until: u64) -> tls.io.Stream needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
-    let seed = std.sys.Random.bytes(32) catch { _ => {
-        std.sys.Net.close_quiet(move fd)
-        fail .Tls { host: url.host.clone(), reason: "the system gave no random bytes", sent: false }
-    } }
-    let config = tls.ClientConfig { server_name: url.name.clone(), roots: roots.clone(), alpn: ["http/1.1"] }
-    let start = tls.io.Handshake.client_manual(move config, move fd, tls.array32(seed), std.sys.Clock.wall())
-    loop (shake: tls.io.Handshake = start) {
-        let step = shake.advance() catch { e => fail .Tls { host: url.host.clone(), reason: "$e", sent: false } }
-        match move step {
-            .Open { stream } => return stream,
-            .Waiting { hs } => {
-                let ready = wait_to_talk(mut poller, hs.borrow_fd(), hs.wants_write(), until) catch { e => {
-                    hs.close()
-                    fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false }
-                } }
-                if !ready {
-                    hs.close()
-                    fail .Timeout { host: url.host.clone(), sent: false }
-                }
-                continue(hs)
-            }
-        }
-    }
-}
-
 // ---- The answer
 
 /// The longest headers of an answer, and the longest line between two chunks. They are held in memory
@@ -431,7 +257,7 @@ priv enum Part {
 }
 
 /// An answer that is still coming in. What is before `at` in `got` has been read.
-priv struct Reply {
+struct Reply {
     priv host: str,
     priv got: std.bytes.Bytes,
     priv at: u64,
@@ -446,19 +272,12 @@ priv struct Reply {
 }
 
 /// Read what has come. True once the answer is whole. `ended` says that no more will come.
-priv fn Reply.read(mut r: Reply, ended: bool) -> bool fails { HttpError } {
+fn Reply.take_in(mut r: Reply, ended: bool) -> bool fails { HttpError } {
     while r.step()? {}
     r.got.consume(r.at)
     r.at = 0
     if ended && r.part is .ToEnd { r.part = .Whole }
     r.part is .Whole
-}
-
-/// The same, and say so.
-priv fn Reply.hear(mut r: Reply, ended: bool, heard: |mut Reply| -> () from { heard }) -> bool fails { HttpError } {
-    let is_whole = r.read(ended)?
-    heard(mut r)
-    is_whole
 }
 
 /// Read one part. False if that takes more bytes, or if there is nothing left to read.

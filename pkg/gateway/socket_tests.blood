@@ -4,7 +4,7 @@ namespace temper_gateway
 
 /// A Temper with one record, `chores/Task/t1`. Each caller is shown their own name in it, so that what a socket is sent
 /// says whose read it was.
-priv struct PlayedTemper {
+struct PlayedTemper {
     issuer: Issuer,
     position: u64 = 1,
     /// Who Temper refuses the record.
@@ -19,7 +19,7 @@ priv struct PlayedTemper {
 
 priv fn PlayedTemper.reader_of(t: PlayedTemper, token: str) -> str needs { std.sys.Clock } { t.issuer.verify(token, wall_ms() / 1_000) ?? "nobody" }
 
-priv fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { std.sys.Clock } {
+fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { std.sys.Clock } {
     let refused = Reply.Refused { status: 403, body: "{\"code\":\"not_allowed\"}" }
     match errand {
         .Read { token, .. } => {

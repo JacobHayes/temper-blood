@@ -45,10 +45,15 @@ pub enum Reply {
     Lost { why: str },
     /// How a question about a way to sign in ended.
     Way { end: WayEnd },
+    /// Where Temper is, for a request that it holds: the loop itself sends that one there.
+    At { to: Vec<std.sys.SocketAddr> },
 }
 
 /// What a call needs from the system.
 pub bundle Abroad = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Unix }
+
+/// Whether Temper may keep this one until there is something to say.
+fn Errand.is_held(e: Errand) -> bool { e is .Read { beyond: .Some(_), .. } | .Look { after: .Some(_), .. } | .Pass { is_held: true, .. } }
 
 /// How long a move may take, and a read that waits for nothing.
 priv const MOVE_MS: u64 = 60_000
@@ -139,7 +144,11 @@ priv fn elapsed_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_00
 priv struct Unanswered { why: str }
 
 priv fn ask(method: str, url: str, headers: Vec<(str, str)>, body: Vec<u8>, ms: u64) -> temper_remote.HttpResponse needs { Abroad } fails { Unanswered } {
-    temper_remote.send_http(temper_remote.HttpRequest {
+    temper_remote.send_http(request_to(method, url, headers, body, ms)) catch { e => fail Unanswered { why: "$e" } }
+}
+
+priv fn request_to(method: str, url: str, headers: Vec<(str, str)>, body: Vec<u8>, ms: u64) -> temper_remote.HttpRequest {
+    .{
         method: method.clone(),
         url: url.clone(),
         headers: [temper_remote.Header { name: h.0.clone(), value: h.1.clone() } for h in headers],
@@ -148,42 +157,55 @@ priv fn ask(method: str, url: str, headers: Vec<(str, str)>, body: Vec<u8>, ms: 
         max_response_bytes: ANSWER_MAX,
         // Whoever runs this gateway said where its Temper is.
         bounds: .Anywhere,
-    }) catch { e => fail Unanswered { why: "$e" } }
+    }
 }
 
-/// Do one errand at the Temper at `base`.
-pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> Reply needs { Abroad } {
+/// What an errand sends to the Temper at `base`, or `.None` for one that takes more than one request.
+fn request_of(base: str, errand: Errand) -> Option<temper_remote.HttpRequest> {
     match errand {
         .Read { key, token, beyond, patience_ms } => {
             let headers: Vec<(str, str)> = [("Authorization", "Bearer $token")]
             if beyond is .Some(position) { headers.push(("x-temper-min-position", "${position + 1}")) }
-            let ms = if beyond.is_some() { patience_ms } else { READ_MS }
-            let answer = ask("GET", url_of(base, key), headers, [], ms) catch { Unanswered { why } => return .Lost { why } }
-            match answer.status {
-                200 => seen(shapes, base, key, answer.body, token),
-                // No automaton there is for this caller is another thing than no record in one that is.
-                404 if code_of(answer.body) != .Some(NO_AUTOMATON) => NO_RECORD.clone(),
-                status => .Refused { status, body: refusal(answer.body) },
-            }
+            .Some(request_to("GET", url_of(base, key), headers, [], if beyond.is_some() { patience_ms } else { READ_MS }))
         },
         .Move { key, token, name, input, once } => {
             let headers: Vec<(str, str)> = [("Authorization", "Bearer $token"), ("Content-Type", "application/json"), ("Idempotency-Key", once.clone())]
-            let answer = ask("POST", "${url_of(base, key)}/App.$name", headers, std.bytes.of_str(input), MOVE_MS) catch { Unanswered { why } => return .Lost { why } }
-            if answer.status >= 200 && answer.status < 300 { seen(shapes, base, key, answer.body, token) } else { .Refused { status: answer.status, body: refusal(answer.body) } }
+            .Some(request_to("POST", "${url_of(base, key)}/App.$name", headers, std.bytes.of_str(input), MOVE_MS))
         },
         .Look { token, after } => {
             let from: str = if after is .Some(at) { "?after=$at" } else { "" }
-            let answer = ask("GET", "$base/status$from", [("Authorization", "Bearer $token")], [], if after.is_some() { CHANGES_MS } else { READ_MS }) catch { Unanswered { why } => return .Lost { why } }
+            .Some(request_to("GET", "$base/status$from", [("Authorization", "Bearer $token")], [], if after.is_some() { CHANGES_MS } else { READ_MS }))
+        },
+        .Pass { method, path, headers, body, is_held } => .Some(request_to(method, "$base$path", headers, body, if is_held { CHANGES_MS } else if method == "GET" { READ_MS } else { MOVE_MS })),
+        .Way { .. } => .None,
+    }
+}
+
+/// Do one errand at the Temper at `base`.
+pub fn run_errand(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand) -> Reply needs { Abroad } {
+    if errand is .Way { errand: way } { return .Way { end: run_way(shapes, base, way) } }
+    let .Some(request) = request_of(base, errand) else { return .Lost { why: "" } }
+    let answer = temper_remote.send_http(request) catch { e => return .Lost { why: "$e" } }
+    read_answer(shapes, base, errand, move answer)
+}
+
+/// What Temper's answer to an errand says.
+fn read_answer(shapes: std.sync.Mutex<Shapes>, base: str, errand: Errand, move answer: temper_remote.HttpResponse) -> Reply needs { Abroad } {
+    match errand {
+        .Read { key, token, .. } => match answer.status {
+            200 => seen(shapes, base, key, answer.body, token),
+            // No automaton there is for this caller is another thing than no record in one that is.
+            404 if code_of(answer.body) != .Some(NO_AUTOMATON) => NO_RECORD.clone(),
+            status => .Refused { status, body: refusal(answer.body) },
+        },
+        .Move { key, token, .. } => if answer.status >= 200 && answer.status < 300 { seen(shapes, base, key, answer.body, token) } else { .Refused { status: answer.status, body: refusal(answer.body) } },
+        .Look { token, .. } => {
             if answer.status != 200 { return .Refused { status: answer.status, body: refusal(answer.body) } }
             let .Some(status) = Status.read(answer.body) else { return .Lost { why: "Temper does not say what it runs" } }
             refresh_shapes(shapes, base, status, token)
             .Found { status }
         },
-        .Pass { method, path, headers, body, is_held } => {
-            let answer = ask(method, "$base$path", headers, body, if is_held { CHANGES_MS } else if method == "GET" { READ_MS } else { MOVE_MS }) catch { Unanswered { why } => return .Lost { why } }
-            .Passed { status: answer.status, kind: answer.header("Content-Type") ?? "application/json", body: answer.body }
-        },
-        .Way { errand } => .Way { end: run_way(shapes, base, errand) },
+        .Pass { .. } | .Way { .. } => .Passed { status: answer.status, kind: answer.header("Content-Type") ?? "application/json", body: answer.body },
     }
 }
 

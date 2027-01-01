@@ -39,7 +39,11 @@ pub fn Hub.take(mut h: Hub, s: Snapshot, was_held: bool, now_ms: u64) -> bool {
     let is_new = if h.latest is .Some(old) { s.position > old.position } else { true }
     if is_new { h.latest = .Some(s.clone()) }
     // Temper holds no read of what is not there for its caller, and an answer that came at once is no held one.
-    if is_new || (was_held && now_ms >= h.asked_ms + HELD_MS) {
+    if !is_new && !was_held && s.body != "null" {
+        // There was no room to have it held.
+        h.misses = 0
+        h.read_ms = now_ms + FULL_MS
+    } else if is_new || (was_held && now_ms >= h.asked_ms + HELD_MS) {
         h.misses = 0
         h.read_ms = if is_new { now_ms } else { now_ms + HELD_MS }
     } else {

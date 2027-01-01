@@ -324,14 +324,14 @@ fn Gateway.device_done(mut g: Gateway, conn: u64, keep_alive: bool, over_tls: bo
 
 /// A request that waits for Temper to say whether its token's role is still its holder's.
 pub struct Passing {
-    pub conn: u64, pub keep_alive: bool, pub changes: bool, pub is_held: bool = false,
+    pub conn: u64, pub keep_alive: bool, pub changes: bool, pub is_held: bool = false, pub who: str = "",
     pub method: str, pub path: str = "", pub headers: Vec<(str, str)>, pub body: Vec<u8>
 }
 
 /// Send a request on to Temper with the token it came with. What that token lets its caller do is Temper's to say.
 fn Gateway.send_on(mut g: Gateway, p: Passing) {
     let errand: Errand = .Pass { method: p.method.clone(), path: p.path.clone(), headers: p.headers.clone(), body: p.body.clone(), is_held: p.is_held }
-    g.ask(errand, .Pass { conn: p.conn, keep_alive: p.keep_alive, changes: p.changes, is_held: p.is_held })
+    g.ask(errand, .Pass { conn: p.conn, keep_alive: p.keep_alive, changes: p.changes }, p.who)
 }
 
 /// The role that a tenant's record gives this person, if it gives them one.

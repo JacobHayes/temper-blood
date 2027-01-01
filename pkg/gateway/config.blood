@@ -25,6 +25,11 @@ pub struct Config {
     pub gap_ms: u64 = GAP_MS,
     /// How long Temper may hold a read before this gateway asks again.
     pub patience_ms: u64 = 20_000,
+    /// How many requests Temper may hold for this gateway at once, and how many of them may be for one person.
+    pub held_max: Option<u64> = .None,
+    pub held_each: Option<u64> = .None,
+    /// How many files this program may have open.
+    pub files: u64 = 1_024,
     pub guest_secs: u64 = 43_200,
     pub rules: Rules = Rules {},
     /// Serve every automaton that Temper runs, and not only those that a flag names.
@@ -50,6 +55,19 @@ pub struct Descriptor { pub name: str, pub says: Vec<(str, str)> }
 
 @derive(Eq, Show)
 pub struct BadArgs { why: str }
+
+/// The most requests that Temper holds unless a flag says another number, and the most of them for one person. Temper looks at
+/// each again whenever its automaton moves: on a machine with two slow cores 2,000 of them make that take most of a second. Far
+/// fewer would be worse, since one that is not held is asked again and again.
+priv const HELD_MAX: u64 = 2_000
+priv const HELD_EACH_MAX: u64 = 500
+
+/// How many requests Temper may hold for this gateway at once. Each takes a file, and the other half of them is for the
+/// browsers and for calls that nobody holds.
+fn Config.most_held(c: Config) -> u64 { c.held_max ?? std.num.min(c.files / 2, HELD_MAX) }
+
+/// How many of them may be for one person.
+fn Config.most_held_each(c: Config) -> u64 { c.held_each ?? std.num.min(c.most_held() / 2, HELD_EACH_MAX) }
 
 /// What Temper calls the automaton that browsers call `name`.
 pub fn Config.temper_name(c: Config, name: str) -> Option<str> { named(c.apps, name) }
@@ -107,6 +125,8 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
             "--dev-constructor-token" => { c.dev_constructor_token = .Some(value) },
             "--ephemeral-min-ms" => { c.gap_ms = number_in(flag, value)? },
             "--keepalive-ms" => { c.patience_ms = number_in(flag, value)? },
+            "--held-max" => { c.held_max = .Some(number_in(flag, value)?) },
+            "--held-per-person" => { c.held_each = .Some(number_in(flag, value)?) },
             "--guest-ttl-secs" => { c.guest_secs = number_in(flag, value)? },
             "--session-ttl-secs" => { c.sessions.session_secs = number_in(flag, value)? },
             "--token-ttl-secs" => { c.sessions.token_secs = number_in(flag, value)? },

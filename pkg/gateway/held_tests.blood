@@ -1,0 +1,149 @@
+/// Requests that Temper holds: how many there may be, and how long each is kept.
+namespace temper_gateway
+
+/// A Temper whose holding is real connections to a port of its own, and whose other answers are `PlayedTemper`'s.
+priv linear struct HoldingTemper {
+    played: PlayedTemper,
+    listener: std.os.Fd,
+    /// The requests it holds, and how many it was ever asked to.
+    lines: Vec<std.os.Fd>,
+    asked: u64 = 0,
+    /// Say something to each of them, which has the gateway read what there is.
+    answers: bool = false,
+}
+
+priv fn HoldingTemper.open(t: PlayedTemper) -> HoldingTemper needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    HoldingTemper { played: t.clone(), listener, lines: Vec.new_linear<std.os.Fd>() }
+}
+
+priv fn HoldingTemper.close(move h: HoldingTemper) needs { std.sys.Net } {
+    let HoldingTemper { listener, lines, .. } = move h
+    Vec.drain_with(move lines) { move fd => std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// Take the requests that have come, and let go of those whose sender has hung up.
+priv fn HoldingTemper.tend(mut h: HoldingTemper) needs { std.sys.Net } {
+    while (try std.sys.Net.accept_nonblocking(h.listener)) is .Ok(fd) {
+        h.lines.push_linear(fd)
+        h.asked += 1
+    }
+    let i: u64 = 0
+    while i < h.lines.len_linear() {
+        let got = std.bytes.Bytes.new()
+        let n = (try std.sys.Net.recv_upto(h.lines[i], mut got, 65_536)).ok()
+        if h.answers { let _ = (try std.sys.Net.send(h.lines[i], "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")).is_ok() }
+        if n != .Some(0) && !h.answers { i += 1; continue }
+        if h.lines.try_remove(i) is .Some(gone) { std.sys.Net.close_quiet(move gone) }
+    }
+}
+
+/// Turn the gateway, until `is_enough` or `ms` have passed. Says how long it took, or `.None` if it was not enough by then.
+priv fn holding_turns(mut g: Gateway, mut h: HoldingTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, ms: u64, is_enough: |HoldingTemper| -> bool from { is_enough }) -> Option<u64> needs { Loop } fails { std.sys.IoError } {
+    let start = elapsed_ms()
+    let to = std.sys.SocketAddr.localhost(std.sys.Net.local_port(h.listener)?)
+    loop {
+        g.turn(orders, done)?
+        while orders.try_recv() is .Ok(order) {
+            let reply: Reply = if order.errand.is_held() && order.answer.is_none() { .At { to: [to] } } else { h.played.answer(order.errand) }
+            let _ = done.send(Finished { n: order.n, reply }).is_ok()
+        }
+        h.tend()
+        if is_enough(h) { return .Some(elapsed_ms() - start) }
+        if elapsed_ms() >= start + ms { return .None }
+    }
+}
+
+priv fn holding_gateway(flags: str) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --listen 127.0.0.1:0$flags".split(" "))?, issuer()?)?
+}
+
+/// Whether the client was sent this, with what else came.
+priv fn was_sent(client: std.os.Fd, want: str) -> bool needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let _ = (try std.sys.Net.recv_upto(client, mut got, 1_048_576)).is_ok()
+    (std.Vec.to_str([if b < 0x80 { b } else { '.' } for b in got.view_of()]) ?? "").contains(want)
+}
+
+test "a request that Temper holds for a socket is given up once the socket is gone, and its room is the next one's" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = holding_gateway(" --held-max 2 --held-per-person 2")?
+        defer Gateway.close(move g)
+        // The gateway's reader may not read it, so each socket watches it by itself.
+        let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
+        defer HoldingTemper.close(move h)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let pages = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
+        for _ in 0..2 { pages.push_linear(played_socket(g, h.played, "vera", 600)?) }
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 2 })?.is_some()
+
+        // There is no room for the next, who still hears of a move.
+        let ada = played_socket(g, h.played, "ada", 600)?
+        defer std.sys.Net.close_quiet(move ada)
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(ada, "\"position\":1,") })?.is_some()
+        // However long they have waited by then.
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.asked > 2 })?.is_none()
+        h.played.position = 2
+        let late = holding_turns(mut g, mut h, orders, done, 10_000, { _t => was_sent(ada, "\"position\":2,") })? ?? 10_000
+        assert late < FULL_MS + 1_000
+
+        while pages.try_remove(0) is .Some(page) { std.sys.Net.close_quiet(move page) }
+        assert (holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 0 || t.asked == 3 })? ?? 5_000) < 1_000
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.asked == 3 && t.lines.len_linear() == 1 })?.is_some()
+    }
+}
+
+test "one person's open pages take no more than their share, and leave room for everybody else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = holding_gateway(" --held-max 10 --held-per-person 2")?
+        defer Gateway.close(move g)
+        let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
+        defer HoldingTemper.close(move h)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let pages = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
+        for _ in 0..4 { pages.push_linear(played_socket(g, h.played, "vera", 600)?) }
+        assert holding_turns(mut g, mut h, orders, done, 3_000, { t => t.lines.len_linear() > 2 })?.is_none()
+        assert h.lines.len_linear() == 2
+        pages.push_linear(played_socket(g, h.played, "ada", 600)?)
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 3 })?.is_some()
+    }
+}
+
+test "Temper may hold more requests than there are workers, and none of them keeps a worker" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = holding_gateway(" --held-max 300 --held-per-person 300")?
+        defer Gateway.close(move g)
+        let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
+        defer HoldingTemper.close(move h)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let pages = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
+        // Each follows its record and one type.
+        let many = CALLS_MAX / 2 + 10
+        for _ in 0..many {
+            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
+            played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
+        }
+        assert holding_turns(mut g, mut h, orders, done, 20_000, { t => t.lines.len_linear() == many * 2 })?.is_some()
+        assert g.workers() == 0
+
+        // All hear of a move, though that is all at once.
+        h.played.position = 2
+        h.answers = true
+        for page in pages.view_linear() { assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"position\":2,") })?.is_some() }
+    }
+}

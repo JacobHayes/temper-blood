@@ -41,12 +41,14 @@ test "a hub knows news from what it has, and slows down when there is none" {
     assert !h.take(Snapshot { position: 5, body: "{}" }, true, 300) && h.read_ms == 325
     // An answer that was overtaken by a later one.
     assert !h.take(Snapshot { position: 4, body: "old" }, true, 400) && h.latest == .Some(Snapshot { position: 5, body: "{}" })
+    // One that could not be held is made again after the same time, however often that is.
+    for _ in 0..7 { assert !h.take(Snapshot { position: 5, body: "{}" }, false, 100) && h.read_ms == 100 + FULL_MS }
     let waits = [{
-        h.take(Snapshot { position: 5, body: "{}" }, false, 0)
+        h.fail(0)
         h.read_ms
     } for _ in 0..7]
     assert waits == [500, 1_000, 2_000, 4_000, 8_000, 16_000, 16_000]
-    assert h.fail(0) && h.read_ms == 16_000 && !h.fail(0)
+    assert h.failing && !h.fail(0)
     assert h.take(Snapshot { position: 6, body: "{}" }, true, 900) && h.read_ms == 900 && !h.failing
     // A read that was to be held and is answered at once was not held, so it is not asked again at once.
     h.asked_ms = 1_000

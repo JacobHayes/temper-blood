@@ -1,0 +1,315 @@
+/// A request under way for somebody who has a poller and other things to do while the answer takes its time. It waits for
+/// nothing itself, so one thread can have as many of them as it may have files open.
+namespace temper_remote
+
+/// The most to read at once, in bytes.
+priv const READ: u64 = 65_536
+
+/// A request and what has come of its answer. Closing it is how to give it up, which the server sees at once.
+pub linear struct Exchange {
+    priv url: Url,
+    priv roots: tls.TrustStore,
+    priv request: std.bytes.Bytes,
+    /// How much of `request` has left.
+    priv at: u64,
+    /// The server takes no more of the request. It may refuse a long body and hang up before it has all of it, and its answer still counts.
+    priv is_refused: bool,
+    /// The addresses to try yet, and when to go on to the next of them.
+    priv to: Vec<std.sys.SocketAddr>,
+    priv share_ns: u64,
+    priv until_ns: u64,
+    /// A connection that is being made, and then the one that stands.
+    priv dialled: Option<std.os.Fd>,
+    priv line: Option<Line>,
+    priv token: u64,
+    /// Whether the poller says when there is something to read and when there is room to write, or `.None` if it does not know the connection.
+    priv watched: Option<(bool, bool)>,
+    priv reply: Reply,
+}
+
+/// A connection that stands, as far as it has come.
+priv linear enum Line {
+    Plain { fd: std.os.Fd },
+    Shaking { hs: tls.io.Handshake },
+    Secure { stream: tls.io.Stream },
+}
+
+/// How far an exchange went.
+@derive(Copy, Eq, Show)
+pub enum Went {
+    /// The poller says when there is more to do, under the exchange's token.
+    Waits,
+    /// Some of the answer came, and there may be more already.
+    More,
+    Whole,
+}
+
+/// Where the server of this address is now. The system looks a name up at its own pace, which can take long.
+pub fn addresses_of(url: str) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { HttpError } { addresses(parse_url(url)?)? }
+
+/// What to trust a server by: what the system does for an https address, and nothing for another.
+pub fn roots_for(url: str) -> tls.TrustStore needs { std.sys.TlsRoots } fails { HttpError } {
+    let its = parse_url(url)?
+    if its.secure { system_roots(its.host)? } else { tls.TrustStore.new() }
+}
+
+/// Start on a request to the first of `to` that answers. The poller that `go_on` is given knows it by `token`.
+pub fn Exchange.start(req: HttpRequest, roots: tls.TrustStore, to: Vec<std.sys.SocketAddr>, token: u64) -> Exchange needs { std.sys.Clock, std.sys.Net } fails { HttpError } {
+    Exchange.open(req, parse_url(req.url)?, roots, to, deadline(std.sys.Clock.now(), req.timeout_ms), token)?
+}
+
+fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, to: Vec<std.sys.SocketAddr>, until_ns: u64, token: u64) -> Exchange needs { std.sys.Net } fails { HttpError } {
+    let request = request_bytes(req, url)?
+    // One that is outside spoils them all: a name with a public address and a private one is no accident.
+    for a in to { if refusal(url.host, url.port, a.ip(), req.bounds) is .Some(reason) { fail .NotAllowed { host: url.host.clone(), reason } } }
+    if to.is_empty() { fail .Dns { host: url.host.clone(), reason: "it has no address" } }
+    Exchange {
+        reply: Reply {
+            host: url.host.clone(),
+            got: std.bytes.Bytes.new(),
+            at: 0,
+            part: .Head,
+            no_body: req.method == "HEAD",
+            limit: req.max_response_bytes,
+            status: 0,
+            headers: [],
+            body: std.bytes.Bytes.new(),
+            taken: 0,
+        },
+        url: url.clone(),
+        roots: roots.clone(),
+        request,
+        at: 0,
+        is_refused: false,
+        to: to.clone(),
+        share_ns: 0,
+        until_ns,
+        dialled: .None,
+        line: .None,
+        token,
+        watched: .None,
+    }
+}
+
+pub fn Exchange.close(move x: Exchange) needs { std.sys.Net } {
+    let Exchange { dialled, line, .. } = move x
+    // Closing a socket takes it out of its poller too.
+    if move dialled is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move line is .Some(open) { Line.close(move open) }
+}
+
+priv fn Line.close(move l: Line) needs { std.sys.Net } {
+    match move l {
+        .Plain { fd } => std.sys.Net.close_quiet(move fd),
+        .Shaking { hs } => hs.close(),
+        .Secure { stream } => stream.close(),
+    }
+}
+
+/// The answer, once it is whole.
+pub fn Exchange.take_answer(mut x: Exchange) -> HttpResponse {
+    HttpResponse { status: x.reply.status, headers: std.mem.replace(mut x.reply.headers, []), body: std.mem.replace(mut x.reply.body, std.bytes.Bytes.new()).into_vec() }
+}
+
+/// When to go on with it whatever the poller says, on `std.sys.Clock.now`.
+pub fn Exchange.due_ns(x: Exchange) -> u64 { if x.dialled.is_some() { x.share_ns } else { x.until_ns } }
+
+/// Whether the server may have all of the request.
+priv fn Exchange.is_sent(x: Exchange) -> bool {
+    match x.line {
+        .Some(.Plain { .. }) => x.at == x.request.len(),
+        .Some(.Secure { stream }) => !stream.wants_write(),
+        _ => false,
+    }
+}
+
+fn Exchange.cut(x: Exchange, reason: str) -> HttpError { .Cut { host: x.url.host.clone(), reason: reason.clone(), sent: x.is_sent() } }
+
+/// Go on as far as that takes no waiting. `is_ready` says that the poller had its token. After an error there is no more to
+/// come, and it is only to be closed.
+pub fn Exchange.go_on(mut x: Exchange, mut poller: std.sys.Poller, is_ready: bool) -> Went needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+    if x.line.is_none() && !x.connect(mut poller, is_ready)? { return .Waits }
+    let went = x.talk()?
+    if went is .Whole { return .Whole }
+    if std.sys.Clock.now() >= x.until_ns { fail .Timeout { host: x.url.host.clone(), sent: x.is_sent() } }
+    if went is .Waits { x.watch(mut poller) catch { e => fail x.cut(e.kind.message()) } }
+    went
+}
+
+/// Have the poller say when there is more to read, or room for the rest of the request, or that the connection stands.
+priv fn Exchange.watch(mut x: Exchange, mut poller: std.sys.Poller) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let (reads, writes) = match x.line {
+        .None => (false, true),
+        .Some(.Plain { .. }) => (true, x.at < x.request.len() && !x.is_refused),
+        .Some(.Shaking { hs }) => (true, hs.wants_write()),
+        .Some(.Secure { stream }) => (true, stream.wants_write()),
+    }
+    if x.watched == .Some((reads, writes)) { return }
+    let wants = if !reads { std.sys.Interest.of(.Writable) } else if writes { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+    let token = std.sys.Token { raw: x.token }
+    let is_new = x.watched.is_none()
+    if x.dialled is .Some(fd) { point(mut poller, fd.borrow(), token, wants, is_new)? }
+    match x.line {
+        .None => {},
+        .Some(.Plain { fd }) => point(mut poller, fd.borrow(), token, wants, is_new)?,
+        .Some(.Shaking { hs }) => point(mut poller, hs.borrow_fd(), token, wants, is_new)?,
+        .Some(.Secure { stream }) => point(mut poller, stream.borrow_fd(), token, wants, is_new)?,
+    }
+    x.watched = .Some((reads, writes))
+}
+
+priv fn point(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, token: std.sys.Token, wants: std.sys.Interest, is_new: bool) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if is_new { std.sys.Poll.register_fd(mut poller, fd, token, wants)? } else { std.sys.Poll.modify_fd(mut poller, fd, token, wants)? }
+}
+
+// ---- Connecting
+
+/// Connect to the first address that answers. Each gets an even share of the time that is left, so one that is silent does
+/// not use up the others'. False while that is under way.
+priv fn Exchange.connect(mut x: Exchange, mut poller: std.sys.Poller, is_ready: bool) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+    let host: str = x.url.host.clone()
+    let why: HttpError = .Timeout { host: host.clone(), sent: false }
+    if move x.dialled.take() is .Some(fd) {
+        if !is_ready && std.sys.Clock.now() < x.share_ns {
+            x.keep_dialled(move fd)
+            return false
+        }
+        if is_ready {
+            match (try std.sys.Net.connect_finish(fd)) {
+                .Ok(()) => { x.begin(move fd)?; return true },
+                .Err(e) => { why = .Connect { host: host.clone(), reason: e.kind.message() } },
+            }
+        }
+        std.sys.Net.close_quiet(move fd)
+    }
+    while !x.to.is_empty() {
+        let now = std.sys.Clock.now()
+        if now >= x.until_ns { fail .Timeout { host, sent: false } }
+        x.share_ns = now + (x.until_ns - now) / x.to.len()
+        let address = x.to[0]
+        let _ = x.to.try_remove(0)
+        x.watched = .None
+        match move (try std.sys.Net.connect_start(address)) {
+            .Ok(.Connected { fd }) => { x.begin(move fd)?; return true },
+            .Ok(.InProgress { fd }) => {
+                x.keep_dialled(move fd)
+                x.watch(mut poller) catch { e => fail .Connect { host, reason: e.kind.message() } }
+                return false
+            },
+            .Err(e) => { why = .Connect { host: host.clone(), reason: e.kind.message() } },
+        }
+    }
+    fail why
+}
+
+priv fn Exchange.keep_dialled(mut x: Exchange, move fd: std.os.Fd) needs { std.sys.Net } {
+    if std.mem.replace(mut x.dialled, .Some(fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+}
+
+priv fn Exchange.keep(mut x: Exchange, move l: Line) needs { std.sys.Net } {
+    if std.mem.replace(mut x.line, .Some(l)) is .Some(old) { Line.close(move old) }
+}
+
+/// Speak over a connection that stands.
+priv fn Exchange.begin(mut x: Exchange, move fd: std.os.Fd) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { HttpError } {
+    if !x.url.secure { x.keep(.Plain { fd }); return }
+    let seed = std.sys.Random.bytes(32) catch { _ => {
+        std.sys.Net.close_quiet(move fd)
+        fail .Tls { host: x.url.host.clone(), reason: "the system gave no random bytes", sent: false }
+    } }
+    let config = tls.ClientConfig { server_name: x.url.name.clone(), roots: x.roots.clone(), alpn: ["http/1.1"] }
+    x.keep(.Shaking { hs: tls.io.Handshake.client_manual(move config, move fd, tls.array32(seed), std.sys.Clock.wall()) })
+}
+
+priv fn addresses(url: Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { HttpError } {
+    // `localhost` is this machine, whatever a name server says.
+    if url.host == "localhost" { return [std.sys.SocketAddr.localhost(url.port), std.sys.SocketAddr.localhost_v6(url.port)] }
+    if (try std.sys.IpAddr.parse(url.host)) is .Ok(ip) { return [std.sys.SocketAddr.from_ip(ip, url.port)] }
+    let found = std.sys.Dns.resolve(url.host) catch { e => fail .Dns { host: url.host.clone(), reason: dns_reason(e) } }
+    let out: Vec<std.sys.SocketAddr> = []
+    for text in found { if (try std.sys.IpAddr.parse(text)) is .Ok(ip) { out.push(std.sys.SocketAddr.from_ip(ip, url.port)) } }
+    out
+}
+
+priv fn dns_reason(e: std.sys.DnsError) -> str {
+    match e {
+        .InvalidHost { .. } => "it is not a host's name",
+        .NotFound { .. } => "there is no such host",
+        .TemporaryFailure { .. } => "the name server did not answer",
+        .ServerFailure { .. } => "the name server failed",
+        .OutOfMemory { .. } => "the resolver ran out of memory",
+        .Platform { code, .. } => "the resolver failed with $code",
+    }
+}
+
+// ---- Talking
+
+/// Send what there is room for, and read once.
+priv fn Exchange.talk(mut x: Exchange) -> Went needs { std.sys.Net } fails { HttpError } {
+    let host: str = x.url.host.clone()
+    let .Some(line) = x.line.take() else { return .Waits }
+    let flow: tls.io.Flow = match move line {
+        .Plain { fd } => {
+            let got = x.talk_plain(fd)
+            x.keep(.Plain { fd })
+            match got {
+                .Ok(0) => .Ended,
+                .Ok(n) => .Moved { n },
+                .Err(e) if e.kind is .WouldBlock => .Blocked,
+                .Err(e) => fail x.cut(e.kind.message()),
+            }
+        },
+        // This makes sure of who is on the other side.
+        .Shaking { hs } => match move (try hs.advance()) {
+            .Ok(.Waiting { hs: still }) => { x.keep(.Shaking { hs: still }); .Blocked },
+            .Ok(.Open { stream }) => {
+                // This takes the whole request at once. Each read then sends on what the socket had no room for.
+                let (started, taken) = stream.write(x.request)
+                x.keep(.Secure { stream: started })
+                if taken is .Failed(error) { fail .Tls { host, reason: "$error", sent: false } }
+                return .More
+            },
+            .Err(e) => fail .Tls { host, reason: "$e", sent: false },
+        },
+        .Secure { stream } => {
+            let (next, flow) = stream.read(mut x.reply.got)
+            x.keep(.Secure { stream: next })
+            flow
+        },
+    }
+    match flow {
+        .Moved { .. } | .Ended => {
+            if x.reply.take_in(flow is .Ended)? {
+                if x.line.take() is .Some(done) { Line.finish(move done) }
+                return .Whole
+            }
+            if flow is .Ended { fail x.cut("the connection ended before the answer did") }
+            .More
+        },
+        .Blocked => {
+            // No room is kept for an answer that may be long in coming.
+            if x.reply.got.is_empty() { x.reply.got = std.bytes.Bytes.new() }
+            .Waits
+        },
+        // A stream that fails forgets what it had left to send, so the server may have it all.
+        .Failed(error) => fail .Tls { host, reason: "$error", sent: true },
+    }
+}
+
+priv fn Exchange.talk_plain(mut x: Exchange, fd: std.os.Fd) -> Result<u64, std.sys.IoError> needs { std.sys.Net } {
+    while x.at < x.request.len() && !x.is_refused {
+        x.at += std.sys.Net.send_from(fd, x.request, x.at) catch { e => {
+            x.is_refused = !(e.kind is .WouldBlock)
+            break
+        } }
+    }
+    try std.sys.Net.recv_upto(fd, mut x.reply.got, READ)
+}
+
+/// Close it after the whole answer, when it no longer matters if the server hears the goodbye.
+priv fn Line.finish(move l: Line) needs { std.sys.Net } {
+    match move l {
+        .Secure { stream } => { let _ = stream.shutdown_write().close() },
+        other => Line.close(move other),
+    }
+}

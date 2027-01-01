@@ -6,10 +6,13 @@
 /// touches what is in `Gateway`, so nothing in it needs a lock.
 namespace temper_gateway
 
-/// How many calls to Temper are under way at most, and how many of them may be reads that it holds. A call
-/// takes a thread, of which the task pool has 256 on a small machine. The reads leave room for moves.
+/// How many calls to Temper the workers have under way at most. A call takes a thread, of which the task pool has 256 on
+/// a small machine. Requests that Temper holds take none: the loop waits for their answers itself.
 priv const CALLS_MAX: u64 = 224
-priv const HELD_MAX: u64 = 160
+
+/// How soon to ask again for what Temper would hold if this gateway had room for one more such request. It is always the
+/// same, so whoever finds no room hears of a move this late at most and no later.
+const FULL_MS: u64 = 2_000
 
 /// How many of those one socket may have. A person makes one move at a time.
 priv const MOVES_MAX: u64 = 32
@@ -43,17 +46,27 @@ priv const BELL: u64 = 1
 
 // ---- Workers
 
-pub struct Order { n: u64, errand: Errand }
+/// Something for a worker to do. With `answer`, that is what Temper said to the errand, which is to be read. An errand that
+/// Temper holds has to be told first where Temper is.
+pub struct Order { n: u64, errand: Errand, answer: Option<temper_remote.HttpResponse> = .None }
 pub struct Finished { n: u64, reply: Reply }
 
 /// Be one worker until `orders` is closed.
 pub fn take_orders(orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, bell: std.sys.Waker, shapes: std.sync.Mutex<Shapes>, temper: str) needs { Abroad } {
     loop {
         let order = orders.recv() catch { std.sync.ChannelClosed => return }
+        let n = order.n
         // It has room for any number, and it is open until every worker has gone.
-        let _ = done.send(Finished { n: order.n, reply: run_errand(shapes, temper, order.errand) }).is_ok()
+        let _ = done.send(Finished { n, reply: run_order(shapes, temper, move order) }).is_ok()
         bell.wake()
     }
+}
+
+priv fn run_order(shapes: std.sync.Mutex<Shapes>, temper: str, move order: Order) -> Reply needs { Abroad } {
+    if order.answer.take() is .Some(answer) { return read_answer(shapes, temper, order.errand, move answer) }
+    if !order.errand.is_held() { return run_errand(shapes, temper, order.errand) }
+    // A name server may take its time, so the loop does not ask it.
+    .At { to: temper_remote.addresses_of(temper) catch { e => return .Lost { why: "$e" } } }
 }
 
 /// What a call to Temper is for. `socket` and `conn` are the token of a connection, which may be gone by
@@ -71,9 +84,9 @@ priv enum Why {
     Tell { key: Key, subject: str },
     Board { conn: u64, board: u64, slug: str },
     /// To know which automatons there are.
-    Look { is_held: bool },
+    Look,
     /// To answer a request with what Temper says. After one that `changes` something, look again.
-    Pass { conn: u64, keep_alive: bool, changes: bool, is_held: bool },
+    Pass { conn: u64, keep_alive: bool, changes: bool },
     /// To know who is in a tenant, for a token of a person's or of their agent's.
     RoleTenant { conn: u64, keep_alive: bool, subject: str, ask: TokenAsk },
     AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
@@ -90,8 +103,18 @@ priv enum Why {
     /// To know who somebody is by a way to sign in. `once` names them if nobody does.
     Way { conn: u64, keep_alive: bool, over_tls: bool, once: str },
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
-    List { conn: u64, keep_alive: bool, is_held: bool },
+    List { conn: u64, keep_alive: bool },
 }
+
+/// A call that has no answer yet.
+priv struct Asked {
+    why: Why,
+    /// For one that Temper holds: the errand, and whose share of them it is of. This gateway's own are nobody's.
+    held: Option<(Errand, str)>,
+}
+
+/// A request that Temper holds, as the loop waits for its answer. Its number is its token at the poller.
+priv linear struct Held { n: u64, exchange: temper_remote.Exchange }
 
 // ---- What the loop holds
 
@@ -192,8 +215,15 @@ pub linear struct Gateway {
     /// Calls that wait for a worker, the ones under way, and what each of them is for.
     priv waiting: Vec<Order>,
     priv under_way: u64,
+    priv asked: Map<u64, Asked>,
+    /// The requests among them that Temper holds, or that are on their way there, how many each person has of them, and
+    /// whether one may be for somebody who has left.
+    priv holds: Vec<Held>,
     priv held: u64,
-    priv asked: Map<u64, Why>,
+    priv held_by: Map<str, u64>,
+    priv has_left: bool,
+    /// What a Temper at an https address is trusted by.
+    priv roots: Option<tls.TrustStore>,
     priv next_n: u64,
     /// The tokens this gateway reads with, one for each tenant, and when to make each again.
     priv readers: Map<str, (str, u64)>,
@@ -209,7 +239,7 @@ pub linear struct Gateway {
 }
 
 /// What the loop itself needs from the system.
-pub bundle Loop = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random }
+pub bundle Loop = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
 
 pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(config.listen, .{})?
@@ -231,8 +261,12 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
         names: Map.new(),
         waiting: [],
         under_way: 0,
-        held: 0,
         asked: Map.new(),
+        holds: Vec.new_linear<Held>(),
+        held: 0,
+        held_by: Map.new(),
+        has_left: false,
+        roots: .None,
         next_n: BELL + 1,
         readers: Map.new(),
         own_token: "",
@@ -245,7 +279,8 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
 }
 
 pub fn Gateway.close(move g: Gateway) needs { std.sys.Net, std.sys.Poll } {
-    let Gateway { listener, poller, conns, .. } = move g
+    let Gateway { listener, poller, conns, holds, .. } = move g
+    Vec.drain_with(move holds) { move h => Held.close(move h) }
     Vec.drain_with(move conns) { move c => Conn.close(move c) }
     close_poller(mut poller)
     std.sys.Net.close_quiet(move listener)
@@ -259,6 +294,11 @@ priv fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } {
 priv fn Conn.close(move c: Conn) needs { std.sys.Net } {
     let Conn { fd, .. } = move c
     std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Held.close(move h: Held) needs { std.sys.Net } {
+    let Held { exchange, .. } = move h
+    temper_remote.Exchange.close(move exchange)
 }
 
 pub fn Gateway.port(g: Gateway) -> u16 needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.local_port(g.listener)? }
@@ -281,15 +321,17 @@ pub fn Gateway.turn(mut g: Gateway, orders: std.sync.Channel<Order>, done: std.s
     let _ = std.sys.Poll.wait(mut g.poller, mut events, .Some(g.patience() * 1_000_000))?
     for event in events {
         if event.token.raw == LISTENER { g.accept(); continue }
-        let .Some(i) = g.conn_at(event.token.raw) else { continue }
+        let .Some(i) = g.conn_at(event.token.raw) else { g.go_on(event.token.raw, true); continue }
         g.conns[i].receive()
         g.hear(i)
     }
     while done.try_recv() is .Ok(one) {
         g.under_way -= 1
-        g.finish(one.n, one.reply)
+        if one.reply is .At { to } { g.hold(one.n, to) } else { g.finish(one.n, one.reply) }
     }
     g.sweep()
+    g.let_go()
+    g.time_out()
     g.send_held()
     g.open_again()
     g.tell_records()
@@ -420,10 +462,13 @@ priv fn Gateway.sweep(mut g: Gateway) needs { std.sys.Clock, std.sys.Net } {
         let token = c.token
         if !(c.broken || is_done || is_quiet || is_late) { i += 1; continue }
         g.leave(token)
+        g.has_left = true
         // Closing the socket takes it out of the poller too.
         if g.conns.try_remove(i) is .Some(gone) { Conn.close(move gone) }
     }
+    let hubs = g.hubs.len()
     g.hubs.retain { h => g.sockets.any { k => k.subs.any { sub => sub.serial == h.serial } } }
+    if g.hubs.len() < hubs { g.has_left = true }
     g.seats.retain { s => !s.is_done() }
 }
 
@@ -556,10 +601,17 @@ priv fn Gateway.read_board(mut g: Gateway, i: u64, at: u64, r: Request) needs { 
 
 // ---- Calls to Temper
 
-fn Gateway.ask(mut g: Gateway, move errand: Errand, move why: Why) {
+/// Have a call made. One that Temper holds is of the share of `who`.
+fn Gateway.ask(mut g: Gateway, move errand: Errand, move why: Why, who: str = "") {
     let n = g.new_number()
+    let held: Option<(Errand, str)> = .None
+    if errand.is_held() {
+        held = .Some((errand.clone(), who.clone()))
+        g.held += 1
+        g.held_by.insert(who.clone(), g.held_of(who) + 1)
+    }
+    g.asked.insert(n, Asked { why, held })
     g.waiting.push(Order { n, errand })
-    g.asked.insert(n, why)
 }
 
 /// Give the workers as much as may be under way, first come first served.
@@ -589,14 +641,94 @@ priv fn Gateway.read_as_reader(mut g: Gateway, key: Key, beyond: Option<u64>) ->
     .Read { key: its, token, beyond, patience_ms: g.config.patience_ms }
 }
 
+// ---- What Temper holds
+
+priv fn Gateway.held_of(g: Gateway, who: str) -> u64 { g.held_by.get(who) ?? 0 }
+
+/// Whether Temper may hold one more request for somebody. Nobody has all the room, so one person's many open pages keep
+/// nobody else waiting.
+fn Gateway.may_hold(g: Gateway, who: str) -> bool { g.held < g.config.most_held() && (who.is_empty() || g.held_of(who) < g.config.most_held_each()) }
+
+/// Forget what a call was for, and make room if Temper held it.
+priv fn Gateway.forget(mut g: Gateway, n: u64) -> Option<Asked> needs { std.sys.Net } {
+    if g.holds.view_linear().find_index({ h => h.n == n }) is .Some(i) && g.holds.try_remove(i) is .Some(gone) { Held.close(move gone) }
+    let asked = g.asked.remove(n)?
+    if asked.held is .Some((_, who)) {
+        g.held -= 1
+        let left = g.held_of(who) - 1
+        if left == 0 { let _ = g.held_by.remove(who) } else { g.held_by.insert(who.clone(), left) }
+    }
+    .Some(asked)
+}
+
+/// Send a request that Temper holds to where a worker found Temper to be.
+priv fn Gateway.hold(mut g: Gateway, n: u64, to: Vec<std.sys.SocketAddr>) needs { Loop } {
+    let .Some(Asked { held: .Some((errand, _)), .. }) = g.asked.get_cloned(n) else { return }
+    let .Some(request) = request_of(g.config.temper, errand) else { return }
+    let begun = try {
+        if g.roots.is_none() { g.roots = .Some(temper_remote.roots_for(g.config.temper)?) }
+        temper_remote.Exchange.start(request, g.roots ?? tls.TrustStore.new(), to, n)?
+    }
+    match move begun {
+        .Ok(exchange) => {
+            g.holds.push_linear(Held { n, exchange })
+            g.go_on(n, false)
+        },
+        .Err(e) => g.finish(n, .Lost { why: "$e" }),
+    }
+}
+
+/// Go on with such a request, and have a worker read the answer once it is whole.
+priv fn Gateway.go_on(mut g: Gateway, n: u64, is_ready: bool) needs { Loop } {
+    let .Some(i) = g.holds.view_linear().find_index({ h => h.n == n }) else { return }
+    loop (is_first: bool = true) {
+        match (try g.holds[i].exchange.go_on(mut g.poller, is_ready && is_first)) {
+            .Ok(.More) => continue(false),
+            .Ok(.Waits) => return,
+            .Ok(.Whole) => {
+                let answer = g.holds[i].exchange.take_answer()
+                if g.holds.try_remove(i) is .Some(done) { Held.close(move done) }
+                if g.asked.get_cloned(n) is .Some(Asked { held: .Some((errand, _)), .. }) { g.waiting.push(Order { n, errand, answer: .Some(answer) }) }
+                return
+            },
+            .Err(e) => { g.finish(n, .Lost { why: "$e" }); return },
+        }
+    }
+}
+
+/// See to the requests whose time is up.
+priv fn Gateway.time_out(mut g: Gateway) needs { Loop } {
+    let now = std.sys.Clock.now()
+    for n in [h.n for h in g.holds.view_linear() if now >= h.exchange.due_ns()] { g.go_on(n, false) }
+}
+
+/// Give up each request that Temper holds for somebody who has left, so that its room is there for the next at once.
+priv fn Gateway.let_go(mut g: Gateway) needs { std.sys.Net } {
+    if !g.has_left { return }
+    g.has_left = false
+    let idle: Vec<u64> = []
+    g.asked.for_each { n, asked => if asked.held.is_some() && !g.is_wanted(asked.why) { idle.push(n) } }
+    for n in idle { let _ = g.forget(n) }
+}
+
+/// Whether anybody is there to hear what a call that Temper holds was made for.
+priv fn Gateway.is_wanted(g: Gateway, why: Why) -> bool {
+    match why {
+        .Watch { serial, .. } => g.hub_of(serial).is_some(),
+        .Follow { socket, key, serial, .. } => g.socket_at(socket) is .Some(k) && g.sockets[k].subs.any({ sub => sub.key == key && sub.serial == serial }),
+        .Changes { socket, set, .. } => g.socket_at(socket) is .Some(k) && g.sockets[k].sets.any({ s => s.set == set }),
+        .Pass { conn, .. } | .List { conn, .. } => g.conn_at(conn).is_some(),
+        _ => true,
+    }
+}
+
 /// Take an answer of Temper's to what asked for it.
 priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
-    let .Some(why) = g.asked.remove(n) else { return }
+    let .Some(Asked { why, .. }) = g.forget(n) else { return }
     let now = elapsed_ms()
     let found = reply.or_no_record()
     match why {
         .Watch { key, serial, is_held } => {
-            if is_held { g.held -= 1 }
             let .Some(h) = g.hubs.find_index({ h => h.serial == serial }) else { return }
             if found is .Seen { snapshot } {
                 if g.hubs[h].take(snapshot, is_held, now) { g.has_moved(key, serial, snapshot) }
@@ -607,11 +739,9 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         },
         .Open { socket, key, serial } => g.show(socket, key, serial, reply),
         .Follow { socket, key, serial, is_held } => {
-            if is_held { g.held -= 1 }
             g.show_moved(socket, key, serial, is_held, reply)
         },
         .Changes { socket, set, is_held } => {
-            if is_held { g.held -= 1 }
             g.tell_changes(socket, set, is_held, reply)
         },
         .Move { socket, command, key, lesson } => g.answer_move(socket, command, key, lesson, reply),
@@ -627,14 +757,12 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
             }
             g.conns[i].answer(answer, true)
         },
-        .Look { is_held } => { if is_held { g.held -= 1 }; g.has_looked(reply) },
-        .Pass { conn, keep_alive, changes, is_held } => {
-            if is_held { g.held -= 1 }
+        .Look => g.has_looked(reply),
+        .Pass { conn, keep_alive, changes } => {
             if changes && reply is .Passed { status, .. } && status < 300 { g.look_soon() }
             g.hand_back(conn, keep_alive, reply, g.headers_for())
         },
-        .List { conn, keep_alive, is_held } => {
-            if is_held { g.held -= 1 }
+        .List { conn, keep_alive } => {
             if reply is .Passed { status: 200, body, .. } && Status.read(body) is .Some(status) {
                 g.reply_to(conn, Answer.json(200, g.list_json(status)), keep_alive)
             } else {
@@ -655,7 +783,7 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
 /// What went wrong, for whoever runs this gateway.
 priv fn words_of(reply: Reply) -> str {
     match reply {
-        .Seen { .. } | .Found { .. } | .Passed { .. } | .Way { .. } => "",
+        .Seen { .. } | .Found { .. } | .Passed { .. } | .Way { .. } | .At { .. } => "",
         .Refused { status, body } => "$status $body",
         .Lost { why } => why.clone(),
     }
@@ -760,6 +888,7 @@ priv fn Gateway.refuse(mut g: Gateway, socket: u64, command: Option<str>, status
 priv fn Gateway.leave(mut g: Gateway, socket: u64) {
     let .Some(k) = g.socket_at(socket) else { return }
     let .Some(gone) = g.sockets.try_remove(k) else { return }
+    g.has_left = true
     if !gone.seated { return }
     if g.seats.find_index({ s => s.key == gone.own && s.subject == gone.subject }) is .Some(at) { g.seats[at].sockets -= 1 }
 }
@@ -780,7 +909,10 @@ priv fn Gateway.do_ask(mut g: Gateway, k: u64, text: str) needs { Loop } {
             if g.sockets[k].sets.len() >= SETS_MAX { g.say_error(at, .None, 400, "a socket may follow $SETS_MAX types of record"); return }
             g.sockets[k].sets.push(SetSub { set, after })
         },
-        .UnsubscribeSet { set } => g.sockets[k].sets.retain { s => s.set != set },
+        .UnsubscribeSet { set } => {
+            g.sockets[k].sets.retain { s => s.set != set }
+            g.has_left = true
+        },
         .Move { command, name, input, target } => g.start_move(k, command, name, input, key_of(own, target)),
         .Ephemeral { channel, data, target } => {
             let key = key_of(own, target)
@@ -817,7 +949,10 @@ priv fn Gateway.follow(mut g: Gateway, k: u64, key: Key, is_back: bool) needs { 
     g.sockets[k].subs.push(Sub { key: key.clone(), serial, is_back, sent: .None, again_ms: .Some(elapsed_ms()), misses: 0 })
 }
 
-priv fn Gateway.unfollow(mut g: Gateway, k: u64, key: Key) { if g.sockets[k].subs.find_index({ sub => sub.key == key }) is .Some(j) { let _ = g.sockets[k].subs.try_remove(j) } }
+priv fn Gateway.unfollow(mut g: Gateway, k: u64, key: Key) {
+    if g.sockets[k].subs.find_index({ sub => sub.key == key }) is .Some(j) { let _ = g.sockets[k].subs.try_remove(j) }
+    g.has_left = true
+}
 
 /// Read each record that a socket has yet to be shown, as the player themselves.
 priv fn Gateway.open_again(mut g: Gateway) needs { std.sys.Clock } {
@@ -912,8 +1047,7 @@ priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
         g.hubs[h].asked_ms = now
         let key = g.hubs[h].key.clone()
         let known: Option<u64> = if g.hubs[h].latest is .Some(s) { .Some(s.position) } else { .None }
-        let is_held = known.is_some() && g.held < HELD_MAX
-        if is_held { g.held += 1 }
+        let is_held = known.is_some() && g.may_hold("")
         let errand = g.read_as_reader(key, if is_held { known } else { .None })
         g.ask(errand, .Watch { key, serial: g.hubs[h].serial, is_held })
     }
@@ -929,10 +1063,10 @@ priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
             if g.sockets[k].subs[j].reading || now < g.sockets[k].subs[j].read_ms || !is_kept { continue }
             g.sockets[k].subs[j].reading = true
             let key = g.sockets[k].subs[j].key.clone()
-            let is_held = g.held < HELD_MAX
-            if is_held { g.held += 1 }
+            let who: str = g.sockets[k].subject.clone()
+            let is_held = g.may_hold(who)
             let errand = Errand.Read { key: g.at_temper(key), token: g.sockets[k].token.clone(), beyond: if is_held { .Some(sent) } else { .None }, patience_ms: g.config.patience_ms }
-            g.ask(errand, .Follow { socket: g.sockets[k].at, key, serial, is_held })
+            g.ask(errand, .Follow { socket: g.sockets[k].at, key, serial, is_held }, who)
         }
     }
 }
@@ -953,9 +1087,9 @@ priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, w
             g.sockets[k].subs[j].is_there = is_there
             g.sockets[k].subs[j].is_lost = if is_there { false } else { was_there || g.sockets[k].subs[j].is_lost }
             // Temper holds no read of what is not there for its caller, so such an answer is no reason to ask at once.
-            if is_new || (was_held && is_there) {
+            if is_new || is_there {
                 g.sockets[k].subs[j].misses = 0
-                g.sockets[k].subs[j].read_ms = if is_new { now } else { now + HELD_MS }
+                g.sockets[k].subs[j].read_ms = if is_new { now } else if was_held { now + HELD_MS } else { now + FULL_MS }
             } else {
                 g.sockets[k].subs[j].read_ms = now + wait_after(g.sockets[k].subs[j].misses)
                 g.sockets[k].subs[j].misses += 1
@@ -993,12 +1127,12 @@ priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
             let set = g.sockets[k].sets[j].set.clone()
             // The first answer comes at once, and says where to go on from.
             let after = g.sockets[k].sets[j].after
-            let is_held = after.is_some() && g.held < HELD_MAX
-            if is_held { g.held += 1 }
+            let who: str = g.sockets[k].subject.clone()
+            let is_held = after.is_some() && g.may_hold(who)
             let from: str = if after is .Some(n) { "&after=$n${if is_held { "" } else { "&timeout_ms=0" }}" } else { "" }
             let path = "${g.temper_path(g.sockets[k].own.app)}/tdata/$$events?set=$set$from"
             let errand = Errand.Pass { method: "GET", path, headers: [("Authorization", "Bearer ${g.sockets[k].token}")], body: [], is_held }
-            g.ask(errand, .Changes { socket: g.sockets[k].at, set, is_held })
+            g.ask(errand, .Changes { socket: g.sockets[k].at, set, is_held }, who)
         }
     }
 }
@@ -1019,11 +1153,9 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, set: str, was_held: bo
         let is_first = g.sockets[k].sets[j].after.is_none()
         g.sockets[k].sets[j].after = .Some(after)
         if is_first || !rows.is_empty() { g.say(socket, changes_text(set, after, if rows.is_empty() { "[]" } else { rows })) }
-        if is_first || !rows.is_empty() || was_held {
-            g.sockets[k].sets[j].misses = 0
-            g.sockets[k].sets[j].read_ms = if rows.is_empty() && !is_first { now + HELD_MS } else { now }
-            return
-        }
+        g.sockets[k].sets[j].misses = 0
+        g.sockets[k].sets[j].read_ms = if is_first || !rows.is_empty() { now } else if was_held { now + HELD_MS } else { now + FULL_MS }
+        return
     } else if reply is .Passed { status, body, .. } && status >= 400 && status < 500 {
         // Temper lists them nothing of this type, or no longer.
         g.refuse(socket, .None, status, refusal(body))
