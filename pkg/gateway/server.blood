@@ -42,6 +42,10 @@ priv const UNSENT_MAX: u64 = 1_048_576
 /// How much of what has left a connection's buffer before the rest is moved up, so that one which is never empty does not grow.
 priv const SENT_KEPT: u64 = 262_144
 
+/// How many connections may wait to be let in. The system turns away those beyond it, who try again only after a second or
+/// more, and one change may have thousands ask on at once. It is as many as Linux allows unless it is told otherwise.
+priv const BACKLOG: i32 = 4_096
+
 /// The longest the loop waits when nothing is due.
 priv const TICK_MS: u64 = 250
 
@@ -270,7 +274,7 @@ pub linear struct Gateway {
 pub bundle Loop = { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots }
 
 pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(config.listen, .{})?
+    let listener = std.sys.Net.listen(config.listen, .{ backlog: BACKLOG })?
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let poller = std.sys.Poll.open()?

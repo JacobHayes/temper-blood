@@ -14,6 +14,10 @@ priv const HOLD_MS: u64 = 5_000
 /// The longest that a request waits for an automaton's standing to change, or for the list of automatons to.
 priv const STANDING_MS: u64 = 60_000
 
+/// How many connections may wait to be let in. The system turns away those beyond it, who try again only after a second or
+/// more, and one change may have thousands ask on at once. It is as many as Linux allows unless it is told otherwise.
+priv const BACKLOG: i32 = 4_096
+
 /// How often a waiting read looks for the moves of other nodes. Those of its own node wake it at once.
 priv const PEEK_MS: u64 = 25
 
@@ -700,7 +704,7 @@ pub fn Server.open_bound(
     move gate: Gate,
 ) -> Server needs { Outside } fails { std.sys.IoError } {
     errdefer Engine.close(move engine)
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: bind, port }, .{})?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: bind, port }, .{ backlog: BACKLOG })?
     errdefer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let poller = std.sys.Poll.open()?
