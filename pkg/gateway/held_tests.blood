@@ -8,6 +8,8 @@ priv linear struct HoldingTemper {
     /// The requests it holds, and how many it was ever asked to.
     lines: Vec<std.os.Fd>,
     asked: u64 = 0,
+    /// How many others it answered.
+    other: u64 = 0,
     /// Say something to each of them, which has the gateway read what there is.
     answers: bool = false,
 }
@@ -48,6 +50,7 @@ priv fn holding_turns(mut g: Gateway, mut h: HoldingTemper, orders: std.sync.Cha
     loop {
         g.turn(orders, done)?
         while orders.try_recv() is .Ok(order) {
+            if !order.errand.is_held() { h.other += 1 }
             let reply: Reply = if order.errand.is_held() && order.answer.is_none() { .At { to: [to] } } else { h.played.answer(order.errand) }
             let _ = done.send(Finished { n: order.n, reply }).is_ok()
         }
@@ -145,5 +148,44 @@ test "Temper may hold more requests than there are workers, and none of them kee
         h.played.position = 2
         h.answers = true
         for page in pages.view_linear() { assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"position\":2,") })?.is_some() }
+    }
+}
+
+test "those who find no room are not asked for more often the more of them there are, and a program's own request waits for its turn" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = holding_gateway(" --held-max 1 --dynamic")?
+        defer Gateway.close(move g)
+        let h = HoldingTemper.open(PlayedTemper { issuer: issuer()? })?
+        defer HoldingTemper.close(move h)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let pages = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
+        let many = FULL_MS / FULL_GAP_MS * 2
+        for _ in 0..many {
+            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
+            played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
+            // Only so many connections wait to be let in.
+            g.turn(orders, done)?
+        }
+        // Each is shown what there is at once, and asked for once more when its turn comes.
+        for page in pages.view_linear() { assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"CHANGES\"") })?.is_some() }
+        let _ = holding_turns(mut g, mut h, orders, done, FULL_MS, { _t => false })?
+        let before = h.other
+        let _ = holding_turns(mut g, mut h, orders, done, FULL_MS, { _t => false })?
+        assert h.other > before && h.other - before <= FULL_MS / FULL_GAP_MS + 10
+
+        let asks: Vec<(u64, u64, u64)> = [(0, 0, 1_000), (1, 400, 2_000)]
+        for (after, least, most) in asks {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.set_nonblocking(fd, true)?
+            let token = h.played.issuer.sign("home", "ada", wall_ms() / 1_000, 600)
+            played_send(fd, std.bytes.of_str("GET /api/automatons/chores/tdata/$$events?set=Task&after=$after&timeout_ms=500 HTTP/1.1\r\nAuthorization: Bearer $token\r\n\r\n"))?
+            let took = holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(fd, "\"rows\"") })? ?? 9_999
+            assert took >= least && took < most
+        }
     }
 }

@@ -336,6 +336,7 @@ priv fn Gateway.list(mut g: Gateway, i: u64, r: Request, path: str) needs { std.
     let who = g.asker(r)
     let is_held = may_wait && g.may_hold(who)
     g.conns[i].waiting = true
+    if may_wait && !is_held { g.keep_spare(i, r) }
     g.ask(.Pass { method: "GET", path: asked_at(path, r.query, is_held || !may_wait), headers: passed_on(r), body: [], is_held }, .List { conn: g.conns[i].token, keep_alive: r.keep_alive }, who)
 }
 
@@ -355,6 +356,7 @@ priv fn Gateway.pass(mut g: Gateway, i: u64, r: Request, path: str, changes: boo
     let may_wait = path.ends_with("/tdata/$$events")
     let who = g.asker(r)
     let is_held = r.method == "GET" && may_wait && g.may_hold(who)
+    if r.method == "GET" && may_wait && !is_held { g.keep_spare(i, r) }
     let whole = asked_at(path, r.query, is_held || !may_wait)
     g.send_on(Passing { conn: g.conns[i].token, keep_alive: r.keep_alive, changes, is_held, who, method: r.method.clone(), path: whole, headers: passed_on(r), body: r.body.clone() })
 }

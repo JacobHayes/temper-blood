@@ -10,9 +10,14 @@ namespace temper_gateway
 /// a small machine. Requests that Temper holds take none: the loop waits for their answers itself.
 priv const CALLS_MAX: u64 = 224
 
-/// How soon to ask again for what Temper would hold if this gateway had room for one more such request. It is always the
-/// same, so whoever finds no room hears of a move this late at most and no later.
+/// How soon to ask again for what Temper would hold if this gateway had room for one more such request, and how far apart all
+/// such questions are at least. Asking costs Temper more than holding does, so many who find no room are asked for less often
+/// each, and not more often together: they hear of a move later, and nobody else pays for them.
 const FULL_MS: u64 = 2_000
+priv const FULL_GAP_MS: u64 = 20
+
+/// How long a program's own request is kept when there was no room to have Temper hold it, unless it says less.
+priv const SPARE_MS: u64 = 25_000
 
 /// How many of those one socket may have. A person makes one move at a time.
 priv const MOVES_MAX: u64 = 32
@@ -150,6 +155,10 @@ priv linear struct Conn {
     /// Whether this turn sees to it, and when its next alarm rings.
     is_up: bool = false,
     alarm_ms: u64 = NEVER,
+    /// Its request is one that Temper had no room to hold: until when it may wait, and what it knows of already.
+    spare: Option<(u64, str)> = .None,
+    /// An answer that says nothing new, and when it goes.
+    late: Option<(u64, Answer, bool)> = .None,
 }
 
 /// One browser's WebSocket. It holds a token, so it has no `Show`.
@@ -222,6 +231,8 @@ pub linear struct Gateway {
     /// When to see to each connection, and to each request that Temper holds, though nothing happens to it. One may ring for
     /// nothing, or for what is gone.
     priv alarms: std.BinaryHeap<std.Reverse<(u64, u64)>>,
+    /// When the last of those who found no room is asked for.
+    priv spare_ms: u64 = 0,
     priv seats: Vec<Seat>,
     /// The player each subject was seen to be, by automaton and subject, where that is not the subject itself.
     priv players: Map<str, str>,
@@ -352,6 +363,7 @@ pub fn Gateway.turn(mut g: Gateway, orders: std.sync.Channel<Order>, done: std.s
         if one.reply is .At { to } { g.hold(one.n, to) } else { g.finish(one.n, one.reply) }
     }
     g.ring()
+    g.answer_late()
     g.sweep()
     g.let_go()
     g.send_held()
@@ -419,6 +431,7 @@ priv fn Gateway.due_ms(g: Gateway, i: u64) -> u64 needs { std.sys.Clock } {
     if c.broken || (c.last && c.sending.is_empty()) { return now }
     let due = NEVER
     if c.linger_ms is .Some(until) { due = until }
+    if c.late is .Some(answer) { due = std.num.min(due, answer.0) }
     if !c.is_socket && !c.waiting { due = std.num.min(due, c.active_ms + QUIET_MS) }
     let .Some(k) = g.socket_at(c.token) else { return due }
     let wall = wall_ms()
@@ -598,8 +611,44 @@ priv fn Conn.answer(mut c: Conn, a: Answer, keep_alive: bool) needs { std.sys.Cl
 /// Answer the request that a connection waits for, if it is still there.
 fn Gateway.reply_to(mut g: Gateway, conn: u64, a: Answer, keep_alive: bool) needs { std.sys.Clock } {
     let .Some(i) = g.conn_at(conn) else { return }
-    g.conns[i].answer(a, keep_alive)
     g.rouse(conn)
+    if g.conns[i].spare.take() is .Some((until, known)) && a.says_nothing_but(known) {
+        // Whoever asked would ask again at once, so they are told when it is their turn.
+        g.conns[i].late = .Some((std.num.min(until, g.next_spare()), a.clone(), keep_alive))
+        return
+    }
+    g.conns[i].answer(a, keep_alive)
+}
+
+/// Whether this is Temper's answer that nothing has happened since what whoever asked knows of.
+priv fn Answer.says_nothing_but(a: Answer, known: str) -> bool {
+    if a.status != 200 { return false }
+    let doc = std.json.Doc.parse_bytes(a.body) catch { std.json.Bad { .. } => return false }
+    if doc.root().get("rows") is .Some(rows) { rows.len() == 0 } else { text_in(doc.root(), "at") == .Some(known.clone()) }
+}
+
+/// When to ask for the next of those who found no room.
+priv fn Gateway.next_spare(mut g: Gateway) -> u64 needs { std.sys.Clock } {
+    g.spare_ms = std.num.max(elapsed_ms() + FULL_MS, g.spare_ms + FULL_GAP_MS)
+    g.spare_ms
+}
+
+/// Give the answers that were kept for as long as they are to be.
+priv fn Gateway.answer_late(mut g: Gateway) needs { std.sys.Clock } {
+    let now = elapsed_ms()
+    for token in g.up {
+        let .Some(i) = g.conn_at(token) else { continue }
+        if !(g.conns[i].late is .Some(kept) && now >= kept.0) { continue }
+        if g.conns[i].late.take() is .Some((_, answer, keep_alive)) { g.conns[i].answer(answer, keep_alive) }
+    }
+}
+
+/// Keep what connection `i` asked for as Temper would have, if it had held it.
+fn Gateway.keep_spare(mut g: Gateway, i: u64, r: Request) needs { std.sys.Clock } {
+    let after: Option<str> = if r.asked("after") is .Some(n) { .Some(n) } else { r.asked("$$after") }
+    let .Some(known) = after else { return }
+    let most = (try std.num.parse_u64(r.asked("timeout_ms") ?? "$SPARE_MS")).ok() ?? SPARE_MS
+    g.conns[i].spare = .Some((elapsed_ms() + std.num.min(most, SPARE_MS), known))
 }
 
 /// Answer a request, or start on what it asks for.
@@ -839,7 +888,9 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
             let .Some(h) = g.hubs.find_index({ h => h.serial == serial }) else { return }
             let was_refused = g.hubs[h].is_refused
             if found is .Seen { snapshot } {
-                if g.hubs[h].take(snapshot, is_held, now) { g.has_moved(key, serial, snapshot) }
+                let has_moved = g.hubs[h].take(snapshot, is_held, now)
+                if !has_moved && !is_held && snapshot.body != "null" { g.hubs[h].read_ms = g.next_spare() }
+                if has_moved { g.has_moved(key, serial, snapshot) }
             } else {
                 if g.hubs[h].fail(now) { g.troubles.push("cannot read ${key.app}/${key.record}/${key.id}: ${words_of(reply)}") }
                 g.hubs[h].is_refused = reply is .Refused { status, .. } && status is 401 | 403
@@ -1220,7 +1271,7 @@ priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, w
             // Temper holds no read of what is not there for its caller, so such an answer is no reason to ask at once.
             if is_new || is_there {
                 g.sockets[k].subs[j].misses = 0
-                g.sockets[k].subs[j].read_ms = if is_new { now } else if was_held { now + HELD_MS } else { now + FULL_MS }
+                g.sockets[k].subs[j].read_ms = if is_new { now } else if was_held { now + HELD_MS } else { g.next_spare() }
             } else {
                 g.sockets[k].subs[j].read_ms = now + wait_after(g.sockets[k].subs[j].misses)
                 g.sockets[k].subs[j].misses += 1
@@ -1287,7 +1338,7 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, set: str, was_held: bo
         g.sockets[k].sets[j].after = .Some(after)
         if is_first || !rows.is_empty() { g.say(socket, changes_text(set, after, if rows.is_empty() { "[]" } else { rows })) }
         g.sockets[k].sets[j].misses = 0
-        g.sockets[k].sets[j].read_ms = if is_first || !rows.is_empty() { now } else if was_held { now + HELD_MS } else { now + FULL_MS }
+        g.sockets[k].sets[j].read_ms = if is_first || !rows.is_empty() { now } else if was_held { now + HELD_MS } else { g.next_spare() }
         return
     } else if reply is .Passed { status, body, .. } && status >= 400 && status < 500 {
         // Temper lists them nothing of this type, or no longer.
