@@ -122,7 +122,7 @@ fn Here.grants_from(here: Here) -> Writer {
 }
 
 /// Leave out the grants that are over at `now_ms`.
-priv fn Writer.still_good(mut w: Writer, now_ms: i64) {
+fn Writer.still_good(mut w: Writer, now_ms: i64) {
     w.push("(\"expiry_ms\" IS NULL OR \"expiry_ms\" > ")
     w.bind(.Int(now_ms))
     w.push(")")

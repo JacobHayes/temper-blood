@@ -74,8 +74,10 @@ pub linear struct Engine {
     priv sync_ms: u64 = 0,
     /// Automatons that this node moved a record of since `take_moved`.
     priv moved: Vec<temper_sqldb.Address>,
-    /// Each automaton that takes its callers' roles from a record of another, with that other one.
-    priv listing: Vec<(temper_sqldb.Address, temper_sqldb.Address)>,
+    priv listing: Vec<Listing>,
+    priv looked: Vec<Looked> = [],
+    /// Automatons whose callers may do something else since the last look there.
+    priv recalled: Vec<temper_sqldb.Address> = [],
     /// Automatons whose callers may hold other roles since `take_relisted`.
     priv relisted: Vec<temper_sqldb.Address>,
     priv watched: Vec<Watched>,
@@ -496,19 +498,14 @@ fn Engine.has_moved(mut e: Engine, i: u64) {
 
 /// A record of `lister` moved, so whoever watches an automaton that takes its callers' roles from one may hold another now.
 priv fn Engine.relist(mut e: Engine, lister: temper_sqldb.Address) {
-    for pair in e.listing { if pair.1 == lister && !e.relisted.contains(pair.0) { e.relisted.push(pair.0.clone()) } }
-}
-
-/// What `app` lets its callers do rests on a record of `lister` from now on.
-fn Engine.follow_list(mut e: Engine, app: temper_sqldb.Address, lister: temper_sqldb.Address) {
-    if !e.listing.any({ pair => pair.0 == app && pair.1 == lister }) { e.listing.push((app.clone(), lister.clone())) }
+    for l in e.listing { if l.lister == lister && l.app != lister && !e.relisted.contains(l.app) { e.relisted.push(l.app.clone()) } }
 }
 
 /// The automatons whose callers may hold other roles since the last call, by a list that moved.
 pub fn Engine.take_relisted(mut e: Engine) -> Vec<temper_sqldb.Address> { std.mem.replace(mut e.relisted, []) }
 
 /// Whether the automaton takes roles from a list, as far as this node has seen.
-pub fn Engine.takes_lists(e: Engine, app: temper_sqldb.Address) -> bool { e.listing.any { pair => pair.0 == app } }
+pub fn Engine.takes_lists(e: Engine, app: temper_sqldb.Address) -> bool { e.listing.any { l => l.app == app && l.lister != app } }
 
 priv fn Engine.note(mut e: Engine, app: temper_sqldb.Address, notes: Vec<str>) { for n in notes { e.troubles.push("${app.text()}: $n") } }
 

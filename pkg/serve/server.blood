@@ -599,8 +599,9 @@ priv enum Wait {
     Verdict { id: u64, since_ms: u64, keep_alive: bool },
     /// Its record to reach a position, or the time to be up.
     Position { place: Place, caller: Caller, min_position: u64, until_ms: u64, keep_alive: bool },
-    /// A record of the type that `ask` names to change, or the time to be up. Up to `seen` nothing is for the caller.
-    Changes { app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller, until_ms: u64, keep_alive: bool },
+    /// A record of the type that `ask` names to change, or the time to be up. Up to `seen` nothing is for the caller, who
+    /// held what `who` does when this node last read for them.
+    Changes { app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller, who: Caller, until_ms: u64, keep_alive: bool },
     /// An automaton to be at something else than what `after` names, or the time to be up.
     Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
     /// The automatons that are there for its caller to be others than those they know of, or the time to be up.
@@ -731,6 +732,9 @@ pub fn Server.port(s: Server) -> u16 needs { std.sys.Net } fails { std.sys.IoErr
 
 /// What wakes this server's `turn`, for the workers it is given. There is one for each server.
 pub fn Server.bell(mut s: Server) -> std.sys.Waker fails { std.sys.IoError } { s.poller.waker(std.sys.Token { raw: BELL })? }
+
+/// No other node uses these records, so there is nothing to look for but what a word may be lost of.
+pub fn Server.has_no_peers(mut s: Server) { s.hears = .Some(true) }
 
 /// What went wrong since the last call.
 pub fn Server.take_troubles(mut s: Server) -> Vec<str> { s.engine.take_troubles() }
@@ -921,7 +925,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Changes { app, ask, caller } => {
             let got = s.engine.changes(app, ask, 0, caller)
             if got.waits && ask.hold_ms > 0 {
-                s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: got.seen, caller: caller.clone(), until_ms: elapsed_ms() + held_for(ask.hold_ms, until_ms), keep_alive })
+                s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: got.seen, caller: caller.clone(), who: got.who, until_ms: elapsed_ms() + held_for(ask.hold_ms, until_ms), keep_alive })
                 return
             }
             got.answer
@@ -1027,37 +1031,60 @@ priv fn Server.asks_again(s: Server, caller: Caller, moved: Vec<temper_sqldb.Add
     caller.held_in.is_some() && (now_ms >= s.look_ms || caller.stands_on() is .Some(app) && moved.contains(app))
 }
 
-/// Read again for each connection that waits for a record to move, or whose time is up. What it reads
-/// then is what it may see now. `relisted` are automatons whose callers may hold other roles, so whoever waits there and
+/// See again for each request that is held whether there is something to tell, or its time is up. What is read
+/// then is what the caller may see now. `relisted` are automatons whose callers may hold other roles, so whoever waits there and
 /// was taken off a list is told at once, and so is whoever holds a token that a record stands behind no more.
 priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>, relisted: Vec<temper_sqldb.Address>) needs { Outside } {
     let start = elapsed_ms()
     let peeks = start >= s.peek_ms
     let stands = start >= s.stand_ms
+    let asks = start >= s.look_ms
+    // Where to look: the automatons that somebody waits on, and those whose records stand behind their tokens.
+    let apps: Map<temper_sqldb.Address, bool> = Map.new<temper_sqldb.Address, bool>()
+    if peeks || asks || !moved.is_empty() || !relisted.is_empty() {
+        for i in 0..s.conns.len_linear() {
+            let .Some(wait) = s.conns[i].waiting else { continue }
+            if wait is .Position { place: Place { app, .. }, .. } | .Changes { app, .. } && !apps.contains(app) && (peeks || moved.contains(app) || relisted.contains(app)) { apps.insert(app.clone(), true) }
+            if wait is .Position { caller, .. } | .Changes { caller, .. } | .Status { caller, .. } && caller.held_in.is_some() && caller.stands_on() is .Some(app) && !apps.contains(app) && moved.contains(app) { apps.insert(app, true) }
+        }
+    }
+    let glances = s.engine.look_at(apps.keys())
+    if peeks { s.engine.look_only(glances) }
+    let ended: Map<str, Option<Answer>> = Map.new<str, Option<Answer>>()
     for i in 0..s.conns.len_linear() {
+        let due = s.due(i, start, glances, peeks, stands, moved)
+        let doubts = s.doubts(i, glances, asks)
+        if due is .No && !doubts { continue }
         let .Some(wait) = s.conns[i].waiting.take() else { continue }
-        if wait is .Position { caller, keep_alive, .. } | .Changes { caller, keep_alive, .. } | .Status { caller, keep_alive, .. } && s.asks_again(caller, moved, start) && s.engine.ended(caller) is .Some(answer) {
-            s.reply(i, answer, keep_alive)
+        if doubts && wait is .Position { caller, keep_alive, .. } | .Changes { caller, keep_alive, .. } | .Status { caller, keep_alive, .. } {
+            // Many requests of one person come with one delegation.
+            let key = "${caller.held_in.clone() ?? ""} ${caller.tenant} ${caller.known_as.clone() ?? ""} ${caller.person.clone() ?? ""}"
+            if !ended.contains(key) { ended.insert(key.clone(), s.engine.ended(caller)) }
+            if ended.get_view(key) is .Some(.Some(answer)) { s.reply(i, answer, keep_alive); continue }
+        }
+        if due is .No { s.conns[i].waiting = .Some(wait); continue }
+        if due is .Past(to) {
+            if wait is .Changes { app, ask, caller, who, until_ms, keep_alive, .. } { s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: to, caller: caller.clone(), who: who.clone(), until_ms, keep_alive }) }
             continue
         }
-        if wait is .Status { ask, caller, until_ms, keep_alive } && (stands || start >= until_ms) {
+        if wait is .Status { ask, caller, until_ms, keep_alive } {
             let its = s.engine.status_for(caller, ask)
             if start >= until_ms || !its.waits { s.reply(i, its.answer, keep_alive); continue }
         }
-        if wait is .Position { place, caller, min_position, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(place.app) || relisted.contains(place.app)) {
+        if wait is .Position { place, caller, min_position, until_ms, keep_alive } {
             let answer = s.engine.ask(place, .Read { caller: caller.clone(), brief: true })
             if start >= until_ms || !is_early(s.engine, place, answer, min_position) {
                 s.reply(i, for_unikon(answer, s.engine.bundle_of(place.app)), keep_alive)
                 continue
             }
         }
-        if wait is .Changes { app, ask, seen, caller, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(app) || relisted.contains(app)) {
+        if wait is .Changes { app, ask, seen, caller, until_ms, keep_alive, .. } {
             let got = s.engine.changes(app, ask, seen, caller)
             if start >= until_ms || !got.waits { s.reply(i, got.answer, keep_alive); continue }
-            s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: got.seen, caller: caller.clone(), until_ms, keep_alive })
+            s.conns[i].waiting = .Some(.Changes { app: app.clone(), ask: ask.clone(), seen: got.seen, caller: caller.clone(), who: got.who, until_ms, keep_alive })
             continue
         }
-        if wait is .Standing { app, after, until_ms, keep_alive } && (peeks || start >= until_ms || moved.contains(app)) {
+        if wait is .Standing { app, after, until_ms, keep_alive } {
             let its = s.engine.app_status(app)
             if start >= until_ms || its.version != after { s.reply(i, its.answer, keep_alive); continue }
         }
@@ -1065,6 +1092,44 @@ priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>, relis
     }
     // Many of them would keep the node from everything else, so it spends no more than a tenth of its time here.
     if peeks { s.peek_ms = elapsed_ms() + std.num.max(if s.hears ?? false { HEARING_MS } else { PEEK_MS }, (elapsed_ms() - start) * 10) }
+}
+
+/// What a look means for one request that is held.
+priv enum Due {
+    No,
+    /// Nothing up to this position is for its caller, so they need not be read for because of it again.
+    Past(u64),
+    /// It is asked again, and may be answered.
+    Yes,
+}
+
+/// Whether connection `i` holds a request that is to be asked again.
+priv fn Server.due(s: Server, i: u64, now_ms: u64, glances: Map<temper_sqldb.Address, Glance>, peeks: bool, stands: bool, moved: Vec<temper_sqldb.Address>) -> Due {
+    let yes = match s.conns[i].waiting {
+        .Some(.Status { until_ms, .. }) => stands || now_ms >= until_ms,
+        .Some(.Standing { app, until_ms, .. }) => peeks || now_ms >= until_ms || moved.contains(app),
+        .Some(.Position { place, until_ms, .. }) => now_ms >= until_ms || match glances.get_view(place.app) { .None => false, .Some(.Everyone) => true, .Some(.Stirred(stir)) => stir.touched(place.record, place.id) },
+        .Some(.Changes { app, ask, seen, who, until_ms, .. }) => now_ms >= until_ms || match glances.get_view(app) {
+            .None => false,
+            .Some(.Everyone) => true,
+            .Some(.Stirred(stir)) => {
+                let to = stir.marks.of(ask.record)
+                if to <= seen { return .No }
+                if !s.engine.concerns(stir, app, ask.record, seen, who) { return .Past(to) }
+                true
+            },
+        },
+        _ => false,
+    }
+    if yes { .Yes } else { .No }
+}
+
+/// Whether the record behind the token that came with the request held on connection `i` may name its caller no more.
+priv fn Server.doubts(s: Server, i: u64, glances: Map<temper_sqldb.Address, Glance>, asks: bool) -> bool {
+    let said = match s.conns[i].waiting { .Some(.Position { caller, .. } | .Changes { caller, .. } | .Status { caller, .. }) => if caller.held_in.is_some() { (caller.held_in.clone() ?? "", caller.stands_on()) } else { return false }, _ => return false }
+    if asks { return true }
+    let (.Some(at), .Some(app)) = (temper_sqldb.ListedIn.of(said.0), said.1) else { return false }
+    match glances.get_view(app) { .None => false, .Some(.Everyone) => true, .Some(.Stirred(stir)) => stir.touched(at.record, at.id) }
 }
 
 /// Send each watcher the moves it may hear of, and let go of those whose token or automaton has ended.

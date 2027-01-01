@@ -140,6 +140,7 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
     let alone: Vec<str> = []
     let out = e.stores.granted(app, e.loaded[at].admitted, came, now, mut lists, mut alone)?
     for h in e.loaded[at].admitted.app.held.clone() {
+        e.follow_list(app, app, h.record, h.id, h.field)
         out = e.named_in(at, temper_sqldb.ListedIn { app: app.name.clone(), record: h.record.clone(), id: h.id.clone(), field: h.field.clone() }, out, [h.role.clone()], false, h.role)?
     }
     if lists.is_empty() { return e.placed_public(app, at, out)? }
@@ -152,9 +153,9 @@ pub fn Engine.granted(mut e: Engine, at: u64, caller: Caller, now: u64) -> Calle
         let .Some(list) = temper_sqldb.ListedIn.of(said) else { continue }
         let .Some(lister) = temper_sqldb.meant_in(app.tenant, list.app) else { continue }
         // A change of the list is news for whoever watches this automaton.
-        e.follow_list(app, lister)
         // One that is not there names nobody.
-        let j = e.load(lister) catch { Turned { .. } => continue }
+        let j = e.load(lister) catch { Turned { .. } => { e.follow_list(app, lister, list.record, list.id, list.field); continue } }
+        e.follow_list(app, lister, list.record, list.id, list.field)
         // Whoever asked knows this automaton by where it was.
         if e.place_of(app) != .Some(at) { fail temper_sqldb.StoreError.Stale { opened: 0, stored: 0 } }
         out = e.named_in(j, list, out, roles, alone.contains(said), list.role)?

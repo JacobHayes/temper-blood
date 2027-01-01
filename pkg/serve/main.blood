@@ -543,6 +543,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     let server = Server.open_bound(move engine, bind, port, move gate) catch { std.sys.IoError { .. } => return complain("cannot listen on ${bind.text()}:$port") }
     defer Server.close(move server)
     let bound = server.port() ?? port
+    if !locks.view_linear().is_empty() && !shared { server.has_no_peers() }
     let bell = server.bell() catch { std.sys.IoError { .. } => return complain("cannot wait for the workers") }
     defer std.sys.Waker.release(move bell)
     let jobs = std.sync.Channel.unbounded<Order>()

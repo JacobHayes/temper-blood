@@ -414,6 +414,11 @@ pub fn Stores.changes(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.
     match s.turn(app, a)? { .Some(i) => s.files[i].store.changes(record, after, seen, top, ctx, also)?, .None => s.lines[0].changes(record, after, seen, top, ctx, also)? }
 }
 
+/// What changed in an automaton since `was`.
+pub fn Stores.stir(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, was: temper_sqldb.Marks, now_ms: u64) -> temper_sqldb.Stir needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(app, a)? { .Some(i) => s.files[i].store.stir(was, now_ms.to_i64())?, .None => s.lines[0].stir(was, now_ms.to_i64())? }
+}
+
 /// What would come of these moves. None of them is made.
 pub fn Stores.judge(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, trials: Vec<temper_sqldb.Trial>, ctx: temper_ir.Ctx) -> Vec<temper_sqldb.Judged> needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(app, a)? { .Some(i) => s.files[i].store.judge(trials, ctx)?, .None => s.lines[0].judge(trials, ctx)? }

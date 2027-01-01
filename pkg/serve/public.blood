@@ -37,10 +37,10 @@ fn Engine.kept_public(mut e: Engine, app: temper_sqldb.Address, c: Caller) -> Ca
 /// Whether the rule's record names the automaton now. A record that is not there names none.
 priv fn Engine.is_public(mut e: Engine, rule: PublicRule, app: temper_sqldb.Address) -> bool needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     // A change of the record is news for whoever watches this automaton.
-    e.follow_list(app, rule.app)
+    e.follow_list(app, rule.app, rule.record, app.tenant, rule.field)
     if rule.switch is .Some(at) {
         let .Some(its) = temper_sqldb.meant_in(app.tenant, at.app) else { return false }
-        e.follow_list(app, its)
+        e.follow_list(app, its, at.record, at.id, at.field)
         let place = Place { app: its.clone(), record: at.record.clone(), id: at.id.clone() }
         let i = e.load(its)?
         if e.stores.field(e.loaded[i].admitted, place, at.field)? != .Some(.VBool(true)) { return false }

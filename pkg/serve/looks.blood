@@ -1,0 +1,97 @@
+/// Whom a change concerns, of those whose requests this node holds.
+///
+/// Many may wait on one automaton, and reading again for each of them at each change costs the node that many reads. So
+/// it looks once at what changed there, and reads only for those who may be told something: whoever waits for
+/// a type of which they may read a record that changed, or for that very record. What a caller may read rests on their roles, so
+/// where something changed that gives those, everyone who waits there is read for again.
+namespace temper_serve
+
+/// A field of a record of `lister` that says what the callers of `app` may do there, and what it held when this node last
+/// saw to that, if it could be read.
+priv struct Listing { app: temper_sqldb.Address, lister: temper_sqldb.Address, record: str, id: str, field: str, value: Option<str> }
+
+/// How an automaton was when this node last looked.
+priv struct Looked { app: temper_sqldb.Address, bundle: str, marks: temper_sqldb.Marks }
+
+/// What there is to do for those who wait on an automaton.
+priv enum Glance {
+    /// Nothing that rests on its callers' roles: who is concerned follows from what changed.
+    Stirred(temper_sqldb.Stir),
+    /// Everything, for everyone.
+    Everyone,
+}
+
+/// What a caller may do in `app` rests on this field of a record of `lister` from now on.
+fn Engine.follow_list(mut e: Engine, app: temper_sqldb.Address, lister: temper_sqldb.Address, record: str, id: str, field: str) needs { Outside } {
+    if e.listing.any({ l => l.app == app && l.lister == lister && l.record == record && l.id == id && l.field == field }) { return }
+    // It is read before whoever is let in by it is, so no change after that is missed.
+    let value = e.said_in(lister, record, id, field)
+    e.listing.push(Listing { app: app.clone(), lister: lister.clone(), record: record.clone(), id: id.clone(), field: field.clone(), value })
+}
+
+/// What a field holds now, or `.None` if that can't be read.
+priv fn Engine.said_in(mut e: Engine, app: temper_sqldb.Address, record: str, id: str, field: str) -> Option<str> needs { Outside } {
+    let .Some(i) = e.place_of(app) else { return .None }
+    let held: Option<Option<temper_ir.Value>> = try e.stores.field(e.loaded[i].admitted, Place { app: app.clone(), record: record.clone(), id: id.clone() }, field)
+    .Some(std.text.show(held?))
+}
+
+/// See what changed in each of these automatons and in those that say who their callers are, and so what to do for whoever waits there.
+fn Engine.look_at(mut e: Engine, apps: Vec<temper_sqldb.Address>) -> Map<temper_sqldb.Address, Glance> needs { Outside } {
+    let all: Map<temper_sqldb.Address, Glance> = Map.new<temper_sqldb.Address, Glance>()
+    let todo = apps.clone()
+    for l in e.listing { if apps.contains(l.app) && !todo.contains(l.lister) { todo.push(l.lister.clone()) } }
+    for app in todo { if !all.contains(app) { all.insert(app.clone(), e.look(app)) } }
+    // A look is the only one to find a change, so it is told to all whom it concerns, whether or not they were asked about.
+    for n in 0..e.listing.len() {
+        let l = e.listing[n].clone()
+        let moved = match all.get_view(l.lister) {
+            .Some(.Everyone) => true,
+            .Some(.Stirred(stir)) => stir.touched(l.record, l.id),
+            .None => false,
+        }
+        if !moved { continue }
+        // The record may have moved and still name the same people.
+        let value = e.said_in(l.lister, l.record, l.id, l.field)
+        if value.is_some() && value == l.value { continue }
+        e.listing[n].value = value
+        if !e.recalled.contains(l.app) { e.recalled.push(l.app.clone()) }
+    }
+    for app in std.mem.replace(mut e.recalled, []) { all.insert(app.clone(), .Everyone) }
+    all
+}
+
+/// What changed in one automaton since the last look.
+priv fn Engine.look(mut e: Engine, app: temper_sqldb.Address) -> Glance needs { Outside } {
+    let before = e.looked.find_index({ l => l.app == app })
+    let was = if before is .Some(b) { e.looked[b].marks.clone() } else { temper_sqldb.Marks.none() }
+    let now = e.now()
+    let seen: Option<(u64, temper_sqldb.Stir)> = try e.look_once(app, was, now)
+    let .Some((at, stir)) = seen else {
+        if before is .Some(b) { let _ = e.looked.try_remove(b) }
+        return .Everyone
+    }
+    let admitted = e.loaded[at].admitted
+    let bundle = "${admitted.app.version} ${admitted.bundle_hash}"
+    let marks = stir.marks.clone()
+    if before is .None { e.looked.push(Looked { app: app.clone(), bundle, marks }); return .Everyone }
+    let .Some(b) = before else { return .Everyone }
+    let same = e.looked[b].bundle == bundle && was.grants == marks.grants
+    e.looked[b] = Looked { app: app.clone(), bundle, marks }
+    if same { .Stirred(stir) } else { .Everyone }
+}
+
+priv fn Engine.look_once(mut e: Engine, app: temper_sqldb.Address, was: temper_sqldb.Marks, now: u64) -> (u64, temper_sqldb.Stir) needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
+    (i, e.stores.stir(app, e.loaded[i].admitted, was, now)?)
+}
+
+/// Forget how the others were, of whom nobody waits for anything.
+fn Engine.look_only(mut e: Engine, apps: Map<temper_sqldb.Address, Glance>) { e.looked.retain { l => apps.contains(l.app) } }
+
+/// Whether `who`, as they were let in, may be told something of the records of this type that changed after `seen`.
+fn Engine.concerns(e: Engine, stir: temper_sqldb.Stir, app: temper_sqldb.Address, record: str, seen: u64, who: Caller) -> bool {
+    if stir.marks.of(record) <= seen { return false }
+    let .Some(i) = e.place_of(app) else { return true }
+    stir.concerns(e.loaded[i].admitted.app, record, seen, who.ctx(e.clock, ""), who.others(e.clock, ""))
+}

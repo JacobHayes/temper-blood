@@ -11,7 +11,7 @@ pub const SYSTEM: str = temper_ir.SYSTEM_TENANT
 /// The most characters of a tenant's id.
 pub const TENANT_MAX: u64 = 64
 
-@derive(Eq, Show, std.Json)
+@derive(Eq, Hash, Show, std.Json)
 pub struct Address { pub tenant: str, pub name: str }
 
 /// Whether a tenant can have this for its id: small letters, digits, `-` and `_`, with a letter or a digit first. So

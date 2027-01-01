@@ -240,6 +240,12 @@ pub fn SqliteAppStore.changes(mut s: SqliteAppStore, record_name: str, after: Op
     file_run<Changes>(mut s.db, "BEGIN", { mut db => try run_changes<StoreError>(here, record_name, after, seen, top, readers(ctx, also), { q => ask_file(mut db, q)? }) })?
 }
 
+/// What changed since `was`, for whoever wakes those who wait.
+pub fn SqliteAppStore.stir(mut s: SqliteAppStore, was: Marks, now_ms: i64) -> Stir needs { std.sys.Fs } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }
+    file_run<Stir>(mut s.db, "BEGIN", { mut db => try run_stir<StoreError>(here, was, now_ms, { q => ask_file(mut db, q)? }) })?
+}
+
 /// What would come of each move if `ctx` made it now. Nothing is made.
 pub fn SqliteAppStore.judge(mut s: SqliteAppStore, trials: Vec<Trial>, ctx: temper_ir.Ctx) -> Vec<Judged> needs { std.sys.Fs } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Sqlite, space: s.app.name }

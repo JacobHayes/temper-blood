@@ -43,6 +43,66 @@ fn Here.position_of(here: Here, record: str) -> SqlQuery {
 
 priv fn set_position(rows: Vec<Vec<SqlParam>>) -> u64 fails { StoreError } { if rows.is_empty() { 0 } else { cell_int(rows[0], 0)?.to_u64() } }
 
+// ---- What to wake those who wait for
+
+/// Where an automaton stands: how far the changes of each type of record have come, and for its grants
+/// how many count and how long its own log is.
+@derive(Eq, Show)
+pub struct Marks { pub sets: Vec<(str, u64)>, pub grants: (i64, i64) }
+
+pub fn Marks.none() -> Marks { Marks { sets: [], grants: (0, 0) } }
+
+pub fn Marks.of(m: Marks, record: str) -> u64 { if m.sets.find({ s => s.0 == record }) is .Some(s) { s.1 } else { 0 } }
+
+/// A record that changed, as it is now, and the number of its last change.
+pub struct Moved { pub record: str, pub id: str, pub position: u64, priv stored: Option<Stored> }
+
+/// What happened to an automaton since somebody looked. `many` are types of which more changed than is in `moved`.
+pub struct Stir { pub marks: Marks, pub moved: Vec<Moved> = [], pub many: Vec<str> = [] }
+
+/// What changed since `was`, for the node's own use: the policy is asked about each reader by `concerns`.
+priv fn run_stir<E>(here: Here, was: Marks, now_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Stir fails { StoreError, E } {
+    here.check_version(ask(here.version())?)?
+    let out = Stir { marks: Marks.none() }
+    let w = Writer { dialect: here.dialect }
+    // Each grant that is given or taken back is in the automaton's own log, and one that is over counts no more.
+    w.push("SELECT COUNT(*) FROM ${here.table("__grants")} WHERE ")
+    w.still_good(now_ms)
+    for cells in ask(w.done())? { out.marks.grants.0 = cell_int(cells, 0)? }
+    for cells in ask(here.about("SELECT COALESCE(MAX(\"seq\"), 0) FROM ${here.table("__events")}", APP_RECORD, here.app.name).done())? { out.marks.grants.1 = cell_int(cells, 0)? }
+    for cells in ask(bare("SELECT \"record\", \"position\" FROM ${here.table("__sets")}"))? { out.marks.sets.push((cell_text(cells, 0)?, cell_int(cells, 1)?.to_u64())) }
+    for (record, at) in out.marks.sets {
+        let since = was.of(record)
+        if at <= since { continue }
+        let .Some(rec) = here.app.find_record(record) else { continue }
+        let numbered = ask(here.numbered(record, since, false))?
+        if numbered.len() >= SCAN_ROWS { out.many.push(record.clone()); continue }
+        if numbered.is_empty() { continue }
+        let there = Map.new<str, Stored>()
+        for cells in ask(here.these(rec, .Yes, [cell_text(n, 0)? for n in numbered]))? {
+            let s = read_stored(rec, cells)?
+            there.insert(s.id.clone(), s)
+        }
+        for n in numbered {
+            let id = cell_text(n, 0)?
+            let stored: Option<Stored> = try there.get(id)
+            out.moved.push(Moved { record: record.clone(), id: id.clone(), position: cell_int(n, 1)?.to_u64(), stored })
+        }
+    }
+    out
+}
+
+/// Whether the readers may all read something of a record of the type that changed after `seen`, which is when somebody who
+/// waits for the type has to be told.
+pub fn Stir.concerns(s: Stir, app: temper_ir.AppIr, record: str, seen: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> bool {
+    if s.many.contains(record) { return true }
+    let .Some(rec) = app.find_record(record) else { return true }
+    s.moved.any({ m => m.record == record && m.position > seen && m.stored is .Some(its) && !readable_by(app, rec, m.id, its.row, readers(ctx, also)).is_empty() })
+}
+
+/// Whether this record may have changed.
+pub fn Stir.touched(s: Stir, record: str, id: str) -> bool { s.many.contains(record) || s.moved.any({ m => m.id == id && m.record == record }) }
+
 /// Number the records of a database that was made before changes were counted, by when they last changed. If some were
 /// counted before, the count goes on from there.
 priv fn number_all<E>(here: Here, rec: temper_ir.RecordIr, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {

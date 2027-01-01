@@ -241,6 +241,12 @@ pub fn PgAppStore.changes(mut s: PgAppStore, record_name: str, after: Option<u64
     server_run<Changes>(mut s.conn, BEGIN_READING, { mut c => try run_changes<StoreError>(here, record_name, after, seen, top, readers(ctx, also), { q => ask_server(mut c, q)? }) })?
 }
 
+/// What changed since `was`, for whoever wakes those who wait.
+pub fn PgAppStore.stir(mut s: PgAppStore, was: Marks, now_ms: i64) -> Stir needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }
+    server_run<Stir>(mut s.conn, BEGIN_READING, { mut c => try run_stir<StoreError>(here, was, now_ms, { q => ask_server(mut c, q)? }) })?
+}
+
 /// What would come of each move if `ctx` made it now. Nothing is made.
 pub fn PgAppStore.judge(mut s: PgAppStore, trials: Vec<Trial>, ctx: temper_ir.Ctx) -> Vec<Judged> needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }

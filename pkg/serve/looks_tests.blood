@@ -1,0 +1,66 @@
+/// Whom a node reads for again once something changed, of those whose requests it holds.
+namespace temper_serve
+
+priv const LOOKS_NOTES: str = "looksnotes"
+
+/// What a look at the notes means for somebody who waits for notes as this role, and for a note of their own.
+priv fn looks_say(mut e: Engine) -> str needs { Outside } {
+    let app = t1(LOOKS_NOTES)
+    let all = e.look_at([app.clone()])
+    match all.get_view(app) {
+        .None => "nobody",
+        .Some(.Everyone) => "everyone",
+        .Some(.Stirred(stir)) => {
+            let told = [role.clone() for role in ["scribe", "judge", "cook"] if e.concerns(stir, app, "Note", 0, Caller { person: .Some("lee"), roles: [role.clone()], tenant: "t1" })]
+            let moved = [id.clone() for id in ["n1", "n2"] if stir.touched("Note", id)]
+            "${std.text.join(told, " ")}: ${std.text.join(moved, " ")}"
+        },
+    }
+}
+
+/// The status of a request about an automaton of `t1`. Rita holds every role that there is.
+priv fn looks_asks(mut e: Engine, person: str, path: str, body: str) -> u64 needs { Outside, std.test.Asserts } {
+    web(mut e, Gate {}, sent("POST /tenants/t1/automatons$path", listed_as(person, if person == "rita" { "owner, keeper, scribe" } else { "" }), body)).status
+}
+
+test "a change is for whoever may read what changed, and for everyone if it gives or takes roles" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-looks")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            forget(at, ["roster", LOOKS_NOTES])?
+            let e = node("a", at, dir.join("looks")?)?
+            defer Engine.close(move e)
+            for source in [fixture("roster")?, edited(fixture("notes")?, "name: \"notes\"", "name: \"$LOOKS_NOTES\"")] { assert looks_asks(mut e, "rita", "", source) == 200 }
+            let steps: Vec<(str, str, str)> = [
+                // The first look knows of nothing before it.
+                ("", "", "everyone"),
+                ("", "", ": "),
+                ("/$LOOKS_NOTES/Note/n1/write", "{\"title\":\"t\",\"mark\":1}", "scribe judge: n1"),
+                ("", "", ": "),
+                // No judge reads a sealed one.
+                ("/$LOOKS_NOTES/Note/n1/seal", "{}", "scribe: n1"),
+                ("/$LOOKS_NOTES/Note/n2/write", "{\"title\":\"t\",\"mark\":1}", "scribe judge: n2"),
+                ("/$LOOKS_NOTES/grants", "{\"subject\":\"max\",\"role\":\"judge\"}", "everyone"),
+                ("/$LOOKS_NOTES/grants/take", "{\"subject\":\"max\",\"role\":\"judge\"}", "everyone"),
+                ("/roster/Crew/c/muster", "{}", ": "),
+                ("/roster/Crew/d/muster", "{}", ": "),
+                ("/$LOOKS_NOTES/grants", "{\"listed\":\"roster/Crew/c.hands\"}", "everyone"),
+            ]
+            for (path, body, says) in steps {
+                if !path.is_empty() { std.test.assert_eq(path, looks_asks(mut e, "rita", path, body), 200) }
+                std.test.assert_eq("after `$path`", looks_say(mut e), says)
+            }
+            // Somebody has to have come for the node to know that the notes have such a list.
+            std.test.assert_eq("lee writes nothing", looks_asks(mut e, "lee", "/$LOOKS_NOTES/Note/n9/write", "{\"title\":\"t\",\"mark\":1}"), 403)
+            let _ = looks_say(mut e)
+            for (path, who, says) in [("d/enlist", "lee", ": "), ("c/enlist", "lee", "everyone"),
+                // The crew moved, and its hands are who they were.
+                ("c/enlist", "lee", ": "), ("c/dismiss", "lee", "everyone"), ("d/dismiss", "lee", ": ")] {
+                std.test.assert_eq(path, looks_asks(mut e, "rita", "/roster/Crew/$path", if path.ends_with("enlist") { "{\"who\":\"$who\",\"rank\":\"scribe\"}" } else { "{\"who\":\"$who\"}" }), 200)
+                std.test.assert_eq("after `$path`", looks_say(mut e), says)
+            }
+            forget(at, ["roster", LOOKS_NOTES])?
+        }
+    }
+}

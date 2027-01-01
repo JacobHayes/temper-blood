@@ -46,9 +46,9 @@ pub fn ChangesAsk.parse(query: str) -> Result<ChangesAsk, Answer> {
 /// A refusal with a word of its own for what is wrong. `names` is the part of the request it is about.
 priv fn coded(status: u64, code: str, reason: str, names: str = "") -> Answer { Refusal { status, reason: reason.clone(), code: code.clone(), names: names.clone() }.answer() }
 
-/// What there is to tell. With `waits` it is nothing yet, and the search went as far as `seen`.
+/// What there is to tell. With `waits` it is nothing yet, and the search went as far as `seen` for `who`, the caller with what they hold.
 @derive(Eq, Show)
-pub struct Changed { pub answer: Answer, pub waits: bool = false, pub seen: u64 = 0 }
+pub struct Changed { pub answer: Answer, pub waits: bool = false, pub seen: u64 = 0, pub who: Caller = Caller {} }
 
 @derive(std.Json)
 priv struct ShownChanges { @std.Json(raw) rows: str, after: u64, several_actors: bool = true }
@@ -83,5 +83,6 @@ priv fn Engine.changes_once(mut e: Engine, app: temper_sqldb.Address, ask: Chang
         waits: rows.is_empty() && ask.after.is_some(),
         answer: Answer { status: 200, body: std.json.encode(ShownChanges { rows: array(rows), after: found.after }) },
         seen: found.seen,
+        who,
     }
 }
