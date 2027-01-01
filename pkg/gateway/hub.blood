@@ -21,6 +21,8 @@ pub struct Hub {
     pub misses: u64 = 0,
     /// Whether Temper refused this gateway's reader the record. Each socket then watches it by itself.
     pub is_refused: bool = false,
+    /// The sockets that follow it, by the tokens of their connections.
+    pub followers: Vec<u64> = [],
 }
 
 /// How soon to read again after a read that Temper held for as long as it does.

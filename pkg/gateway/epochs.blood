@@ -96,7 +96,11 @@ fn Gateway.has_epochs(mut g: Gateway, reply: Reply) needs { std.sys.Clock } {
     g.epochs.after = after
     for (person, epoch) in found { g.epochs.of.insert(person.clone(), epoch) }
     // A full answer has more behind it. An empty one that came at once was not held.
-    if found.len() < EPOCHS_TOP { g.epochs.known = true }
+    if found.len() < EPOCHS_TOP && !g.epochs.known {
+        g.epochs.known = true
+        // Who asked before this was known goes on now.
+        for token in [c.token for c in g.conns.view_linear()] { g.rouse(token) }
+    }
     g.epochs.read_ms = if found.is_empty() && now < g.epochs.asked_ms + EPOCHS_AGAIN_MS { now + EPOCHS_AGAIN_MS } else { now }
     if found.is_empty() { return }
     for at in [k.at for k in g.sockets if g.has_ended(k.token)] { g.hang_up(at, NOT_ALLOWED) }
