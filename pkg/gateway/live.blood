@@ -144,7 +144,7 @@ priv fn Gateway.take_status(mut g: Gateway, status: Status) needs { std.sys.Cloc
         let is_new_version = was.automatons.any { old => old.at() == a.at() && (old.version != a.version || old.bundle_hash != a.bundle_hash) }
         let text = evolved_text(a)
         for k in 0..g.sockets.len() {
-            if g.temper_name(g.sockets[k].own.app) != a.at() { continue }
+            if g.temper_name(g.sockets[k].app) != a.at() { continue }
             g.say(g.sockets[k].at, text)
             if !is_new_version { continue }
             // The records have the new version's fields now, and its policy says who may see them.

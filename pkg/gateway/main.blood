@@ -30,7 +30,8 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
       once and without a network. Such a UI has to look for a newer one itself, with a fetch of its own address that asks
       for no-cache, which puts what comes in the place of the old one.
 
-      A socket follows the record in its path, and up to 8 more that it asks for with SUBSCRIBE. It is shown
+      A socket follows the record in its path, which may name none (/apps/<name>/ws), and up to 32 in all that it asks for
+      with SUBSCRIBE, and as many types of record, so a page needs one for each automaton that it shows. It is shown
       each one by a read with its own token, and then sent the record's moves as --reader-subject may read
       them. A record that Temper refuses that reader, or has none of for it, is read with the socket's own
       token instead, and the socket is sent what its own caller may read. {"type":"SUBSCRIBE","set":"<Record>","after":<n>} follows a

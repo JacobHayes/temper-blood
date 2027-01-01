@@ -74,12 +74,12 @@ priv fn played_socket(g: Gateway, t: PlayedTemper, subject: str, secs: u64) -> s
 
 priv fn socket_of(g: Gateway, token: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } { socket_asking(g, "?token=$token", "")? }
 
-/// Open a socket on the record with this query and these headers, each with its line's end.
-priv fn socket_asking(g: Gateway, query: str, headers: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+/// Open a socket on the record, or on what `at` names there, with this query and these headers, each with its line's end.
+priv fn socket_asking(g: Gateway, query: str, headers: str, at: str = "/Task/t1") -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
-    played_send(fd, std.bytes.of_str("GET /apps/chores/ws/Task/t1$query HTTP/1.1\r\n${headers}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
+    played_send(fd, std.bytes.of_str("GET /apps/chores/ws$at$query HTTP/1.1\r\n${headers}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
     fd
 }
 
@@ -345,9 +345,10 @@ test "a socket follows the records of a type, as Temper lists them for its own c
         t.position = 2
         assert played_turns(mut g, t, orders, done, viewer, "\"after\":2", 5_000)?.text.contains("\"position\":2,\"fields\":{\"shown_to\":\"vera\"}")
 
-        // A type that Temper does not list for them is refused, and one they no longer follow says no more.
+        // A type that Temper does not list for them is refused by name, and one they no longer follow says no more.
         played_send(viewer, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Secret\"}"))?
-        assert played_turns(mut g, t, orders, done, viewer, "\"ERROR\"", 5_000)?.text.contains("\"status\":403")
+        let refused = played_turns(mut g, t, orders, done, viewer, "\"ERROR\"", 5_000)?
+        assert refused.text.contains("\"status\":403") && refused.text.contains("\"set\":\"Secret\"")
         played_send(viewer, text_frame(0x81, "{\"type\":\"UNSUBSCRIBE\",\"set\":\"Task\"}"))?
         let _ = played_turns(mut g, t, orders, done, viewer, "", 300)?
         t.position = 3
@@ -400,5 +401,37 @@ test "a socket of an automaton that is not there yet stays, and is shown the rec
         assert early.text.contains("\"data\":null") && early.closed.is_none()
         t.out = []
         assert played_turns(mut g, t, orders, done, viewer, "\"position\":1,", 20_000)?.text.contains("\"position\":1,")
+    }
+}
+
+test "a socket whose path names no record is shown nothing until it asks, and then each record and type that it asked for" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()? }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let page = socket_asking(g, "?token=${t.issuer.sign("home", "vera", wall_ms() / 1_000, 600)}", "", "")?
+        defer std.sys.Net.close_quiet(move page)
+        let opened = played_turns(mut g, t, orders, done, page, "", 400)?.text
+        assert opened.contains("\"HELLO\"") && !opened.contains("\"SNAPSHOT\"") && !opened.contains("\"ERROR\"")
+        // What names no record is about none here.
+        for lacks in ["{\"type\":\"MOVE\",\"commandId\":\"command-1\",\"move\":\"finish\"}", "{\"type\":\"EPHEMERAL\",\"channel\":\"typing\",\"data\":1}"] {
+            played_send(page, text_frame(0x81, lacks))?
+            assert played_turns(mut g, t, orders, done, page, "\"ERROR\"", 5_000)?.text.contains("\"status\":400")
+        }
+        played_send(page, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
+        assert played_turns(mut g, t, orders, done, page, "\"CHANGES\"", 5_000)?.text.contains("\"set\":\"Task\"")
+        for id in ["t1", "t2"] {
+            played_send(page, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"record\":\"Task\",\"id\":\"$id\"}"))?
+            assert played_turns(mut g, t, orders, done, page, "\"SNAPSHOT\"", 5_000)?.text.contains("\"id\":\"$id\"")
+        }
+        // A record that is not theirs is refused by name, and the rest goes on.
+        t.kept_from.push("vera")
+        played_send(page, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"record\":\"Task\",\"id\":\"t3\"}"))?
+        let refused = played_turns(mut g, t, orders, done, page, "\"id\":\"t3\"", 5_000)?
+        assert refused.text.contains("\"status\":403") && refused.closed.is_none()
     }
 }

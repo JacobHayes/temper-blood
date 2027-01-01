@@ -2,8 +2,9 @@
 ///
 /// A browser sends MOVE, EPHEMERAL, STREAM, SUBSCRIBE, UNSUBSCRIBE and PING. It is sent HELLO, SNAPSHOT, CHANGES, ACK, ERROR,
 /// EPHEMERAL, STREAM, EVOLVED and PONG. A MOVE, an EPHEMERAL or a STREAM that names no record is about the one in the socket's
-/// path.
-/// A SUBSCRIBE names a record, or with `set` a type of record, whose records it then hears of as they change.
+/// path, and has to name one if the path does not.
+/// A SUBSCRIBE names a record, or with `set` a type of record, whose records it then hears of as they change. An ERROR that says no
+/// to one names the same.
 namespace temper_gateway
 
 /// Which record of the socket's automaton a message is about, if it says.
@@ -144,10 +145,19 @@ pub fn ack_text(command: str, s: Snapshot, player: Option<str>) -> str {
     object(members)
 }
 
+/// What an ERROR is about that answers no move: a record or a type of record that the socket asked to follow.
+pub enum About { Nothing, Record(Target), Set(str) }
+
 /// `error` is JSON.
-pub fn error_text(command: Option<str>, status: u64, error: str) -> str {
+pub fn error_text(command: Option<str>, status: u64, error: str, about: About = .Nothing) -> str {
     let named: str = if command is .Some(id) { std.json.encode(id) } else { "null" }
-    object([("type", "\"ERROR\""), ("commandId", named), ("status", "$status"), ("error", error.clone())])
+    let members: Vec<(str, str)> = [("type", "\"ERROR\""), ("commandId", named), ("status", "$status"), ("error", error.clone())]
+    match about {
+        .Nothing => {},
+        .Record(t) => { members.push(("record", std.json.encode(t.record))); members.push(("id", std.json.encode(t.id))) },
+        .Set(set) => members.push(("set", std.json.encode(set))),
+    }
+    object(members)
 }
 
 pub fn ephemeral_text(target: Target, channel: str, from: str, data: str) -> str { frame_text("EPHEMERAL", target, channel, from, data) }

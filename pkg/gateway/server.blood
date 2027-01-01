@@ -23,8 +23,8 @@ priv const SPARE_MS: u64 = 25_000
 priv const MOVES_MAX: u64 = 32
 
 /// How many records one socket may follow, and how many types of record.
-priv const SUBS_MAX: u64 = 8
-priv const SETS_MAX: u64 = 4
+priv const SUBS_MAX: u64 = 32
+priv const SETS_MAX: u64 = 32
 
 /// How often a socket is pinged, so that nothing between here and the browser takes it for dead, and how
 /// long one may say nothing at all, not even to a ping.
@@ -169,8 +169,10 @@ priv linear struct Conn {
 priv struct Socket {
     /// The token of its connection.
     at: u64,
-    /// The record in its path, by the name that browsers call its automaton.
-    own: Key,
+    /// What browsers call its automaton.
+    app: str,
+    /// The record in its path, if that names one.
+    own: Option<Key>,
     subject: str,
     token: str,
     /// When that token ends, in seconds since 1970.
@@ -660,10 +662,10 @@ priv fn Gateway.route(mut g: Gateway, i: u64, r: Request) needs { Loop } {
     let parts = at_home(r.path.split("/"))
     if socket_token(r) is .Some(token) && g.has_ended(token) { g.conns[i].answer(signed_out(), r.keep_alive); return }
     if r.method == "GET" && g.config.rules.boards.find_index({ b => b.path == r.path }) is .Some(at) { g.read_board(i, at, r); return }
-    if parts.len() == 6 && is_automatons(parts[1]) && parts[3] == "ws" {
+    if parts.len() is 4 | 6 && is_automatons(parts[1]) && parts[3] == "ws" {
         if r.method != "GET" { g.conns[i].answer(Answer.refuse(405, "this path takes GET"), r.keep_alive); return }
-        match g.let_in(parts[2], parts[4], parts[5], r) {
-            .Ok(key) => g.open_socket(i, key, r),
+        match g.let_in(parts[2], if parts.len() == 6 { .Some(Target { record: parts[4].clone(), id: parts[5].clone() }) } else { .None }, r) {
+            .Ok((app, own)) => g.open_socket(i, app, own, r),
             .Err(answer) => g.conns[i].answer(answer, r.keep_alive),
         }
         return
@@ -960,15 +962,16 @@ priv fn words_of(reply: Reply) -> str {
 /// WebSocket. A program sends it as any request does, so that no log on the way has it, and that one goes first.
 fn socket_token(r: Request) -> Option<str> { if bearer_of(r) is .Some(sent) { .Some(sent) } else { r.asked("token") } }
 
-/// The record a socket may open, or what turns it away.
-priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -> Result<Key, Answer> {
+/// The automaton that a socket may open, and the record there if its path names one, or what turns it away.
+priv fn Gateway.let_in(g: Gateway, app: str, target: Option<Target>, r: Request) -> Result<(str, Option<Key>), Answer> {
     let known = g.known_as(app)
-    if known.is_none() || !is_id(record) || !is_id(id) { return .Err(Answer.refuse(404, "there is no such record")) }
+    if known.is_none() || (target is .Some(t) && (!is_id(t.record) || !is_id(t.id))) { return .Err(Answer.refuse(404, if target.is_some() { "there is no such record" } else { "there is no such automaton" })) }
     if socket_token(r).is_none() { return .Err(Answer.refuse(401, "token required")) }
-    .Ok(Key { app: known ?? app, record: record.clone(), id: id.clone() })
+    let name = known ?? app
+    .Ok((name.clone(), key_of(name, .None, target)))
 }
 
-priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs { Loop } {
+priv fn Gateway.open_socket(mut g: Gateway, i: u64, app: str, own: Option<Key>, r: Request) needs { Loop } {
     let token = socket_token(r) ?? ""
     let .Some(bearer) = g.issuer.read(token, g.config.realm.audience, wall_ms() / 1_000) else { g.conns[i].answer(Answer.refuse(401, "bad token"), r.keep_alive); return }
     let subject: str = bearer.subject.clone()
@@ -984,7 +987,8 @@ priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs 
     let k = std.slice.partition_point(g.sockets, { s => s.at < at })
     let _ = (try g.sockets.insert(k, Socket {
         at,
-        own: key.clone(),
+        app: app.clone(),
+        own: own.clone(),
         subject: subject.clone(),
         until_secs: ends_secs(token) ?? 0,
         is_delegated: is_delegated(token),
@@ -999,7 +1003,7 @@ priv fn Gateway.open_socket(mut g: Gateway, i: u64, key: Key, r: Request) needs 
         seated: false,
     })).is_ok()
     g.say(at, hello_text(subject, wall_ms()))
-    g.follow(k, key, r.asked("lastPosition").is_some())
+    if own is .Some(key) { g.follow(k, key, r.asked("lastPosition").is_some()) }
 }
 
 /// Send a socket a message, if it is still there.
@@ -1010,7 +1014,7 @@ fn Gateway.say(mut g: Gateway, socket: u64, text: str) {
     g.rouse(socket)
 }
 
-priv fn Gateway.say_error(mut g: Gateway, socket: u64, command: Option<str>, status: u64, why: str) { g.say(socket, error_text(command, status, std.json.encode(why))) }
+priv fn Gateway.say_error(mut g: Gateway, socket: u64, command: Option<str>, status: u64, why: str, about: About = .Nothing) { g.say(socket, error_text(command, status, std.json.encode(why), about)) }
 
 /// Do what a socket's messages ask for.
 priv fn Gateway.hear_socket(mut g: Gateway, i: u64) needs { Loop } {
@@ -1049,8 +1053,8 @@ fn Gateway.hang_up(mut g: Gateway, socket: u64, code: u16) needs { std.sys.Clock
 
 /// Tell a socket what Temper said no with, and let go of it if that is no to everything it could ask. An automaton that is
 /// not there may come yet, so one that nobody has shown this socket anything of ends nothing.
-priv fn Gateway.refuse(mut g: Gateway, socket: u64, command: Option<str>, status: u64, body: str) needs { std.sys.Clock } {
-    g.say(socket, error_text(command, status, body))
+priv fn Gateway.refuse(mut g: Gateway, socket: u64, command: Option<str>, about: About, status: u64, body: str) needs { std.sys.Clock } {
+    g.say(socket, error_text(command, status, body, about))
     let has_seen = g.socket_at(socket) is .Some(k) && (g.sockets[k].subs.any({ sub => sub.is_there || sub.is_lost }) || g.sockets[k].sets.any({ set => set.after.is_some() }))
     if is_final(status, body) && (status != 404 || has_seen) { g.hang_up(socket, NOT_ALLOWED) }
 }
@@ -1062,43 +1066,52 @@ priv fn Gateway.leave(mut g: Gateway, socket: u64) {
     g.has_left = true
     for sub in gone.subs { g.follow_no_more(socket, sub.serial) }
     if !gone.seated { return }
-    if g.seats.find_index({ s => s.key == gone.own && s.subject == gone.subject }) is .Some(at) { g.seats[at].sockets -= 1 }
+    if g.seats.find_index({ s => gone.own == .Some(s.key.clone()) && s.subject == gone.subject }) is .Some(at) { g.seats[at].sockets -= 1 }
 }
 
 priv fn Gateway.do_ask(mut g: Gateway, k: u64, text: str) needs { Loop } {
     let at = g.sockets[k].at
-    let own = g.sockets[k].own.clone()
+    let (app, own): (str, Option<Key>) = (g.sockets[k].app.clone(), g.sockets[k].own.clone())
     let ask = Ask.parse(text) catch { BadAsk { command, why } => { g.say_error(at, command, 400, why); return } }
     match ask {
         .Ping => g.say(at, pong_text(wall_ms())),
-        .Subscribe { target, is_back } => g.follow(k, key_of(own, .Some(target)), is_back),
+        .Subscribe { target, is_back } => g.follow(k, Key.at(app, target), is_back),
         .Unsubscribe { target } => {
-            let key = key_of(own, .Some(target))
-            if key != own { g.unfollow(k, key) }
+            let key = Key.at(app, target)
+            if own != .Some(key.clone()) { g.unfollow(k, key) }
         },
         .SubscribeSet { set, after } => {
             if g.sockets[k].sets.any({ s => s.set == set }) { return }
-            if g.sockets[k].sets.len() >= SETS_MAX { g.say_error(at, .None, 400, "a socket may follow $SETS_MAX types of record"); return }
+            if g.sockets[k].sets.len() >= SETS_MAX { g.say_error(at, .None, 400, "a socket may follow $SETS_MAX types of record", .Set(set)); return }
             g.sockets[k].sets.push(SetSub { set, after })
         },
         .UnsubscribeSet { set } => {
             g.sockets[k].sets.retain { s => s.set != set }
             g.has_left = true
         },
-        .Move { command, name, input, target } => g.start_move(k, command, name, input, key_of(own, target)),
+        .Move { command, name, input, target } => {
+            let .Some(key) = key_of(app, own, target) else { g.say_error(at, .Some(command), 400, NO_RECORD_NAMED); return }
+            g.start_move(k, command, name, input, key)
+        },
         .Ephemeral { channel, data, target } => {
-            let key = key_of(own, target)
+            let .Some(key) = key_of(app, own, target) else { g.say_error(at, .None, 400, NO_RECORD_NAMED); return }
             let now = elapsed_ms()
             // A frame that nobody may have takes no turn from one that they may.
             if g.verdict(k, key, channel) is .Relay { .. } && g.sockets[k].lanes.offer(key, channel, data, now, g.config.gap_ms) { g.relay(k, key, channel, data) }
         },
-        .Stream { channel, data, target } => g.stream(k, key_of(own, target), channel, data),
+        .Stream { channel, data, target } => {
+            let .Some(key) = key_of(app, own, target) else { g.say_error(at, .None, 400, NO_RECORD_NAMED); return }
+            g.stream(k, key, channel, data)
+        },
     }
 }
 
-priv fn key_of(own: Key, target: Option<Target>) -> Key {
-    if target is .Some(t) { Key { app: own.app.clone(), record: t.record.clone(), id: t.id.clone() } } else { own.clone() }
-}
+priv const NO_RECORD_NAMED: str = "name a record: this socket's path has none"
+
+priv fn Key.at(app: str, target: Target) -> Key { Key { app: app.clone(), record: target.record.clone(), id: target.id.clone() } }
+
+/// The record that a message is about, which is the one in the socket's path if it names none.
+priv fn key_of(app: str, own: Option<Key>, target: Option<Target>) -> Option<Key> { if target is .Some(t) { .Some(Key.at(app, t)) } else { own.clone() } }
 
 priv fn target_of(key: Key) -> Target { Target { record: key.record.clone(), id: key.id.clone() } }
 
@@ -1110,7 +1123,7 @@ priv fn kind_of(key: Key) -> Kind { Kind { app: key.app.clone(), record: key.rec
 priv fn Gateway.follow(mut g: Gateway, k: u64, key: Key, is_back: bool) needs { std.sys.Clock } {
     let at = g.sockets[k].at
     if g.sockets[k].subs.any({ sub => sub.key == key }) { return }
-    if g.sockets[k].subs.len() >= SUBS_MAX { g.say_error(at, .None, 400, "a socket may follow $SUBS_MAX records"); return }
+    if g.sockets[k].subs.len() >= SUBS_MAX { g.say_error(at, .None, 400, "a socket may follow $SUBS_MAX records", .Record(target_of(key))); return }
     let serial = if g.hubs.find_index({ h => h.key == key }) is .Some(h) {
         g.hubs[h].serial
     } else {
@@ -1170,14 +1183,14 @@ priv fn Gateway.show(mut g: Gateway, socket: u64, key: Key, serial: u64, reply: 
                 g.sockets[k].subs[j].sent = .Some(latest.position)
                 g.say(socket, snapshot_text(target_of(key), latest, "commit", wall_ms()))
             }
-            if is_first && key == g.sockets[k].own { g.arrive(k, snapshot) }
+            if is_first && g.sockets[k].own == .Some(key.clone()) { g.arrive(k, key, snapshot) }
         },
         .Refused { status, body } if status < 500 => {
-            g.refuse(socket, .None, status, body)
+            g.refuse(socket, .None, .Record(target_of(key)), status, body)
             if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
         },
         _ => {
-            g.say_error(socket, .None, 502, "the record cannot be read now")
+            g.say_error(socket, .None, 502, "the record cannot be read now", .Record(target_of(key)))
             g.sockets[k].subs[j].again_ms = .Some(elapsed_ms() + wait_after(g.sockets[k].subs[j].misses))
             g.sockets[k].subs[j].misses += 1
         },
@@ -1190,9 +1203,8 @@ priv fn Gateway.hub_of(g: Gateway, serial: u64) -> Option<u64> {
 }
 
 /// A player has their record open: close the place they had it open before, and tell the record.
-priv fn Gateway.arrive(mut g: Gateway, k: u64, s: Snapshot) needs { std.sys.Clock } {
+priv fn Gateway.arrive(mut g: Gateway, k: u64, key: Key, s: Snapshot) needs { std.sys.Clock } {
     let at = g.sockets[k].at
-    let key = g.sockets[k].own.clone()
     let subject: str = g.sockets[k].subject.clone()
     let kind = kind_of(key)
     if g.config.rules.is_over(kind, s.body) { g.hang_up(at, RECORD_CLOSED); return }
@@ -1208,7 +1220,7 @@ priv fn Gateway.arrive(mut g: Gateway, k: u64, s: Snapshot) needs { std.sys.Cloc
     }
     // Only now, so that the player's seat is never empty in between.
     if g.config.rules.replace.contains(kind) {
-        let older = [o.at for o in g.sockets if o.at != at && o.own == key && o.subject == subject]
+        let older = [o.at for o in g.sockets if o.at != at && o.own == .Some(key.clone()) && o.subject == subject]
         for one in older { g.hang_up(one, OPENED_ELSEWHERE) }
     }
 }
@@ -1286,11 +1298,11 @@ priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, w
             if !is_new { return }
             g.sockets[k].subs[j].sent = .Some(snapshot.position)
             g.say(socket, snapshot_text(target_of(key), snapshot, "commit", wall_ms()))
-            if g.sockets[k].own == key && g.config.rules.is_over(kind_of(key), snapshot.body) { g.hang_up(socket, RECORD_CLOSED) }
+            if g.sockets[k].own == .Some(key.clone()) && g.config.rules.is_over(kind_of(key), snapshot.body) { g.hang_up(socket, RECORD_CLOSED) }
         },
         // Their policy lets them read it no more.
         .Refused { status, body } if status < 500 => {
-            g.refuse(socket, .None, status, body)
+            g.refuse(socket, .None, .Record(target_of(key)), status, body)
             if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
         },
         _ => {
@@ -1317,7 +1329,7 @@ priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
             let who: str = g.sockets[k].subject.clone()
             let is_held = after.is_some() && g.may_hold(who)
             let from: str = if after is .Some(n) { "&after=$n${if is_held { "" } else { "&timeout_ms=0" }}" } else { "" }
-            let path = "${g.temper_path(g.sockets[k].own.app)}/tdata/$$events?set=$set$from"
+            let path = "${g.temper_path(g.sockets[k].app)}/tdata/$$events?set=$set$from"
             let errand = Errand.Pass { method: "GET", path, headers: [("Authorization", "Bearer ${g.sockets[k].token}")], body: [], is_held }
             g.ask(errand, .Changes { socket: g.sockets[k].at, set, is_held }, who)
         }
@@ -1346,7 +1358,7 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, set: str, was_held: bo
         return
     } else if reply is .Passed { status, body, .. } && status >= 400 && status < 500 {
         // Temper lists them nothing of this type, or no longer.
-        g.refuse(socket, .None, status, refusal(body))
+        g.refuse(socket, .None, .Set(set.clone()), status, refusal(body))
         if g.socket_at(socket) is .Some(still) { let _ = g.sockets[still].sets.try_remove(j) }
         return
     }
@@ -1378,7 +1390,7 @@ priv fn Gateway.has_moved(mut g: Gateway, key: Key, serial: u64, s: Snapshot) ne
             g.say(g.sockets[k].at, text)
         }
         // Whoever only looks on from another record stays.
-        if is_over && g.sockets[k].own == key { over.push(g.sockets[k].at) }
+        if is_over && g.sockets[k].own == .Some(key.clone()) { over.push(g.sockets[k].at) }
     }
     for one in over { g.hang_up(one, RECORD_CLOSED) }
 }
@@ -1421,7 +1433,7 @@ priv fn Gateway.answer_move(mut g: Gateway, socket: u64, command: str, key: Key,
             let player: Option<str> = if lesson is .Some(l) { g.learn(key, l, snapshot) } else { .None }
             ack_text(command, snapshot, player)
         },
-        .Refused { status, body } => { g.refuse(socket, .Some(command.clone()), status, body); return },
+        .Refused { status, body } => { g.refuse(socket, .Some(command.clone()), .Nothing, status, body); return },
         _ => error_text(.Some(command.clone()), 502, std.json.encode(words_of(reply))),
     }
     g.say(socket, text)
