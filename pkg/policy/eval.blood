@@ -139,21 +139,22 @@ priv fn decide(
     past: Option<Vec<HistoryFact>> = .None,
 ) -> Decision {
     let permitted = false
-    for i in 0..app.statements.len() + live.len() {
-        let s = if i < app.statements.len() { app.statements[i] } else { live[i - app.statements.len()] }
-        if !covers(s.what) || !who_matches(s.who, ctx) { continue }
-        let holds = match s.when {
-            .Always => true,
-            .WhenHolds(name) => has_name(holding, name),
-        }
-        if !holds { continue }
-        if s.looks_back() {
-            let counts = if past is .Some(facts) { counts_after(s, facts, ctx, record_name) } else { s.decide is .Forbid }
-            if !counts { continue }
-        }
-        match s.decide {
-            .Forbid => return forbidden(),
-            .Permit => if who_permits(s.who, ctx) { permitted = true },
+    for some in [app.statements.view_of(), live.view_of()] {
+        for s in some {
+            if !covers(s.what) || !who_matches(s.who, ctx) { continue }
+            let holds = match s.when {
+                .Always => true,
+                .WhenHolds(name) => has_name(holding, name),
+            }
+            if !holds { continue }
+            if s.looks_back() {
+                let counts = if past is .Some(facts) { counts_after(s, facts, ctx, record_name) } else { s.decide is .Forbid }
+                if !counts { continue }
+            }
+            match s.decide {
+                .Forbid => return forbidden(),
+                .Permit => if who_permits(s.who, ctx) { permitted = true },
+            }
         }
     }
     if permitted { .Allow } else if is_foreign(ctx) { of_another_tenant() } else { no_permit() }
