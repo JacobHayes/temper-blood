@@ -160,6 +160,10 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
                 if at.len() != 2 || !at.all({ one => is_id(one) }) { fail BadArgs { why: "$flag should be $shape" } }
                 c.sessions.ways = .Some(WaysRule { kind, settings: at[0].clone(), settings_id: at[1].clone() })
             },
+            "--session-epoch" => {
+                let (kind, p) = kind_and_parts(flag, value, "<name>/<Record>=<epoch field>", 1)?
+                c.sessions.epochs = .Some(EpochRule { kind, field: p[0].clone() })
+            },
             "--tailscale-socket" => { c.sessions.tailscale_socket = value },
             _ => c.rules.add(flag, value)?,
         }
@@ -167,7 +171,7 @@ pub fn Config.parse(args: Vec<str>) -> Config fails { BadArgs } {
     if c.temper.is_empty() || c.realm.issuer.is_empty() || (c.apps.is_empty() && !c.dynamic) { fail BadArgs { why: "serve needs --temper, --issuer and at least one --app, or --dynamic" } }
     if c.may_construct && !c.dynamic { fail BadArgs { why: "--allow-constructor needs --dynamic" } }
     if c.dev_constructor_token.is_some() && !c.may_construct { fail BadArgs { why: "--dev-constructor-token needs --allow-constructor" } }
-    if !c.sessions.on && (c.sessions.roles.is_some() || c.sessions.device.is_some() || c.sessions.ways.is_some()) { fail BadArgs { why: "--roles-from, --device-link and --ways-in need --sessions" } }
+    if !c.sessions.on && (c.sessions.roles.is_some() || c.sessions.device.is_some() || c.sessions.ways.is_some() || c.sessions.epochs.is_some()) { fail BadArgs { why: "--roles-from, --device-link, --ways-in and --session-epoch need --sessions" } }
     if c.sessions.runner.is_some() && c.sessions.roles.is_none() { fail BadArgs { why: "--runner needs --roles-from" } }
     if c.sessions.keys.is_some() && c.sessions.roles.is_none() { fail BadArgs { why: "--agent-key needs --roles-from" } }
     if wide.is_some() {
@@ -307,9 +311,10 @@ priv fn Config.check_names(c: Config) fails { BadArgs } {
     if c.sessions.device is .Some(x) { names.push(("--device-link", x.kind.app.clone())) }
     if c.sessions.keys is .Some(x) { names.push(("--agent-key", x.kind.app.clone())) }
     if c.sessions.ways is .Some(x) { names.push(("--ways-in", x.kind.app.clone())) }
+    if c.sessions.epochs is .Some(x) { names.push(("--session-epoch", x.kind.app.clone())) }
     for (flag, name) in names {
         if c.apps.any({ a => a.value == name }) { fail BadArgs { why: "$flag is about $name, which an --app has another name for" } }
         if c.temper_name(name).is_none() && !(c.dynamic && is_address(name)) { fail BadArgs { why: "$flag is about $name, which no --app names" } }
-        if flag is "--roles-from" | "--device-link" | "--agent-key" | "--ways-in" && sides_of(c.temper_name(name) ?? name).0 != SYSTEM { fail BadArgs { why: "$flag should be about an automaton of the tenant $SYSTEM" } }
+        if flag is "--roles-from" | "--device-link" | "--agent-key" | "--ways-in" | "--session-epoch" && sides_of(c.temper_name(name) ?? name).0 != SYSTEM { fail BadArgs { why: "$flag should be about an automaton of the tenant $SYSTEM" } }
     }
 }

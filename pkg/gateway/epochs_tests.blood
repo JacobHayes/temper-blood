@@ -1,0 +1,138 @@
+/// Ending every session of one person: whose it ends, at every gateway, and what goes on.
+namespace temper_gateway
+
+priv const EPOCHS: str = " --session-epoch system/quicksilver/Person=epoch --agent-key system/quicksilver/AgentKey=who"
+
+/// What the gateway answers a browser with this cookie that posts to `/auth/<path>`.
+priv fn epochs_post(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, path: str, cookie: str) -> str needs { Loop } fails { std.sys.IoError } {
+    let body = "{\"tenant\":\"home\",\"app\":\"chores\"}"
+    let asking = roled_call(g, "POST /auth/$path HTTP/1.1\r\nHost: gateway\r\nCookie: $cookie\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+    defer std.sys.Net.close_quiet(move asking)
+    roled_turns(mut g, t, orders, done, asking, "}", 2_000)?.text
+}
+
+/// The status of a read of an automaton's with this token.
+priv fn epochs_read(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, token: str) -> str needs { Loop } fails { std.sys.IoError } {
+    let asking = roled_call(g, "GET /api/automatons/chores/tdata/Task HTTP/1.1\r\nHost: gateway\r\nAuthorization: Bearer $token\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move asking)
+    let said = roled_turns(mut g, t, orders, done, asking, "}", 2_000)?.text
+    if said.len() < 12 { "" } else { said[9..12].clone() }
+}
+
+/// The cookie that an answer has the browser keep.
+priv fn epochs_cookie(answer: str) -> str {
+    let at = std.text.find(answer, "temper_session=") catch { std.NotFound => return "" }
+    let rest: str = answer[at..answer.len()].clone()
+    let parts: Vec<str> = rest.split(";")
+    parts[0].clone()
+}
+
+priv fn epochs_subject(answer: str) -> str { if epoch_said(roled_token_in(answer)) is .Some((who, _)) { who } else { "" } }
+
+test "ending a person's sessions ends each of them everywhere, and nobody else's" {
+    provide { std.sys.Host, std.os.Libc } {
+        // Two gateways of one Temper, and a third that starts after all of it.
+        let g = roled_gateway(EPOCHS)?
+        defer Gateway.close(move g)
+        let other = roled_gateway(EPOCHS)?
+        defer Gateway.close(move other)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let orders_other = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders_other)
+        let done_other = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done_other)
+        let orders_late = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders_late)
+        let done_late = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done_late)
+        let t = RoledTemper { members: "[]" }
+        let (ada, max) = (epochs_post(mut g, t, orders, done, "session", "")?, epochs_post(mut g, t, orders, done, "session", "")?)
+        let (ada_id, max_id) = (epochs_subject(ada), epochs_subject(max))
+        t.members = "[[\"$ada_id\",\"editor\"],[\"$max_id\",\"editor\"]]"
+        let (ada_cookie, max_cookie) = (epochs_cookie(ada), epochs_cookie(max))
+        let (ada_token, max_token) = (roled_token_in(epochs_post(mut g, t, orders, done, "token", ada_cookie)?), roled_token_in(epochs_post(mut g, t, orders, done, "token", max_cookie)?))
+        // Her agent's key is no session of hers.
+        let key = issuer()?.sign_for(ada_id, "records", [("tenant", "\"home\""), ("agent", "\"mine\""), ("delegation", "\"k1\"")], wall_ms() / 1_000, 600)
+        for token in [ada_token.clone(), max_token.clone(), key.clone()] { assert epochs_read(mut g, t, orders, done, token)? == "200" && epochs_read(mut other, t, orders_other, done_other, token)? == "200" }
+        let open = roled_call(g, "GET /apps/chores/ws/Task/t1?token=$ada_token HTTP/1.1\r\nHost: gateway\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move open)
+        assert roled_turns(mut g, t, orders, done, open, "HELLO", 2_000)?.closed.is_none()
+
+        t.epochs = .Some([(ada_id.clone(), 1, 1)])
+        assert roled_turns(mut g, t, orders, done, open, "", 2_000)?.closed == .Some(NOT_ALLOWED)
+        // The other one hears of it by itself.
+        let idle = roled_call(other, "GET /healthz HTTP/1.1\r\nHost: gateway\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move idle)
+        let _ = roled_turns(mut other, t, orders_other, done_other, idle, "", 1_000)?
+        let late = roled_gateway(EPOCHS)?
+        defer Gateway.close(move late)
+        for (token, status) in [(ada_token, "401"), (max_token, "200"), (key, "200")] {
+            let said = [epochs_read(mut g, t, orders, done, token)?, epochs_read(mut other, t, orders_other, done_other, token)?, epochs_read(mut late, t, orders_late, done_late, token)?]
+            assert said.all({ one => one == status })
+        }
+        assert epochs_post(mut late, t, orders_late, done_late, "token", ada_cookie)?.starts_with("HTTP/1.1 401")
+        assert epochs_post(mut late, t, orders_late, done_late, "token", max_cookie)?.starts_with("HTTP/1.1 200")
+        // The browser is nobody now, and a renewed session stays whose it was.
+        assert epochs_subject(epochs_post(mut g, t, orders, done, "session", ada_cookie)?) != ada_id
+        assert epochs_subject(epochs_post(mut g, t, orders, done, "session", max_cookie)?) == max_id
+
+        // Who signs in again is in, until they end that too.
+        let again = g.signed_in_as(ada_id, wall_ms() / 1_000, false)
+        let cookie = epochs_cookie("${again.headers[1].1};")
+        assert epochs_post(mut g, t, orders, done, "token", cookie)?.starts_with("HTTP/1.1 200")
+        t.epochs = .Some([(ada_id.clone(), 1, 1), (ada_id.clone(), 2, 2)])
+        let wait = roled_call(g, "GET /healthz HTTP/1.1\r\nHost: gateway\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move wait)
+        let _ = roled_turns(mut g, t, orders, done, wait, "", 1_000)?
+        assert epochs_post(mut g, t, orders, done, "token", cookie)?.starts_with("HTTP/1.1 401")
+    }
+}
+
+test "a session renewed by a gateway that has yet to hear of its end is over all the same" {
+    provide { std.sys.Host, std.os.Libc } {
+        let behind = roled_gateway(EPOCHS)?
+        defer Gateway.close(move behind)
+        let g = roled_gateway(EPOCHS)?
+        defer Gateway.close(move g)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let orders_behind = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders_behind)
+        let done_behind = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done_behind)
+        let t = RoledTemper { members: "[]" }
+        let first = epochs_post(mut behind, t, orders_behind, done_behind, "session", "")?
+        let renewed = epochs_cookie(epochs_post(mut behind, t, orders_behind, done_behind, "session", epochs_cookie(first))?)
+        t.epochs = .Some([(epochs_subject(first), 1, 1)])
+        assert epochs_post(mut g, t, orders, done, "token", renewed)?.starts_with("HTTP/1.1 401")
+    }
+}
+
+test "nobody with a session is answered before it is known which have ended" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway(EPOCHS)?
+        defer Gateway.close(move g)
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", epochs: .None }
+        let token = issuer()?.sign("home", "p-1", wall_ms() / 1_000, 600)
+        let asking = roled_call(g, "GET /api/automatons/chores/tdata/Task HTTP/1.1\r\nHost: gateway\r\nAuthorization: Bearer $token\r\n\r\n")?
+        defer std.sys.Net.close_quiet(move asking)
+        assert roled_turns(mut g, t, orders, done, asking, "HTTP", 800)?.text.is_empty()
+        t.epochs = .Some([("p-1", 1, 3)])
+        assert roled_turns(mut g, t, orders, done, asking, "}", 2_000)?.text.starts_with("HTTP/1.1 401")
+    }
+}
+
+test "the rule of epochs needs sessions, and is about the install's own records" {
+    for (flags, is_fine) in [(" --sessions --session-epoch system/quicksilver/Person=epoch", true), (" --session-epoch system/quicksilver/Person=epoch", false), (" --sessions --session-epoch home/quicksilver/Person=epoch", false)] {
+        std.test.assert_eq(flags, (try Config.parse("--temper http://127.0.0.1:1 --issuer x --dynamic$flags".split(" "))).is_ok(), is_fine)
+    }
+}

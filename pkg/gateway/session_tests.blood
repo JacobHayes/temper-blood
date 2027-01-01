@@ -57,8 +57,9 @@ test "the rules of sessions are read, and need sessions" {
 // ---- Against a Temper that these tests play
 
 /// A Temper with the people of the tenant `home`, whose `members` these tests change. `key_who` is whose the key `k1` is, as
-/// JSON, and `key_more` what else its record says.
-priv struct RoledTemper { members: str, key_who: str = "null", key_more: str = "" }
+/// JSON, and `key_more` what else its record says. `epochs` are those of people's sessions, each with where it is in the list
+/// of changes, and `.None` is that Temper does not say.
+struct RoledTemper { members: str, key_who: str = "null", key_more: str = "", epochs: Option<Vec<(str, u64, u64)>> = .Some([]) }
 
 priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
     match errand {
@@ -67,21 +68,28 @@ priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
             "system/quicksilver/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
             _ => Snapshot { position: 0, body: "null" },
         } },
+        .Pass { path, .. } if path.contains("set=Person&") => {
+            let .Some(all) = t.epochs else { return .Lost { why: "not there yet" } }
+            let after = [n for n in 0..all.len() + 1 if path.contains("&after=$n&")]
+            let changed = all.filter({ e => after.any({ n => e.1 > n }) })
+            let rows = ["{\"id\":\"${e.0}\",\"position\":${e.1},\"fields\":{\"epoch\":${e.2}}}" for e in changed]
+            .Passed { status: 200, kind: "application/json", body: std.bytes.of_str("{\"rows\":[${std.text.join(rows, ",")}],\"after\":${all.len()}}") }
+        },
         .Pass { path, .. } => .Passed { status: if path is "/tenants/home/automatons/chores/tdata/Task" | "/tenants/home/automatons/chores/surfaces" | "/tenants/home/search?q=boat&top=5" { 200 } else { 404 }, kind: "application/json", body: std.bytes.of_str("{\"passed\":true}") },
         _ => .Refused { status: 404, body: "{}" },
     }
 }
 
 /// A gateway that gives roles by the records of `quicksilver`, and listens on a port of its own.
-priv fn roled_gateway(more: str) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+fn roled_gateway(more: str) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
     Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --dynamic --listen 127.0.0.1:0 --sessions --roles-from system/quicksilver/Forge=members$more".split(" "))?, issuer()?)?
 }
 
 /// What a connection has been sent, and the code it was closed with if it was a socket that was closed.
-priv struct RoledHeard { text: str = "", closed: Option<u16> = .None }
+struct RoledHeard { text: str = "", closed: Option<u16> = .None }
 
 /// Turn the gateway, with `t` for its Temper, until the connection has been sent `want` or closed, or `ms` have passed.
-priv fn roled_turns(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, want: str, ms: u64) -> RoledHeard needs { Loop } fails { std.sys.IoError } {
+fn roled_turns(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, client: std.os.Fd, want: str, ms: u64) -> RoledHeard needs { Loop } fails { std.sys.IoError } {
     let heard = RoledHeard {}
     let until = elapsed_ms() + ms
     while elapsed_ms() < until && heard.closed.is_none() && (want.is_empty() || !heard.text.contains(want)) {
@@ -99,7 +107,7 @@ priv fn roled_turns(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Ord
 }
 
 /// A connection to the gateway that has sent this request.
-priv fn roled_call(g: Gateway, request: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
+fn roled_call(g: Gateway, request: str) -> std.os.Fd needs { Loop } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
     errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.set_nonblocking(fd, true)?
@@ -120,7 +128,7 @@ priv fn roled_agent(mut g: Gateway, t: RoledTemper, orders: std.sync.Channel<Ord
 }
 
 /// The token in an answer, or nothing if it has none.
-priv fn roled_token_in(answer: str) -> str {
+fn roled_token_in(answer: str) -> str {
     let at = std.text.find(answer, "\"token\":\"") catch { std.NotFound => return "" }
     let rest: str = answer[at + 9..answer.len()].clone()
     let parts: Vec<str> = rest.split("\"")

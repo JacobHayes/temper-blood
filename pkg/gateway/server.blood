@@ -88,7 +88,7 @@ priv enum Why {
     /// To answer a request with what Temper says. After one that `changes` something, look again.
     Pass { conn: u64, keep_alive: bool, changes: bool },
     /// To know who is in a tenant, for a token of a person's or of their agent's.
-    RoleTenant { conn: u64, keep_alive: bool, subject: str, ask: TokenAsk },
+    RoleTenant { conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk },
     AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
     /// To know whose the record behind an agent's key is.
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
@@ -102,6 +102,8 @@ priv enum Why {
     Device { conn: u64, keep_alive: bool, over_tls: bool },
     /// To know who somebody is by a way to sign in. `once` names them if nobody does.
     Way { conn: u64, keep_alive: bool, over_tls: bool, once: str },
+    /// To know whose sessions have ended.
+    Epochs,
     /// To answer a request for the list of automatons with those that Temper lists for its caller.
     List { conn: u64, keep_alive: bool },
 }
@@ -231,6 +233,7 @@ pub linear struct Gateway {
     priv own_token: str,
     priv own_secs: u64,
     priv live: Live,
+    priv epochs: Epochs,
     /// Keys that wait to be fetched with a code, each once.
     priv codes: Vec<KeyCode>,
     /// What passkeys are to sign, each once.
@@ -272,6 +275,7 @@ pub fn Gateway.open(move config: Config, move issuer: Issuer) -> Gateway needs {
         own_token: "",
         own_secs: 0,
         live: Live {},
+        epochs: Epochs.new(),
         codes: [],
         challenges: [],
         troubles: [],
@@ -338,6 +342,7 @@ pub fn Gateway.turn(mut g: Gateway, orders: std.sync.Channel<Order>, done: std.s
     g.watch_records()
     g.watch_sets()
     g.look()
+    g.watch_epochs()
     g.hand_out(orders)
     for i in 0..g.conns.len_linear() {
         // An answer that has left makes room for the next request, which may have come with it.
@@ -483,6 +488,7 @@ priv fn Gateway.hear(mut g: Gateway, i: u64) needs { Loop } {
             .Partial => return,
             .Bad { answer } => g.conns[i].answer(answer, false),
             .Whole { request, used } => {
+                if g.awaits_epochs(request) { return }
                 g.conns[i].received.consume(used)
                 g.conns[i].wants = request.wants()
                 g.route(i, request)
@@ -505,6 +511,7 @@ fn Gateway.reply_to(mut g: Gateway, conn: u64, a: Answer, keep_alive: bool) need
 /// Answer a request, or start on what it asks for.
 priv fn Gateway.route(mut g: Gateway, i: u64, r: Request) needs { Loop } {
     let parts = at_home(r.path.split("/"))
+    if socket_token(r) is .Some(token) && g.has_ended(token) { g.conns[i].answer(signed_out(), r.keep_alive); return }
     if r.method == "GET" && g.config.rules.boards.find_index({ b => b.path == r.path }) is .Some(at) { g.read_board(i, at, r); return }
     if parts.len() == 6 && is_automatons(parts[1]) && parts[3] == "ws" {
         if r.method != "GET" { g.conns[i].answer(Answer.refuse(405, "this path takes GET"), r.keep_alive); return }
@@ -773,10 +780,11 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, found),
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
         .KeyTenant { conn, keep_alive, key, tenant } => g.key_tenant(conn, keep_alive, key, tenant, found),
-        .RoleTenant { conn, keep_alive, subject, ask } => g.role_tenant(conn, keep_alive, subject, ask, found),
+        .RoleTenant { conn, keep_alive, subject, epoch, ask } => g.role_tenant(conn, keep_alive, subject, epoch, ask, found),
         .Guest { conn, keep_alive, pass } => g.guest_done(conn, keep_alive, pass, reply),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
         .Way { conn, keep_alive, over_tls, once } => g.way_done(conn, keep_alive, over_tls, once, reply),
+        .Epochs => g.has_epochs(reply),
     }
 }
 
@@ -793,7 +801,7 @@ priv fn words_of(reply: Reply) -> str {
 
 /// The token that a socket is opened with. A browser puts it in the query, because a script can set no headers on a
 /// WebSocket. A program sends it as any request does, so that no log on the way has it, and that one goes first.
-priv fn socket_token(r: Request) -> Option<str> { if bearer_of(r) is .Some(sent) { .Some(sent) } else { r.asked("token") } }
+fn socket_token(r: Request) -> Option<str> { if bearer_of(r) is .Some(sent) { .Some(sent) } else { r.asked("token") } }
 
 /// The record a socket may open, or what turns it away.
 priv fn Gateway.let_in(g: Gateway, app: str, record: str, id: str, r: Request) -> Result<Key, Answer> {

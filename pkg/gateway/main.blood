@@ -14,7 +14,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
                              [--dynamic [--allow-constructor [--dev-constructor-token <token>]] [--sandbox-pages]]
                              [--sessions [--session-ttl-secs 2592000] [--token-ttl-secs 300] [--own-role <role>]
                               [--roles-from <rule>] [--device-link <rule>]
-                              [--ways-in <rule> [--tailscale-socket <path>]]
+                              [--ways-in <rule> [--tailscale-socket <path>]] [--session-epoch <rule>]
                               [--runner <subject> [--agent-ttl-secs 120]]
                               [--agent-key <rule> [--agent-key-wide <fields>] [--agent-key-ttl-secs 2592000] [--agent-key-kinds a,b]]]
                              [rules]
@@ -130,6 +130,13 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
                              {"add":true,"title","client_data","auth_data"} make a new one a way in of whoever is
                              signed in. The key has to be ES256, and the device has to have verified who was there.
             /auth/drop       {"way":"<id>"} ends one of one's own, and never the last that is on.
+      --session-epoch system/<name>/<Record>=<epoch field>
+          Lets a person's sessions be ended all at once. The <Record> whose id is the person has a whole number in its
+          <epoch field>, and everybody without such a record is at 0. Sessions and their tokens say the epoch they were made
+          in, and once the record has a higher one this gateway refuses them with a 401 `signed_out` and closes their sockets. It keeps the
+          epochs in memory and has Temper hold one request for their changes, so that costs nothing with each request. Until
+          it has read them once, it keeps whoever brings a session or a token waiting. Agents' keys go on: their own records end those.
+          A token that goes to Temper or to the MCP server by another way is good until its own end, --token-ttl-secs at most.
       --runner <subject>
           Lets a program that runs agents ask for their tokens, and hold no key of its own. It brings a token of
           this gateway's for this subject and for the audience `<audience>/runner`, which `temper-blood-gateway token

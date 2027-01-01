@@ -48,6 +48,8 @@ pub struct Sessions {
     pub key_kinds: Vec<str> = [],
     /// Where the other ways to sign in are, and where Tailscale's own program listens.
     pub ways: Option<WaysRule> = .None,
+    /// Where the epochs of people's sessions are.
+    pub epochs: Option<EpochRule> = .None,
     pub tailscale_socket: str = "/var/run/tailscale/tailscaled.sock",
 }
 
@@ -84,8 +86,17 @@ priv fn Gateway.session_audience(g: Gateway) -> str { "${g.config.realm.audience
 
 /// Who the browser that sent this is signed in as.
 priv fn Gateway.session_of(g: Gateway, r: Request, now_secs: u64) -> Option<str> {
-    .Some(g.issuer.read(r.cookie(COOKIE)?, g.session_audience(), now_secs)?.subject)
+    let sent = r.cookie(COOKIE)?
+    if g.has_ended(sent) { return .None }
+    .Some(g.issuer.read(sent, g.session_audience(), now_secs)?.subject)
 }
+
+/// The epoch of a good session, as it says. What is made from a session is of its epoch, and not of the newest one this gateway
+/// knows: an older session would outlast its end by it.
+priv fn epoch_in(r: Request) -> u64 { if r.cookie(COOKIE) is .Some(sent) && epoch_said(sent) is .Some((_, epoch)) { epoch } else { 0 } }
+
+/// What a token of this epoch says of it. Nothing stands for 0.
+priv fn says_epoch(epoch: u64) -> Vec<(str, str)> { if epoch == 0 { [] } else { [("epoch", "$epoch")] } }
 
 /// How whoever a good session is of signed in, as it says.
 priv fn Gateway.via_of(g: Gateway, r: Request) -> Option<Via> {
@@ -108,15 +119,19 @@ pub fn cookie_for(value: str, secs: u64, over_tls: bool) -> (str, str) {
 
 /// Sign a browser in as this person from now on, and give it a token that says who they are and no more. It is of the
 /// system tenant, so it reaches what the install has for everyone, and no tenant's own automatons. `via` is how they signed
-/// in, which the session says from then on.
-fn Gateway.signed_in_as(g: Gateway, subject: str, now_secs: u64, over_tls: bool, via: Option<Via> = .None) -> Answer {
+/// in, which the session says from then on, and `epoch` the one of the session it takes the place of.
+fn Gateway.signed_in_as(g: Gateway, subject: str, now_secs: u64, over_tls: bool, via: Option<Via> = .None, epoch: Option<u64> = .None) -> Answer {
     let s = g.config.sessions
+    let of = says_epoch(epoch ?? g.epoch_of(subject))
     let how: Option<str> = if via is .Some(v) { .Some(object([("way", std.json.encode(v.way)), ("provider", std.json.encode(v.provider)), ("title", std.json.encode(v.title))])) } else { .None }
     let says: Vec<(str, str)> = if how is .Some(json) { [("via", json.clone())] } else { [] }
+    says.append_cloned(of)
+    let now_says: Vec<(str, str)> = [("tenant", std.json.encode(SYSTEM))]
+    now_says.append_cloned(of)
     let session = g.issuer.sign_for(subject, g.session_audience(), says, now_secs, s.session_secs)
     let body = object([
         ("subject", std.json.encode(subject)),
-        ("token", std.json.encode(g.issuer.sign(SYSTEM, subject, now_secs, s.token_secs))),
+        ("token", std.json.encode(g.issuer.sign_for(subject, g.config.realm.audience, now_says, now_secs, s.token_secs))),
         ("expiresAt", "${(now_secs + s.token_secs) * 1_000}"),
         ("via", how ?? "null"),
     ])
@@ -194,12 +209,12 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
     match what {
         "session" => {
             // Who signed out stays out until they ask to come in, whatever a provider says of them.
-            if known.is_none() && g.config.sessions.ways.is_some() && r.cookie(COOKIE) != .Some(OUT) { g.ask_way(i, .Know, r); return }
+            if known.is_none() && g.config.sessions.ways.is_some() && !(r.cookie(COOKIE) is .Some(sent) && (sent == OUT || g.has_ended(sent))) { g.ask_way(i, .Know, r); return }
             let subject: str = if known is .Some(one) { one.clone() } else {
                 let fresh = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => { g.reply_to(conn, Answer.refuse(502, "this machine has no random numbers"), r.keep_alive); return } }
                 "$PERSON${std.enc.hex_str(fresh.view_of())}"
             }
-            g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r), if known.is_some() { g.via_of(r) } else { .None }), r.keep_alive)
+            g.reply_to(conn, g.signed_in_as(subject, now, is_over_tls(r), if known.is_some() { g.via_of(r) } else { .None }, if known.is_some() { .Some(epoch_in(r)) } else { .None }), r.keep_alive)
         },
         "offers" | "tailscale" | "passkey" | "passkey-options" | "drop" => g.serve_way(i, what, known, r),
         "leave" => g.reply_to(conn, Answer { headers: [("Cache-Control", "no-store"), if g.config.sessions.ways.is_some() { cookie_for(OUT, g.config.sessions.session_secs, is_over_tls(r)) } else { cookie_for("", 0, is_over_tls(r)) }], ..Answer.json(200, "{\"ok\":true}") }, r.keep_alive),
@@ -209,7 +224,7 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             let ask: TokenAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => TokenAsk {} }
             if !is_id(ask.tenant) || !(is_id(ask.app) || ask.app.is_empty() && ask.read_only) { g.reply_to(conn, Answer.refuse(400, "the body should name an automaton in `app`, and its tenant in `tenant`. One that names none should be `read_only`"), r.keep_alive); return }
             g.conns[i].waiting = true
-            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, ask: ask.clone() })
+            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, epoch: epoch_in(r), ask: ask.clone() })
         },
         "agent" => {
             let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
@@ -284,7 +299,7 @@ priv fn Gateway.ask_members(mut g: Gateway, rule: RolesRule, tenant: str, move w
 
 /// Temper has said who is in the tenant. Give the person a token with their role, for that automaton
 /// alone, or for all of them if it makes no moves.
-fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, ask: TokenAsk, reply: Reply) needs { std.sys.Clock } {
+fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk, reply: Reply) needs { std.sys.Clock } {
     let .Some(rule) = g.config.sessions.roles.clone() else { return }
     let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this tenant"), keep_alive); return }
     let .Some(role) = role_in(rule, snapshot, subject) else { g.reply_to(conn, Answer.refuse(403, "you have no role in this tenant"), keep_alive); return }
@@ -293,6 +308,7 @@ fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str
     let says: Vec<(str, str)> = [("tenant", std.json.encode(ask.tenant)), ("role", std.json.encode(role))]
     if !ask.app.is_empty() { says.push(("only_automatons", "[${std.json.encode(ask.app)}]")) }
     if ask.read_only { says.push(("only_moves", "[]")) }
+    says.append_cloned(says_epoch(epoch))
     let token = g.issuer.sign_for(subject, g.config.realm.audience, says, now, secs)
     g.reply_to(conn, Answer.json(200, object([
         ("subject", std.json.encode(subject)),
@@ -399,7 +415,7 @@ priv fn Gateway.key_given(mut g: Gateway, conn: u64, keep_alive: bool, ask: Agen
 }
 
 /// The refusal that a program tells from others by its `code`, as Temper's own are told.
-priv fn coded(status: u64, code: str, why: str) -> Answer { Answer.json(status, object([("error", std.json.encode(why)), ("code", std.json.encode(code))])) }
+fn coded(status: u64, code: str, why: str) -> Answer { Answer.json(status, object([("error", std.json.encode(why)), ("code", std.json.encode(code))])) }
 
 /// What a token says besides who signed it for whom and until when, each value as JSON.
 priv fn says_more(token: str) -> Vec<(str, str)> {

@@ -1,0 +1,110 @@
+/// Ending every session of one person at once, for `--session-epoch`.
+///
+/// A session and the tokens made from it say the epoch they are of, which is a number on a record of their person's. Once
+/// the record has a higher one, all that came before it is over. This gateway keeps the epochs in memory and has Temper
+/// hold one request for what changes of them, so a request costs a look into a map, and every gateway of the same
+/// Temper knows of a change as soon as it is made. Nobody has a record before they end their sessions the first time, and
+/// then their epoch is 0.
+///
+/// What an agent holds is another grant, with a record of its own that ends it, and goes on.
+namespace temper_gateway
+
+/// Where a person's epoch is written: in `field` of the record of `kind` whose id is the person.
+@derive(Eq, Show)
+pub struct EpochRule { pub kind: Kind, pub field: str }
+
+/// How soon to ask again after an answer that says nothing. It bounds how late a change is heard of once Temper is back.
+priv const EPOCHS_AGAIN_MS: u64 = 500
+
+/// How many tries in a row may fail before whoever runs this gateway is told. Temper may only be starting.
+priv const EPOCHS_MISSES: u64 = 20
+
+/// How many records one answer has at most.
+priv const EPOCHS_TOP: u64 = 1_000
+
+/// What the loop knows of the epochs.
+pub struct Epochs {
+    priv of: Map<str, u64>,
+    /// Whether all there were have been read. Until then nobody's session can be told from one that is over.
+    priv known: bool = false,
+    /// Where Temper's list of changes goes on from. From 0 it has every record.
+    priv after: u64 = 0,
+    priv reading: bool = false,
+    priv asked_ms: u64 = 0,
+    priv read_ms: u64 = 0,
+    priv misses: u64 = 0,
+}
+
+pub fn Epochs.new() -> Epochs { Epochs { of: Map.new() } }
+
+/// The epoch that a person's sessions have to be of.
+fn Gateway.epoch_of(g: Gateway, person: str) -> u64 { g.epochs.of.get(person) ?? 0 }
+
+/// Whose session a token is of, and of which epoch, as it says itself. `.None` for an agent's, and for what is no token.
+fn epoch_said(token: str) -> Option<(str, u64)> {
+    let doc = std.json.Doc.parse_bytes(said_in(token)?) catch { std.json.Bad { .. } => return .None }
+    let claims = doc.root()
+    if claims.get("agent").is_some() || claims.get("delegation").is_some() { return .None }
+    .Some((claims.get("sub")?.as_str()?, count_in(claims, "epoch") ?? 0))
+}
+
+/// Whether a token is of a session that its person has ended. Who signed it is not asked: one that says so falsely is good
+/// for nothing either.
+fn Gateway.has_ended(g: Gateway, token: str) -> bool { epoch_said(token) is .Some((person, epoch)) && epoch < g.epoch_of(person) }
+
+/// Whether a request has to wait because it may come from a session that has ended, and the epochs are not read yet.
+fn Gateway.awaits_epochs(g: Gateway, r: Request) -> bool {
+    g.config.sessions.epochs.is_some() && !g.epochs.known && (r.path.starts_with("/auth/") || socket_token(r).is_some())
+}
+
+/// Ask Temper for the epochs, and then for those that change. This one is held whether there is room or not.
+fn Gateway.watch_epochs(mut g: Gateway) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.epochs.clone() else { return }
+    let now = elapsed_ms()
+    if g.epochs.reading || now < g.epochs.read_ms { return }
+    g.epochs.reading = true
+    g.epochs.asked_ms = now
+    let is_held = g.epochs.known
+    let path = "${g.temper_path(rule.kind.app)}/tdata/$$events?set=${rule.kind.record}&after=${g.epochs.after}&$$top=$EPOCHS_TOP${if is_held { "" } else { "&timeout_ms=0" }}"
+    let token = g.own_token(wall_ms() / 1_000)
+    g.ask(.Pass { method: "GET", path, headers: [("Authorization", "Bearer $token")], body: [], is_held }, .Epochs)
+}
+
+/// The epochs in an answer of Temper's, and where to ask on from.
+priv fn epochs_in(rule: EpochRule, reply: Reply) -> Option<(Vec<(str, u64)>, u64)> {
+    let .Passed { status: 200, body, .. } = reply else { return .None }
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return .None }
+    let rows = doc.root().get("rows")?
+    let found: Vec<(str, u64)> = []
+    let each = rows.elems()
+    while each.next(rows) is .Some(row) { found.push((text_in(row, "id")?, count_in(row.get("fields")?, rule.field)?)) }
+    .Some((found, count_in(doc.root(), "after")?))
+}
+
+/// Take what Temper says of the epochs, and close what is open of a session that has ended.
+fn Gateway.has_epochs(mut g: Gateway, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = g.config.sessions.epochs.clone() else { return }
+    let now = elapsed_ms()
+    g.epochs.reading = false
+    let .Some((found, after)) = epochs_in(rule, reply) else {
+        g.epochs.misses += 1
+        g.epochs.read_ms = now + EPOCHS_AGAIN_MS
+        if g.epochs.misses == EPOCHS_MISSES { g.troubles.push("cannot read which sessions have ended${if g.epochs.known { "" } else { ", so nobody can sign in" }}") }
+        return
+    }
+    g.epochs.misses = 0
+    g.epochs.after = after
+    for (person, epoch) in found { g.epochs.of.insert(person.clone(), epoch) }
+    // A full answer has more behind it. An empty one that came at once was not held.
+    if found.len() < EPOCHS_TOP { g.epochs.known = true }
+    g.epochs.read_ms = if found.is_empty() && now < g.epochs.asked_ms + EPOCHS_AGAIN_MS { now + EPOCHS_AGAIN_MS } else { now }
+    if found.is_empty() { return }
+    for at in [k.at for k in g.sockets if g.has_ended(k.token)] { g.hang_up(at, NOT_ALLOWED) }
+    // Nor does a request that Temper holds for one bring what happens next.
+    let over: Vec<u64> = []
+    g.asked.for_each { _n, asked => if asked.held is .Some((.Pass { headers, .. }, _)) && asked.why is .Pass { conn, .. } | .List { conn, .. } && headers.any({ h => h.0 == "Authorization" && h.1.starts_with("Bearer ") && g.has_ended(h.1["Bearer ".len()..h.1.len()]) }) { over.push(conn) } }
+    for conn in over { g.reply_to(conn, signed_out(), false) }
+}
+
+/// What a request with a token of a session that has ended is told.
+fn signed_out() -> Answer { coded(401, "signed_out", "this session was signed out") }
