@@ -31,12 +31,22 @@ fn PlayedTemper.answer(t: PlayedTemper, errand: Errand) -> Reply needs { std.sys
         .Pass { path, headers, .. } => {
             let who = t.reader_of(if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() })
             if t.out.contains(who) { return .Passed { status: t.out_status, kind: "application/json", body: std.bytes.of_str("{\"code\":\"${t.out_code}\"}") } }
-            if t.kept_from.contains(who) || !path.contains("set=Task") { return .Passed { status: 403, kind: "application/json", body: std.bytes.of_str("{\"code\":\"not_allowed\"}") } }
-            let rows = if path.contains("after=${t.position}") { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
-            .Passed { status: 200, kind: "application/json", body: std.bytes.of_str("{\"rows\":[$rows],\"after\":${t.position}}") }
+            .Passed { status: 200, kind: "text/event-stream", body: std.bytes.of_str(t.events(who, path)) }
         },
         _ => refused,
     }
+}
+
+/// What the stream at `path` begins with: an event for each type that it names.
+fn PlayedTemper.events(t: PlayedTemper, who: str, path: str) -> str {
+    let events: Vec<str> = []
+    for ask in path.split("set=").slice(1, path.split("set=").len()) {
+        let set: str = ask.split("&")[0].clone()
+        let rows = if ask.contains("after=${t.position}") { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
+        let (status, body): (u64, str) = if t.kept_from.contains(who) || set != "Task" { (403, "{\"code\":\"not_allowed\"}") } else { (200, "{\"rows\":[$rows],\"after\":${t.position}}") }
+        events.push("event: answer\ndata: {\"status\":$status,\"body\":$body,\"set\":\"$set\"}\n\n")
+    }
+    std.text.join(events, "")
 }
 
 /// A gateway for `chores` that listens on a port of its own.

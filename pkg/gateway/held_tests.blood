@@ -1,4 +1,4 @@
-/// Requests that Temper holds: how many there may be, and how long each is kept.
+/// Requests that Temper holds: for how many there is room, how long each is kept, and the streams among them.
 namespace temper_gateway
 
 /// A Temper whose holding is real connections to a port of its own, and whose other answers are `PlayedTemper`'s.
@@ -8,8 +8,8 @@ priv linear struct HoldingTemper {
     /// The requests it holds, and how many it was ever asked to.
     lines: Vec<std.os.Fd>,
     asked: u64 = 0,
-    /// How many others it answered.
-    other: u64 = 0,
+    /// All that they said.
+    said: str = "",
     /// Say something to each of them, which has the gateway read what there is.
     answers: bool = false,
 }
@@ -37,6 +37,7 @@ priv fn HoldingTemper.tend(mut h: HoldingTemper) needs { std.sys.Net } {
     while i < h.lines.len_linear() {
         let got = std.bytes.Bytes.new()
         let n = (try std.sys.Net.recv_upto(h.lines[i], mut got, 65_536)).ok()
+        h.said.push(std.text.from_utf8_lossy(got.view_of()))
         if h.answers { let _ = (try std.sys.Net.send(h.lines[i], "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")).is_ok() }
         if n != .Some(0) && !h.answers { i += 1; continue }
         if h.lines.try_remove(i) is .Some(gone) { std.sys.Net.close_quiet(move gone) }
@@ -50,8 +51,13 @@ priv fn holding_turns(mut g: Gateway, mut h: HoldingTemper, orders: std.sync.Cha
     loop {
         g.turn(orders, done)?
         while orders.try_recv() is .Ok(order) {
-            if !order.errand.is_held() { h.other += 1 }
-            let reply: Reply = if order.errand.is_held() && order.answer.is_none() { .At { to: [to] } } else { h.played.answer(order.errand) }
+            let reply: Reply = if order.errand.is_held() && order.answer.is_none() {
+                .At { to: [to] }
+            } else if order.answer is .Some(whole) && !h.answers {
+                .Passed { status: whole.status, kind: "", body: whole.body.clone() }
+            } else {
+                h.played.answer(order.errand)
+            }
             let _ = done.send(Finished { n: order.n, reply }).is_ok()
         }
         h.tend()
@@ -60,9 +66,15 @@ priv fn holding_turns(mut g: Gateway, mut h: HoldingTemper, orders: std.sync.Cha
     }
 }
 
-priv fn holding_gateway(flags: str) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
-    Gateway.open(Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --listen 127.0.0.1:0$flags".split(" "))?, issuer()?)?
+/// A gateway that may have `files` open.
+priv fn holding_gateway(files: u64) -> Gateway needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, BadArgs, BadKey } {
+    let c = Config.parse("--temper http://127.0.0.1:1 --issuer https://site.test/ --app chores=home/chores --dynamic --listen 127.0.0.1:0".split(" "))?
+    c.files = files
+    Gateway.open(c, issuer()?)?
 }
+
+/// Have Temper send the first of those it holds these bytes.
+priv fn HoldingTemper.tell(h: HoldingTemper, bytes: str) needs { std.sys.Net } fails { std.sys.IoError } { let _ = std.sys.Net.send(h.lines[0], bytes)? }
 
 /// Whether the client was sent this, with what else came.
 priv fn was_sent(client: std.os.Fd, want: str) -> bool needs { std.sys.Net } {
@@ -71,9 +83,10 @@ priv fn was_sent(client: std.os.Fd, want: str) -> bool needs { std.sys.Net } {
     (std.Vec.to_str([if b < 0x80 { b } else { '.' } for b in got.view_of()]) ?? "").contains(want)
 }
 
-test "a request that Temper holds for a socket is given up once the socket is gone, and its room is the next one's" {
+test "whoever finds no room is told so, and the room of one who has gone is the next one's" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = holding_gateway(" --held-max 2 --held-per-person 2")?
+        // There is room for two pages, each with a request that Temper holds.
+        let g = holding_gateway(FILES_KEPT + 4)?
         defer Gateway.close(move g)
         // The gateway's reader may not read it, so each socket watches it by itself.
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
@@ -84,28 +97,29 @@ test "a request that Temper holds for a socket is given up once the socket is go
         defer std.sync.Channel.release(move done)
         let pages = Vec.new_linear<std.os.Fd>()
         defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
-        for _ in 0..2 { pages.push_linear(played_socket(g, h.played, "vera", 600)?) }
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 2 })?.is_some()
+        for n in 1..3 {
+            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
+            assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == n })?.is_some()
+        }
+        let asks: Vec<str> = ["GET /apps/chores/ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", "GET /api/automatons/chores/tdata/$$events?set=Task&after=1 HTTP/1.1\r\n"]
+        for ask in asks {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.set_nonblocking(fd, true)?
+            played_send(fd, std.bytes.of_str("${ask}Authorization: Bearer ${h.played.issuer.sign("home", "ada", wall_ms() / 1_000, 600)}\r\n\r\n"))?
+            assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(fd, "503") })?.is_some()
+        }
 
-        // There is no room for the next, who still hears of a move.
-        let ada = played_socket(g, h.played, "ada", 600)?
-        defer std.sys.Net.close_quiet(move ada)
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(ada, "\"position\":1,") })?.is_some()
-        // However long they have waited by then.
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.asked > 2 })?.is_none()
-        h.played.position = 2
-        let late = holding_turns(mut g, mut h, orders, done, 10_000, { _t => was_sent(ada, "\"position\":2,") })? ?? 10_000
-        assert late < FULL_MS + 1_000
-
-        while pages.try_remove(0) is .Some(page) { std.sys.Net.close_quiet(move page) }
-        assert (holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 0 || t.asked == 3 })? ?? 5_000) < 1_000
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.asked == 3 && t.lines.len_linear() == 1 })?.is_some()
+        if pages.try_remove(0) is .Some(page) { std.sys.Net.close_quiet(move page) }
+        assert (holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 1 })? ?? 5_000) < 1_000
+        pages.push_linear(played_socket(g, h.played, "ada", 600)?)
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.asked == 3 && t.lines.len_linear() == 2 })?.is_some()
     }
 }
 
 test "one person's open pages take no more than their share, and leave room for everybody else" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = holding_gateway(" --held-max 10 --held-per-person 2")?
+        let g = holding_gateway(100)?
         defer Gateway.close(move g)
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
         defer HoldingTemper.close(move h)
@@ -115,17 +129,24 @@ test "one person's open pages take no more than their share, and leave room for 
         defer std.sync.Channel.release(move done)
         let pages = Vec.new_linear<std.os.Fd>()
         defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
-        for _ in 0..4 { pages.push_linear(played_socket(g, h.played, "vera", 600)?) }
-        assert holding_turns(mut g, mut h, orders, done, 3_000, { t => t.lines.len_linear() > 2 })?.is_none()
-        assert h.lines.len_linear() == 2
+        // Each page has more than one request, so that the share is used up while there is room.
+        for _ in 0..3 {
+            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
+            for id in 2..11 { played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"record\":\"Task\",\"id\":\"t$id\"}"))? }
+            let want = pages.len_linear() * 10
+            assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == want })?.is_some()
+        }
+        let more = played_socket(g, h.played, "vera", 600)?
+        defer std.sys.Net.close_quiet(move more)
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(more, "503") })?.is_some()
         pages.push_linear(played_socket(g, h.played, "ada", 600)?)
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 3 })?.is_some()
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 31 })?.is_some()
     }
 }
 
 test "Temper may hold more requests than there are workers, and none of them keeps a worker" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = holding_gateway(" --held-max 300 --held-per-person 300")?
+        let g = holding_gateway(4_096)?
         defer Gateway.close(move g)
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
         defer HoldingTemper.close(move h)
@@ -151,9 +172,9 @@ test "Temper may hold more requests than there are workers, and none of them kee
     }
 }
 
-test "those who find no room are not asked for more often the more of them there are, and a program's own request waits for its turn" {
+test "a socket has one stream for all the types that it follows, which goes on where it was cut" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = holding_gateway(" --held-max 1 --dynamic")?
+        let g = holding_gateway(1_024)?
         defer Gateway.close(move g)
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()? })?
         defer HoldingTemper.close(move h)
@@ -161,31 +182,30 @@ test "those who find no room are not asked for more often the more of them there
         defer std.sync.Channel.release(move orders)
         let done = std.sync.Channel.unbounded<Finished>()
         defer std.sync.Channel.release(move done)
-        let pages = Vec.new_linear<std.os.Fd>()
-        defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
-        let many = FULL_MS / FULL_GAP_MS * 2
-        for _ in 0..many {
-            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
-            played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
-            // Only so many connections wait to be let in.
-            g.turn(orders, done)?
-        }
-        // Each is shown what there is at once, and asked for once more when its turn comes.
-        for page in pages.view_linear() { assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"CHANGES\"") })?.is_some() }
-        let _ = holding_turns(mut g, mut h, orders, done, FULL_MS, { _t => false })?
-        let before = h.other
-        let _ = holding_turns(mut g, mut h, orders, done, FULL_MS, { _t => false })?
-        assert h.other > before && h.other - before <= FULL_MS / FULL_GAP_MS + 10
+        let page = socket_asking(g, "?token=${h.played.issuer.sign("home", "vera", wall_ms() / 1_000, 600)}", "", "")?
+        defer std.sys.Net.close_quiet(move page)
+        for set in ["Task", "Note", "Secret"] { played_send(page, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"$set\"}"))? }
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.said.contains("$$events?set=Task&set=Note&set=Secret HTTP") })?.is_some()
+        assert h.said.contains("text/event-stream")
 
-        let asks: Vec<(u64, u64, u64)> = [(0, 0, 1_000), (1, 400, 2_000)]
-        for (after, least, most) in asks {
-            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(g.port()?), .None)?
-            defer std.sys.Net.close_quiet(move fd)
-            std.sys.Net.set_nonblocking(fd, true)?
-            let token = h.played.issuer.sign("home", "ada", wall_ms() / 1_000, 600)
-            played_send(fd, std.bytes.of_str("GET /api/automatons/chores/tdata/$$events?set=Task&after=$after&timeout_ms=500 HTTP/1.1\r\nAuthorization: Bearer $token\r\n\r\n"))?
-            let took = holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(fd, "\"rows\"") })? ?? 9_999
-            assert took >= least && took < most
-        }
+        // Each event is passed on as it comes, also one that comes in parts.
+        h.tell("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: answer\ndata: {\"status\":200,\"body\":{\"rows\":[],\"after\":4},\"set\":\"Task\"}\n\nevent: answer\ndata: {\"status\":200,\"body\":{\"rows\":[{\"id\":\"n")?
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"set\":\"Task\"") })?.is_some()
+        h.tell("1\"}],\"after\":5},\"set\":\"Note\"}\n\n: still here\n\n")?
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"n1\"") })?.is_some()
+        // One that is refused is out of it, and the others go on.
+        h.tell("event: answer\ndata: {\"status\":403,\"body\":{\"code\":\"not_allowed\"},\"set\":\"Secret\"}\n\n")?
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"ERROR\"") })?.is_some()
+        h.tell("event: answer\ndata: {\"status\":200,\"body\":{\"rows\":[{\"id\":\"t9\"}],\"after\":9},\"set\":\"Task\"}\n\n")?
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"t9\"") })?.is_some()
+        assert h.asked == 1
+
+        // Cut, and then asked for one more.
+        if h.lines.try_remove(0) is .Some(line) { std.sys.Net.close_quiet(move line) }
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.said.contains("$$events?set=Task&after=9&set=Note&after=5 HTTP") })?.is_some()
+        played_send(page, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Other\"}"))?
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.said.contains("&set=Other HTTP") && t.lines.len_linear() == 1 })?.is_some()
+        for set in ["Task", "Note", "Other"] { played_send(page, text_frame(0x81, "{\"type\":\"UNSUBSCRIBE\",\"set\":\"$set\"}"))? }
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 0 })?.is_some()
     }
 }
