@@ -111,6 +111,15 @@ pub fn Exchange.take_answer(mut x: Exchange) -> HttpResponse {
     HttpResponse { status: x.reply.status, headers: std.mem.replace(mut x.reply.headers, []), body: std.mem.replace(mut x.reply.body, std.bytes.Bytes.new()).into_vec() }
 }
 
+/// The status of the answer, once that has come.
+pub fn Exchange.status(x: Exchange) -> Option<u64> { if x.reply.status == 0 || x.reply.part is .Head { .None } else { .Some(x.reply.status) } }
+
+/// What has come of the answer's body since the last call, for an answer that goes on. It counts towards the limit no more.
+pub fn Exchange.take_body(mut x: Exchange) -> Vec<u8> { std.mem.replace(mut x.reply.body, std.bytes.Bytes.new()).into_vec() }
+
+/// Give it `ms` from now, as for an answer that goes on for as long as it says something.
+pub fn Exchange.extend(mut x: Exchange, ms: u64) needs { std.sys.Clock } { x.until_ns = deadline(std.sys.Clock.now(), ms) }
+
 /// When to go on with it whatever the poller says, on `std.sys.Clock.now`.
 pub fn Exchange.due_ns(x: Exchange) -> u64 { if x.dialled.is_some() { x.share_ns } else { x.until_ns } }
 

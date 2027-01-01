@@ -145,6 +145,8 @@ pub enum Call {
     List { app: temper_sqldb.Address, record: str, ask: ListAsk, caller: Caller },
     /// The records of a type as they change.
     Changes { app: temper_sqldb.Address, ask: ChangesAsk, caller: Caller },
+    /// The same of several types, for as long as the caller stays.
+    Stream { app: temper_sqldb.Address, asks: Vec<ChangesAsk>, caller: Caller },
     /// The roles and groups the automaton gives its callers.
     Grants { app: temper_sqldb.Address, caller: Caller, work: GrantWork },
     /// The keys it is given.
@@ -258,6 +260,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     }
     if parts.len() == 5 && parts[3] == "tdata" && parts[4] == "$$events" {
         if r.method != "GET" { return .Err(wrong_method("GET")) }
+        if (r.header("Accept") ?? "").contains("text/event-stream") { return match streams_in(query) { .Ok(asks) => .Ok(.Stream { app, asks: asks.clone(), caller: caller.clone() }), .Err(a) => .Err(a.clone()) } }
         return match ChangesAsk.parse(query) { .Ok(ask) => .Ok(.Changes { app, ask, caller: caller.clone() }), .Err(a) => .Err(a.clone()) }
     }
     if parts.len() == 4 && parts[3] is "versions" | "rewind" | "replicate" { return versions_in(r, app, parts[3], caller) }
@@ -606,6 +609,9 @@ priv enum Wait {
     /// A record of the type that `ask` names to change, or the time to be up. Up to `seen` nothing is for the caller, who
     /// held what `who` does when this node last read for them.
     Changes { app: temper_sqldb.Address, ask: ChangesAsk, seen: u64, caller: Caller, who: Caller, until_ms: u64, keep_alive: bool },
+    /// Nothing: it is told of each change of these types, until it hangs up or its token ends at `until_ms` by the wall clock.
+    /// `known` names its caller, for whom another such connection is told the same. It was last sent something at `told_ms`.
+    Stream { app: temper_sqldb.Address, sets: Vec<Followed>, caller: Caller, known: str, until_ms: Option<u64>, told_ms: u64 },
     /// An automaton to be at something else than what `after` names, or the time to be up.
     Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
     /// The automatons that are there for its caller to be others than those they know of, or the time to be up.
@@ -645,6 +651,8 @@ priv const HEARING_MS: u64 = 1_000
 /// How long a watcher hears nothing before a line says the connection stands, and how much may wait for one that does
 /// not read.
 priv const PING_MS: u64 = 15_000
+/// The same for a stream of changes, of which there is one for each page that somebody has open.
+priv const STREAM_PING_MS: u64 = 30_000
 priv const BACKLOG_MAX: u64 = 1_048_576
 
 priv linear struct Conn {
@@ -765,6 +773,7 @@ pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
     let moved = s.engine.take_moved()
     let relisted = s.engine.take_relisted()
     s.read_again(moved, relisted)
+    s.tend_streams()
     s.tell_evolved()
     s.tell_watchers(moved, relisted)
     s.tend_sockets()
@@ -934,6 +943,14 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
             }
             got.answer
         },
+        .Stream { app, asks, caller } => {
+            write_stream_head(mut s.conns[i].sending)
+            let sets = [Followed { ask: ask.clone() } for ask in asks]
+            s.conns[i].waiting = .Some(.Stream { app: app.clone(), sets, caller: caller.clone(), known: "$app ${std.json.encode(caller)}", until_ms, told_ms: elapsed_ms() })
+            let alone = Told.of(Map.new<temper_sqldb.Address, Glance>())
+            s.tell_stream(i, Map.new<temper_sqldb.Address, Glance>(), mut alone)
+            return
+        },
         .Sheet { app, lines } => s.engine.sheet(app, lines),
         .OpenApi { app } => s.engine.open_api(app),
         .Metadata { app } => s.engine.metadata(app),
@@ -1048,21 +1065,32 @@ priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>, relis
     if peeks || asks || !moved.is_empty() || !relisted.is_empty() {
         for i in 0..s.conns.len_linear() {
             let .Some(wait) = s.conns[i].waiting else { continue }
-            if wait is .Position { place: Place { app, .. }, .. } | .Changes { app, .. } && !apps.contains(app) && (peeks || moved.contains(app) || relisted.contains(app)) { apps.insert(app.clone(), true) }
-            if wait is .Position { caller, .. } | .Changes { caller, .. } | .Status { caller, .. } && caller.held_in.is_some() && caller.stands_on() is .Some(app) && !apps.contains(app) && moved.contains(app) { apps.insert(app, true) }
+            if wait is .Position { place: Place { app, .. }, .. } | .Changes { app, .. } | .Stream { app, .. } && !apps.contains(app) && (peeks || moved.contains(app) || relisted.contains(app)) { apps.insert(app.clone(), true) }
+            if wait is .Position { caller, .. } | .Changes { caller, .. } | .Stream { caller, .. } | .Status { caller, .. } && caller.held_in.is_some() && caller.stands_on() is .Some(app) && !apps.contains(app) && moved.contains(app) { apps.insert(app, true) }
         }
     }
     let glances = s.engine.look_at(apps.keys())
     if peeks { s.engine.look_only(glances) }
     let ended: Map<str, Option<Answer>> = Map.new<str, Option<Answer>>()
+    let told = Told.of(glances)
     for i in 0..s.conns.len_linear() {
         let due = s.due(i, start, glances, peeks, stands, moved)
         let doubts = s.doubts(i, glances, asks)
         if due is .No && !doubts { continue }
         let .Some(wait) = s.conns[i].waiting.take() else { continue }
+        if doubts && wait is .Stream { caller, .. } {
+            let key = delegation_of(caller)
+            if !ended.contains(key) { ended.insert(key.clone(), s.engine.ended(caller)) }
+            if ended.get_view(key) is .Some(.Some(answer)) { s.end_stream(i, answer); continue }
+        }
+        if wait is .Stream { app, .. } {
+            s.conns[i].waiting = .Some(wait)
+            if due is .Yes { s.tell_stream(i, glances, mut told) }
+            continue
+        }
         if doubts && wait is .Position { caller, keep_alive, .. } | .Changes { caller, keep_alive, .. } | .Status { caller, keep_alive, .. } {
             // Many requests of one person come with one delegation.
-            let key = "${caller.held_in.clone() ?? ""} ${caller.tenant} ${caller.known_as.clone() ?? ""} ${caller.person.clone() ?? ""}"
+            let key = delegation_of(caller)
             if !ended.contains(key) { ended.insert(key.clone(), s.engine.ended(caller)) }
             if ended.get_view(key) is .Some(.Some(answer)) { s.reply(i, answer, keep_alive); continue }
         }
@@ -1098,6 +1126,90 @@ priv fn Server.read_again(mut s: Server, moved: Vec<temper_sqldb.Address>, relis
     if peeks { s.peek_ms = elapsed_ms() + std.num.max(if s.hears ?? false { HEARING_MS } else { PEEK_MS }, (elapsed_ms() - start) * 10) }
 }
 
+/// What a caller's token rests on, the same for each request that comes with it.
+priv fn delegation_of(caller: Caller) -> str { "${caller.held_in.clone() ?? ""} ${caller.tenant} ${caller.known_as.clone() ?? ""} ${caller.person.clone() ?? ""}" }
+
+/// What was found in one pass over the streams, so that a caller's many are read for once: what there is to say to them, and
+/// whether a change is for them at all. `marks` are those of the automatons whose changes are not for everyone.
+priv struct Told { answers: Map<str, Changed>, heeds: Map<str, bool>, marks: Map<temper_sqldb.Address, temper_sqldb.Marks> }
+
+priv fn Told.of(glances: Map<temper_sqldb.Address, Glance>) -> Told {
+    let marks = Map.new<temper_sqldb.Address, temper_sqldb.Marks>()
+    glances.for_each { app, glance => if glance is .Stirred(stir) { marks.insert(app.clone(), stir.marks.clone()) } }
+    Told { answers: Map.new<str, Changed>(), heeds: Map.new<str, bool>(), marks }
+}
+
+/// What a look means for one type that a stream of the caller `known` follows.
+priv fn Server.due_of(s: Server, app: temper_sqldb.Address, set: Followed, known: str, glances: Map<temper_sqldb.Address, Glance>, mut told: Told) -> Due {
+    let .Some(marks) = told.marks.get_view(app) else { return .Yes }
+    let to = marks.of(set.ask.record)
+    if to <= set.seen { return .No }
+    let key = "$known ${set.ask.record} ${set.seen}"
+    if !told.heeds.contains(key) { told.heeds.insert(key.clone(), glances.get_view(app) is .Some(.Stirred(stir)) && s.engine.concerns(stir, app, set.ask.record, set.seen, set.who)) }
+    if told.heeds.get(key) ?? true { .Yes } else { .Past(to) }
+}
+
+/// Tell the stream of connection `i` what there is, and let go of each type that it may not read. `glances` are what the last look found,
+/// which a stream that has yet to be told of anything does not go by. `told` has what was read in this turn, since a person has the same pages open in
+/// several places.
+priv fn Server.tell_stream(mut s: Server, i: u64, glances: Map<temper_sqldb.Address, Glance>, mut told: Told) needs { Outside } {
+    let .Some(.Stream { app, sets, caller, known, until_ms, told_ms }) = s.conns[i].waiting.take() else { return }
+    let says = std.bytes.Bytes.new()
+    let is_new = sets.any { set => set.is_new }
+    let left: Vec<Followed> = []
+    for set in sets {
+        let its = Followed { ask: set.ask.clone(), seen: set.seen, who: set.who.clone(), is_new: false }
+        if !set.is_new {
+            match s.due_of(app, its, known, glances, mut told) {
+                .Yes => {},
+                .Past(to) => { its.seen = to; left.push(its); continue },
+                .No => { left.push(its); continue },
+            }
+        }
+        loop {
+            let key = "$known ${its.ask.record} ${its.ask.after ?? 0} ${its.ask.after.is_some()} ${its.seen} ${its.ask.top}"
+            if !told.answers.contains(key) { told.answers.insert(key.clone(), s.engine.changes(app, its.ask, its.seen, caller)) }
+            let .Some(got) = told.answers.get_cloned(key) else { break }
+            if got.answer.status >= 500 {
+                // What can't be read now is asked for again by whoever it is for, from where they stand.
+                s.conns[i].sending.push_bytes(says.view_of())
+                s.conns[i].last = true
+                return
+            }
+            if !got.waits { says.push_str(answer_event(.Some(its.ask.record.clone()), got.answer)) }
+            if got.answer.status != 200 { break }
+            its.seen = if got.more { 0 } else { got.seen }
+            its.who = got.who
+            if !got.waits { its.ask.after = .Some(got.after) }
+            if !got.more { left.push(its); break }
+        }
+    }
+    s.conns[i].sending.push_bytes(says.view_of())
+    // It would hold this node's memory for as long as it does not read.
+    if s.conns[i].sending.len() > BACKLOG_MAX && !is_new { s.conns[i].broken = true }
+    s.conns[i].waiting = .Some(.Stream { app, sets: left, caller, known, until_ms, told_ms: if says.is_empty() { told_ms } else { elapsed_ms() } })
+}
+
+/// Tell a stream why there is no more to come, and let it go.
+priv fn Server.end_stream(mut s: Server, i: u64, answer: Answer) {
+    s.conns[i].waiting = .None
+    s.conns[i].sending.push_str(answer_event(.None, answer))
+    s.conns[i].last = true
+}
+
+/// Let go of the streams whose token has ended, and say to those that heard nothing for long that they stand.
+priv fn Server.tend_streams(mut s: Server) needs { std.sys.Clock } {
+    let now = elapsed_ms()
+    let wall = wall_ms()
+    for i in 0..s.conns.len_linear() {
+        let .Some(.Stream { until_ms, told_ms, .. }) = s.conns[i].waiting else { continue }
+        if until_ms is .Some(end) && wall >= end { s.conns[i].waiting = .None; s.conns[i].last = true; continue }
+        if now < told_ms + STREAM_PING_MS { continue }
+        s.conns[i].sending.push_str(": still here\n\n")
+        if s.conns[i].waiting.take() is .Some(.Stream { app, sets, caller, known, until_ms: end, .. }) { s.conns[i].waiting = .Some(.Stream { app, sets, caller, known, until_ms: end, told_ms: now }) }
+    }
+}
+
 /// What a look means for one request that is held.
 priv enum Due {
     No,
@@ -1123,6 +1235,7 @@ priv fn Server.due(s: Server, i: u64, now_ms: u64, glances: Map<temper_sqldb.Add
                 true
             },
         },
+        .Some(.Stream { app, .. }) => glances.contains(app),
         _ => false,
     }
     if yes { .Yes } else { .No }
@@ -1130,7 +1243,7 @@ priv fn Server.due(s: Server, i: u64, now_ms: u64, glances: Map<temper_sqldb.Add
 
 /// Whether the record behind the token that came with the request held on connection `i` may name its caller no more.
 priv fn Server.doubts(s: Server, i: u64, glances: Map<temper_sqldb.Address, Glance>, asks: bool) -> bool {
-    let said = match s.conns[i].waiting { .Some(.Position { caller, .. } | .Changes { caller, .. } | .Status { caller, .. }) => if caller.held_in.is_some() { (caller.held_in.clone() ?? "", caller.stands_on()) } else { return false }, _ => return false }
+    let said = match s.conns[i].waiting { .Some(.Position { caller, .. } | .Changes { caller, .. } | .Stream { caller, .. } | .Status { caller, .. }) => if caller.held_in.is_some() { (caller.held_in.clone() ?? "", caller.stands_on()) } else { return false }, _ => return false }
     if asks { return true }
     let (.Some(at), .Some(app)) = (temper_sqldb.ListedIn.of(said.0), said.1) else { return false }
     match glances.get_view(app) { .None => false, .Some(.Everyone) => true, .Some(.Stirred(stir)) => stir.touched(at.record, at.id) }
