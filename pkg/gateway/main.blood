@@ -54,7 +54,7 @@ temper-blood-gateway: puts the automatons of a Temper in front of browsers
 
       To hear of changes, this gateway has Temper hold requests until there is something to say: some ten for each page that
       somebody has open. --held-max is the most at once, half of the files that this program may have open (ulimit -n) and
-      no more than 2000 if it is not given. --held-per-person is the most for one person, half of that and no more than 500.
+      no more than 4000 if it is not given. --held-per-person is the most for one person, half of that and no more than 1000.
       Beyond either, a page is brought up to date every two seconds, which costs Temper more than to hold the request. Temper
       needs a file for each of them too.
 

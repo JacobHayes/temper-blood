@@ -56,11 +56,11 @@ pub struct Descriptor { pub name: str, pub says: Vec<(str, str)> }
 @derive(Eq, Show)
 pub struct BadArgs { why: str }
 
-/// The most requests that Temper holds unless a flag says another number, and the most of them for one person. Temper looks at
-/// each again whenever its automaton moves: on a machine with two slow cores 2,000 of them make that take most of a second. Far
-/// fewer would be worse, since one that is not held is asked again and again.
-priv const HELD_MAX: u64 = 2_000
-priv const HELD_EACH_MAX: u64 = 500
+/// The most requests that Temper holds unless a flag says another number, and the most of them for one person. With 4,000
+/// on a machine with two slow cores a change is heard of in well under a tenth of a second. Far fewer would be worse, since
+/// one that is not held is asked again and again.
+priv const HELD_MAX: u64 = 4_000
+priv const HELD_EACH_MAX: u64 = 1_000
 
 /// How many requests Temper may hold for this gateway at once. Each takes a file, and the other half of them is for the
 /// browsers and for calls that nobody holds.
