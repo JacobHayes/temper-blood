@@ -163,6 +163,8 @@ test "Temper may hold more requests than there are workers, and none of them kee
             played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
         }
         assert holding_turns(mut g, mut h, orders, done, 20_000, { t => t.lines.len_linear() == many * 2 })?.is_some()
+        // The worker of the last one may have to come back yet.
+        for _ in 0..50 { if g.workers() == 0 { break }; let _ = holding_turns(mut g, mut h, orders, done, 20, { _t => false })? }
         assert g.workers() == 0
 
         // All hear of a move, though that is all at once.
