@@ -776,6 +776,7 @@ priv fn change_word(k: AppChangeKind) -> str {
         .AppDelete => "delete",
         .AppWriteVaultKey => "write_vault_key",
         .AppUseVaultKey => "use_vault_key",
+        .AppEraseRecords => "erase_records",
     }
 }
 

@@ -1,0 +1,99 @@
+/// Erasing for good: records, or a tenant with all its automatons.
+///
+/// A move never does this, since a record's log is how it came to be what it is, and nor does retiring an automaton. It is
+/// for when what somebody put there has to leave: their own records, or all that a tenant has.
+namespace temper_sqldb
+
+/// The tables that have rows about one record, by its type and id.
+priv const OF_RECORDS: [str; 8] = ["__events", "__timers", "__outbox", "__idempotency", "__blobs", "__notices", "__changes", "__shown"]
+
+/// Erase each of these records, named by type and id, and give how many of them there were. All of them go, or none.
+///
+/// Of a record that goes nothing stays, its number among the changes included, and the automaton's own log says only how
+/// many went of each type. So whoever follows its records is not told which one it was, and finds it gone where they read
+/// again. A message that another record had sent it is refused from then on, as for a record that never was.
+priv fn run_erase<E>(here: Here, records: Vec<(str, Vec<str>)>, ctx: temper_ir.Ctx, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> u64 fails { StoreError, E } {
+    // Nobody may by the right to deploy alone, which takes nothing away that was written.
+    if !(ctx.principal is .Platform) && !here.app.statements.any({ s => s.what == .ChangesOfApp(.AppEraseRecords) }) {
+        fail StoreError.Refused(refusal(.PolicyDenied, "the policy of ${here.app.name} does not say who may `erase_records`", ""))
+    }
+    run_allowed<E>(here, [.AppEraseRecords], ctx, { q => ask(q)? })?
+    let erased: u64 = 0
+    for (name, ids) in records {
+        let rec = here.record(name)?
+        let gone: u64 = 0
+        for id in ids {
+            // Nobody moves it from here on.
+            if ask(here.load(rec, id, true))?.is_empty() { continue }
+            gone += 1
+            for table in OF_RECORDS { let _ = ask(here.about("DELETE FROM ${here.table(table)}", rec.name, id).done())? }
+            let w = Writer { dialect: here.dialect }
+            w.push("DELETE FROM ${here.table(rec.name)} WHERE \"id\" = ")
+            w.bind(.Text(id.clone()))
+            let _ = ask(w.done())?
+        }
+        if gone == 0 { continue }
+        let next = temper_ir.Row.new("v${here.app.version}")
+        next.set("record", .VStr(rec.name.clone()))
+        next.set("erased", .VInt(gone.to_i64()))
+        let _ = log_change<E>(here, "erase_records", next, ctx, { q => ask(q)? })?
+        erased += gone
+    }
+    erased
+}
+
+// ---- A tenant
+
+/// The start of a statement about the rows of one tenant in a table of the registry.
+priv fn of_tenant(dialect: Dialect, start: str, id: str) -> Writer {
+    let w = Writer { dialect }
+    w.push("$start WHERE \"tenant\" = ")
+    w.bind(.Text(id.clone()))
+    w
+}
+
+/// Mark every automaton of the tenant as retired, so that no node opens its tables while they go.
+priv fn run_end_tenant<E>(dialect: Dialect, id: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    let w = Writer { dialect }
+    w.push("UPDATE ${registry_table(dialect)} SET \"deleted\" = ")
+    w.bind(.Bool(true))
+    w.push(" WHERE \"tenant\" = ")
+    w.bind(.Text(id.clone()))
+    let _ = ask(w.done())?
+}
+
+/// Take the tenant out of the registry, with its automatons, their versions and pages and the issuers bound to it, and on
+/// a server their tables too. Its names are free after it. Gives the automatons there were, retired ones too.
+priv fn run_drop_tenant<E>(dialect: Dialect, id: str, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<str> fails { StoreError, E } {
+    let find = of_tenant(dialect, "SELECT \"name\" FROM ${registry_table(dialect)}", id)
+    find.push(" ORDER BY \"name\"")
+    let names: Vec<str> = [cell_text(row, 0)? for row in ask(find.done())?]
+    for table in [registry_table(dialect), versions_table(dialect), pages_table(dialect), platform_table(dialect, "__temper_issuers")] {
+        let _ = ask(of_tenant(dialect, "DELETE FROM $table", id).done())?
+    }
+    let w = Writer { dialect }
+    w.push("DELETE FROM ${platform_table(dialect, "__temper_tenants")} WHERE \"id\" = ")
+    w.bind(.Text(id.clone()))
+    let _ = ask(w.done())?
+    if dialect is .Postgres {
+        for name in names {
+            let at = Address { tenant: id.clone(), name: name.clone() }
+            let _ = ask(bare("DROP SCHEMA IF EXISTS ${schema_name(at.text())} CASCADE"))?
+            let _ = ask(announce(EVOLVED, "${at.text()}:0:0"))?
+        }
+    }
+    names
+}
+
+/// Drop the tenant with every file in its directory, which is `dir`. Whoever stopped halfway does it again.
+pub fn SqliteRegistry.drop_tenant(mut r: SqliteRegistry, dir: str, id: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    file_run<()>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_end_tenant<StoreError>(.Sqlite, id, { q => ask_file(mut c, q)? }) })?
+    // First the files. If the names were free before they are gone, a new automaton of one would open the old one's.
+    std.sys.Fs.remove_tree(dir) catch { _ => fail StoreError.Sqlite(.Io) }
+    file_run<Vec<str>>(mut r.db, "BEGIN IMMEDIATE", { mut c => try run_drop_tenant<StoreError>(.Sqlite, id, { q => ask_file(mut c, q)? }) })?
+}
+
+/// Drop the tenant with its tables.
+pub fn PgRegistry.drop_tenant(mut r: PgRegistry, id: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    server_run<Vec<str>>(mut r.conn, "BEGIN", { mut c => try run_drop_tenant<StoreError>(.Postgres, id, { q => ask_server(mut c, q)? }) })?
+}

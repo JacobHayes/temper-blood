@@ -215,6 +215,12 @@ pub fn Stores.has_tenant(mut s: Stores, id: str) -> bool needs { Outside } fails
     if s.backend is .Files { .. } { s.book[0].has_tenant(id)? } else { s.line_book[0].has_tenant(id)? }
 }
 
+/// Drop a tenant with all its automatons and what they hold, and give their names. Nothing of it may be open here.
+pub fn Stores.drop_tenant(mut s: Stores, id: str) -> Vec<str> needs { Outside } fails { temper_sqldb.StoreError } {
+    s.open_book()?
+    if s.backend is .Files { dir } { s.book[0].drop_tenant("$dir/$id", id)? } else { s.line_book[0].drop_tenant(id)? }
+}
+
 pub fn Stores.bind(mut s: Stores, b: temper_sqldb.Binding) -> temper_sqldb.Bound needs { Outside } fails { temper_sqldb.StoreError } {
     s.open_book()?
     if s.backend is .Files { .. } { s.book[0].bind(b)? } else { s.line_book[0].bind(b)? }
@@ -475,6 +481,11 @@ pub fn Stores.may_send(mut s: Stores, app: temper_sqldb.Address, a: temper_admit
 /// Put a sealed key in place of the one at version `at`, or with "" take it away.
 pub fn Stores.write_key(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, handle: str, at: u64, sealed: str, ctx: temper_ir.Ctx) -> temper_sqldb.KeyWritten needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(app, a)? { .Some(i) => s.files[i].store.write_key(handle, at, sealed, ctx)?, .None => s.lines[0].write_key(handle, at, sealed, ctx)? }
+}
+
+/// Erase these records for good, each named by its type and id, and give how many there were.
+pub fn Stores.erase(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp, records: Vec<(str, Vec<str>)>, ctx: temper_ir.Ctx) -> u64 needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(app, a)? { .Some(i) => s.files[i].store.erase(records, ctx)?, .None => s.lines[0].erase(records, ctx)? }
 }
 
 /// Every key as it is stored, for this node to open.

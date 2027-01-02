@@ -1,0 +1,75 @@
+/// Erasing for good, which retiring an automaton is not: `POST .../erase` for records, and `DELETE /tenants/<tenant>` for
+/// all that a tenant has. What is gone so is in no answer, log, list or version on any node.
+namespace temper_serve
+
+/// The most records that one request erases.
+priv const ERASE_MAX: u64 = 1_000
+
+@derive(std.Json)
+priv struct EraseBody { records: Map<str, Vec<str>> }
+
+@derive(std.Json)
+priv struct ErasedNow { ok: bool = true, erased: u64 }
+
+@derive(std.Json)
+priv struct DroppedNow { ok: bool = true, tenant: str, automatons: Vec<str> }
+
+/// Read `{"records":{"<Record>":["<id>"]}}`.
+priv fn erase_in(r: Request, app: temper_sqldb.Address, caller: Caller) -> Result<Call, Answer> {
+    if r.method != "POST" { return .Err(wrong_method("POST")) }
+    let body: EraseBody = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => return .Err(malformed("a JSON object with records, the ids of each type under its name")) }
+    let records: Vec<(str, Vec<str>)> = []
+    let count: u64 = 0
+    for name in body.records.keys() {
+        let ids: Vec<str> = (try body.records.get(name)).ok() ?? []
+        count += ids.len()
+        records.push((name.clone(), ids))
+    }
+    if count > ERASE_MAX { return .Err(coded(400, "too_many_records", "one request erases up to $ERASE_MAX records", "records")) }
+    .Ok(.Erase { app: app.clone(), caller: caller.clone(), records })
+}
+
+/// Erase these records, if the automaton's policy lets this caller. One that is not there is passed over, so a request
+/// whose answer was lost is sent again as it was.
+pub fn Engine.erase(mut e: Engine, app: temper_sqldb.Address, caller: Caller, records: Vec<(str, Vec<str>)>) -> Answer needs { Outside } {
+    for _ in 0..TURNS {
+        return e.erase_once(app, caller, records) catch {
+            Turned { answer } => answer,
+            temper_sqldb.StoreError.Stale { .. } => { e.drop(app); continue },
+            why => e.answer_new(app, why),
+        }
+    }
+    Answer.retry("the automaton ${app.name} is being changed")
+}
+
+priv fn Engine.erase_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, records: Vec<(str, Vec<str>)>) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    let i = e.load(app)?
+    let now = e.now()
+    let ctx = e.granted(i, caller, now)?.ctx(now, "")
+    let erased = e.stores.erase(app, e.loaded[i].admitted, records, ctx)?
+    if erased > 0 { e.has_moved(i) }
+    Answer { status: 200, body: std.json.encode(ErasedNow { erased }) }
+}
+
+/// Drop a tenant and all it has, for whoever looks after the install. The second part is what it had. A tenant that is not there
+/// has nothing, and that is no error, so whoever lost the answer asks again.
+pub fn Engine.drop_tenant(mut e: Engine, tenant: str, caller: Caller) -> (Answer, Vec<temper_sqldb.Address>) needs { Outside } {
+    if !caller.is_platform && !caller.everywhere { return (coded(403, "not_allowed", "only whoever looks after this install drops a tenant"), []) }
+    if tenant == temper_sqldb.SYSTEM { return (coded(403, "not_allowed", "the tenant `$tenant` is the install's own, and is not dropped"), []) }
+    if !temper_sqldb.is_tenant(tenant) { return (coded(404, "no_such_tenant", "there is no such tenant", tenant), []) }
+    // Nothing is told on its behalf from here on, and no file of it stays open.
+    for app in [l.at.clone() for l in e.loaded if l.at.tenant == tenant] { e.drop(app) }
+    let names = e.stores.drop_tenant(tenant) catch { why => return (e.answer_about("the tenant $tenant", why), []) }
+    e.broken.retain { b => b.row.tenant != tenant }
+    e.to_load.retain { app => app.tenant != tenant }
+    e.to_sync.retain { l => l.listener.tenant != tenant }
+    e.moved.retain { app => app.tenant != tenant }
+    e.recalled.retain { app => app.tenant != tenant }
+    e.relisted.retain { app => app.tenant != tenant }
+    e.listing.retain { l => l.app.tenant != tenant }
+    e.looked.retain { l => l.app.tenant != tenant }
+    e.watched.retain { w => w.app.tenant != tenant }
+    e.news.retain { n => n.app.tenant != tenant }
+    e.deliveries.retain { d => d.app.tenant != tenant }
+    (Answer { status: 200, body: std.json.encode(DroppedNow { tenant: tenant.clone(), automatons: names.clone() }) }, [addressed(tenant, name) for name in names])
+}

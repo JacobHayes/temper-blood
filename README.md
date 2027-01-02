@@ -342,6 +342,8 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `POST /automatons/<name>/send` | Send the body to the address in `x-temper-send`, with the automaton's keys in it, and answer with what came back as it comes. 403, or 422 `no_such_key`. See [Keys](#keys) |
 | `POST /api/authorize` | `{"app","moves":[{"set","id","action","input"}]}`. What would come of each move, and none is made |
 | `DELETE /automatons/<name>` | Retire the automaton for good. 403 unless the caller may delete it. After it, every request for the automaton is a 410. `imported_by` in the answer names the automatons of its tenant that import it, whose messages to it fail from then on, and `listened_by` those that listen to it, which hear of nothing more |
+| `POST /automatons/<name>/erase` | `{"records":{"<Record>":["<id>"]}}`, up to 1,000 ids. Erase those records for good, all of them or none. 200 with how many there were as `erased`, 403, or 404 for a type that is none. See [Erasing](#erasing) |
+| `DELETE /tenants/<tenant>` | Drop the tenant with every automaton it has and all they hold. 200 with the `automatons` there were, or 403 unless the caller looks after the install. See [Erasing](#erasing) |
 | `POST /automatons/<name>/<record>/<id>/<move>` | The move's inputs, with an optional `req_id`. 200, 409 for a record in another status, 422 with the automaton's own refusal, 400, 403, 404, or 503 while the database can't be reached |
 | `GET /automatons/<name>/<record>/<id>` | The fields this caller may read |
 | `GET /automatons/<name>/<record>/<id>/events` | The log, and whether its hash chain holds |
@@ -493,6 +495,15 @@ An automaton of `system` that hears from one of another tenant has that tenant i
 
 `expiry` is in milliseconds since 1970. After it the grant counts no more, with no request to end it. `issuer` is the `iss` of the tokens it is for, and the giver's own if it is left out. Whoever runs a node for tenants has to name it. The policy says who may give and take, by `AppGiveGrant` and `AppTakeGrant`. In an automaton whose policy names neither, whoever may deploy it may. Grants are kept with the automaton's records and are in its log of changes.
 
+### Erasing
+
+A move changes a record and its log says so, and retiring an automaton keeps its tables. Two requests take away what somebody put there, for good:
+
+- **`POST /automatons/<name>/erase`** takes records by their ids. Nothing stays of one: not its fields, its log, its file, its timers, the keys of its requests, or the messages it still had to send. The automaton's own log says who erased how many of each type, and not which. Only whom the policy names may: `permit role(owner) on automaton erase_records`. The right to deploy does not bring it, as every other change that a policy says nothing of. An id that is not there is passed over, so a request whose answer was lost can be sent again. Whoever follows a type with `$events` is not told of an id that was erased, as it has no number any more. Who follows that record alone is told a 404. A move that first ends who may read the record is told as `gone`. What other records say of it stays theirs, and a message to it fails as one to a record that never was.
+- **`DELETE /tenants/<tenant>`** is for whoever looks after the install, and never for `system`. The automatons go with their records, files, keys, grants, webhooks, versions and pages, retired ones too, and so do the issuers that are bound to the tenant. Their sockets and streams end, and what they still had to send is not sent. Each name is free after it, for an automaton that starts at version 1. A tenant that is not there has nothing to drop, which is no error, so this can be sent again too. What an automaton of `system` keeps about the tenant is its own to erase.
+
+In Postgres a tenant goes in one transaction. In SQLite its automatons are retired first, then their files go, and then the registry forgets them, so a node that stopped in between leaves a tenant that answers 410 and can be dropped again. Another node of the same directory lets go of the files within a second, and a move that it makes in that second is lost with them. SQLite writes over the pages of an erased record as it needs them, so its bytes can be in the file until then.
+
 ### Keys
 
 `--vault-file <path>` or `TEMPER_VAULT_FILE` names a file of `KEY=VALUE` lines. It has to be a file that only its owner can read (mode 600), or the node does not start. `--vault-key` gives one key on the command line and wins over the file.
@@ -578,7 +589,7 @@ A browser opens `ws://<gateway>/tenants/<tenant>/apps/<name>/ws/<Record>/<id>?to
 - Every record type counts its changes, and a record keeps the number of its last one. A move takes the next number at the end of its transaction and holds the count until it commits, so nobody is told of a number before the ones below it are there to be read.
 - Every version that was admitted stays in the registry with its source. Grants and sealed keys are in the automaton's own tables, and what is asked about a caller or a key reads them each time.
 - A new version changes the tables with `ALTER TABLE` in the transaction that deploys it. What it says had another name is renamed there, with the moves, statuses and types of record in the log. An event's hash stays as it was, so the database keeps which names went and after which event, and the log is checked by the names each event was written with.
-- Retiring marks the automaton in the registry. Its tables and its source stay, and the name is not used again.
+- Retiring marks the automaton in the registry. Its tables and its source stay, and the name is not used again, unless its [tenant is dropped](#erasing).
 - A read may wait for a record to come to a position, with `x-temper-min-position`. A move on this node wakes it at once.
 - In Postgres each move tells the other nodes with `pg_notify('temper_events', '<tenant>/<name>:<record>:<id>:<seq>')` in its own transaction, and each deploy and each page with `temper_evolved`. A node listens on one more connection. What waits for a word also looks for itself once a second, in case one was lost. While a node can't listen, and in SQLite, it asks every 25 ms for a read that waits and every 500 ms for a stream.
 

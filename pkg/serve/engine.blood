@@ -839,6 +839,8 @@ priv fn Engine.find_automatons(mut e: Engine, now: u64) needs { Outside } {
         e.ask_ms = now + ROUND_MS
         let all = e.stores.all() catch { why => { let _ = e.answer_about("the registry", why); return } }
         e.to_load = []
+        // One whose tenant was dropped is not in the registry any more.
+        for app in [l.at.clone() for l in e.loaded if !all.any({ a => a.at() == l.at })] { e.drop(app) }
         for a in all {
             let here = e.place_of(a.at())
             if a.deleted { if here.is_some() { e.drop(a.at()) }; continue }

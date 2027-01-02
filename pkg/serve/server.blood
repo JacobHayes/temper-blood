@@ -130,6 +130,10 @@ pub enum Call {
     Metadata { app: temper_sqldb.Address },
     /// Retire the automaton for good.
     Retire { app: temper_sqldb.Address, caller: Caller },
+    /// Erase records of it by type and id, with their logs and files.
+    Erase { app: temper_sqldb.Address, caller: Caller, records: Vec<(str, Vec<str>)> },
+    /// Drop a tenant with every automaton it has and all they hold.
+    DropTenant { tenant: str, caller: Caller },
     /// The page the automaton shows to people.
     /// The page the automaton shows, or with `page` its page of that name.
     GetSurface { app: temper_sqldb.Address, page: Option<str> = .None },
@@ -200,6 +204,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         of_path = .Some(parts[2].clone())
         parts = parts.slice(2, parts.len())
     }
+    if parts.len() == 3 && parts[1] == "tenants" { return if r.method == "DELETE" { .Ok(.DropTenant { tenant: parts[2].clone(), caller: caller.clone() }) } else { .Err(wrong_method("DELETE")) } }
     if parts.len() == 2 && parts[1] == "health" { return if r.method == "GET" { .Ok(.Health { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts.len() == 2 && parts[1] == "status" { return status_in(r, query, .None, caller) }
     if parts.len() == 4 && parts[1] == "tenants" && parts[3] == "status" { return match tenant_meant(.Some(parts[2].clone()), caller) { .Ok(tenant) => status_in(r, query, .Some(tenant.clone()), caller), .Err(a) => .Err(a.clone()) } }
@@ -269,6 +274,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
     if parts.len() == 4 && parts[3] is "versions" | "rewind" | "replicate" { return versions_in(r, app, parts[3], caller) }
     if parts[3] == "grants" && (parts.len() == 4 || (parts.len() == 5 && parts[4] == "take")) { return grants_in(r, app, parts.len() == 5, caller, reach.is_some()) }
     if parts[3] == "vault" && parts.len() <= 5 { return vault_in(r, app, parts, caller) }
+    if parts.len() == 4 && parts[3] == "erase" { return erase_in(r, app, caller) }
     if parts.len() == 4 && parts[3] == "send" { return send_in(r, app, caller) }
     if parts.len() == 4 && parts[3] == "bundles" { return bundle_in(r, query, app, caller) }
     // Whoever sends to a hook brings no token, so the path says which tenant it is for.
@@ -976,6 +982,8 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .OpenApi { app } => s.engine.open_api(app),
         .Metadata { app } => s.engine.metadata(app),
         .Retire { app, caller } => s.retire(app, caller),
+        .Erase { app, caller, records } => s.engine.erase(app, caller, records),
+        .DropTenant { tenant, caller } => s.drop_tenant(tenant, caller),
         .GetSurface { app, page } => match s.engine.surface(app, page) {
             .Ok(page) => {
                 write_surface(mut s.conns[i].sending, page.body, page.content_type, page.version, s.engine.bundle_of(app), keep_alive)
@@ -1058,16 +1066,28 @@ priv fn Server.have_judged(mut s: Server, i: u64, move proposal: Proposal, keep_
 /// Retire an automaton, drop the work it asked for, and hang up on its watchers.
 priv fn Server.retire(mut s: Server, app: temper_sqldb.Address, caller: Caller) -> Answer needs { Outside } {
     let answer = s.engine.retire(app, caller)
-    if answer.status != 200 { return answer }
-    s.backlog.drop_app(app)
+    if answer.status == 200 { s.let_go([app.clone()]) }
+    answer
+}
+
+/// Drop a tenant, and do for each of its automatons what is done for one that is retired.
+priv fn Server.drop_tenant(mut s: Server, tenant: str, caller: Caller) -> Answer needs { Outside } {
+    let (answer, apps) = s.engine.drop_tenant(tenant, caller)
+    s.let_go(apps)
+    answer
+}
+
+/// These automatons are no more: drop the work they asked for, and hang up on their watchers.
+priv fn Server.let_go(mut s: Server, apps: Vec<temper_sqldb.Address>) {
+    if apps.is_empty() { return }
+    for app in apps { s.backlog.drop_app(app) }
     // Those that had not begun are not waited for any more.
     let begun = [s.backlog.has(c.name()) for c in s.callings]
     for k in 0..begun.len() { let at = begun.len() - 1 - k; if !begun[at] { let _ = s.callings.try_remove(at) } }
-    for i in 0..s.conns.len_linear() { if s.conns[i].watcher is .Some(w) && w.app == app { s.conns[i].last = true } }
+    for i in 0..s.conns.len_linear() { if s.conns[i].watcher is .Some(w) && apps.contains(w.app) { s.conns[i].last = true } }
     // Reads that wait for its records hear of it, and whoever waits for the list of automatons.
     s.peek_ms = 0
     s.stand_ms = 0
-    answer
 }
 
 /// Whether it is time to ask again if the record behind this caller's token still stands behind it: at once where this node

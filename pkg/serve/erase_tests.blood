@@ -1,0 +1,107 @@
+/// Erasing records and dropping tenants. Each runs on two nodes over SQLite, and over Postgres if `TEMPER_PG_URL` names one.
+namespace temper_serve
+
+priv const MAY_ERASE: str = "@temper.statement(\"permit role(owner) on automaton delete\")"
+
+/// An album called `name`. With `erases`, its policy says that an owner may erase records.
+priv fn album_called(name: str, erases: bool) -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let source = edited(fixture("album")?, "@temper.automaton(name: \"album\"", "@temper.automaton(name: \"$name\"")
+    if erases { edited(source, MAY_ERASE, "$MAY_ERASE\n@temper.statement(\"permit role(owner) on automaton erase_records\")") } else { source }
+}
+
+/// Put a photo with a picture, and a memo, into the album at `path`.
+priv fn fill_album(mut e: Engine, path: str, id: str) needs { Outside, std.test.Asserts } {
+    let _ = ask_plain(mut e, 200, "POST $path/tdata/Photo('$id')/App.open", "$STAFF\r\nIdempotency-Key: open-$id", "{\"title\":\"sea $id\"}")
+    let _ = ask_plain(mut e, 200, "PUT $path/tdata/Photo('$id')/$$value", "$STAFF\r\nIdempotency-Key: show-$id", "bytes of $id")
+    let _ = ask_plain(mut e, 200, "POST $path/tdata/Memo('$id')/App.keep", "$STAFF\r\nIdempotency-Key: keep-$id", "{\"text\":\"about $id\"}")
+}
+
+test "records that are erased leave nothing of them on any node, and only whom the policy names erases any" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-erase")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let b = node("b", at, dir.join("sql")?)?
+            defer Engine.close(move b)
+            for name in ["erase_album", "erase_shut"] { forget(at, [name.clone()])? }
+            assert went(a.admit("t1", album_called("erase_album", true)?)) && went(a.admit("t1", album_called("erase_shut", false)?))
+            let path: str = "/tenants/t1/apps/erase_album"
+            for id in ["p1", "p2"] { fill_album(mut a, path, id) }
+            let first: str = "{\"records\":{\"Photo\":[\"p1\",\"none\"],\"Memo\":[\"p1\"]}}"
+
+            // Who may deploy may not erase for that alone, and nobody else may at all.
+            assert has(ask_plain(mut a, 403, "POST /tenants/t1/apps/erase_shut/erase", OWNER, first), ["erase_records"])
+            let _ = ask_plain(mut a, 403, "POST $path/erase", STAFF, first)
+            let _ = ask_plain(mut a, 404, "POST $path/erase", OWNER, "{\"records\":{\"Photo\":[\"p1\"],\"Nope\":[\"p1\"]}}")
+            for odd in ["", "{}", "{\"records\":[\"p1\"]}"] { let _ = ask_plain(mut a, 400, "POST $path/erase", OWNER, odd) }
+            assert ask_plain(mut b, 200, "GET $path/tdata/Photo('p1')/$$value", STAFF) == "bytes of p1"
+
+            assert has(ask_plain(mut a, 200, "POST $path/erase", OWNER, first), ["\"erased\":2"])
+            for path_of in ["tdata/Photo('p1')", "tdata/Photo('p1')/$$value", "Photo/p1/events", "tdata/Memo('p1')"] { let _ = ask_plain(mut b, 404, "GET $path/$path_of", STAFF) }
+            for list in ["tdata/Photo", "tdata/Memo", "tdata/$$events?set=Photo"] {
+                let told = ask_plain(mut b, 200, "GET $path/$list", STAFF)
+                assert told.contains("\"p2\"") && !told.contains("\"p1\"")
+            }
+            // The others are whole, and whoever lost the answer asks again.
+            assert ask_plain(mut b, 200, "GET $path/tdata/Photo('p2')/$$value", STAFF) == "bytes of p2"
+            assert has(ask_plain(mut b, 200, "GET $path/Photo/p2/events", STAFF), ["\"chain_valid\":true"])
+            assert has(ask_plain(mut b, 200, "POST $path/erase", OWNER, first), ["\"erased\":0"])
+            // Its id is free, and a request that made it once makes it again.
+            fill_album(mut b, path, "p1")
+            assert ask_plain(mut a, 200, "GET $path/tdata/Photo('p1')/$$value", STAFF) == "bytes of p1"
+            for name in ["erase_album", "erase_shut"] { forget(at, [name.clone()])? }
+            assert a.take_troubles().is_empty() && b.take_troubles().is_empty()
+        }
+    }
+}
+
+test "a tenant that is dropped is gone from every node with all it had, and no other has lost anything" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-drop")?
+        defer std.r#test.TempDir.close(move dir)?
+        for at in stores_there()? {
+            let a = node("a", at, dir.join("sql")?)?
+            defer Engine.close(move a)
+            let b = node("b", at, dir.join("sql")?)?
+            defer Engine.close(move b)
+            for tenant in ["dropped", "stays"] {
+                assert a.drop_tenant(tenant, Caller { everywhere: true }).0.status == 200
+                for name in ["album", "second"] { assert went(a.admit(tenant, album_called(name, false)?)) }
+                fill_album(mut a, "/tenants/$tenant/apps/album", "p1")
+            }
+            let _ = ask_plain(mut a, 200, "DELETE /tenants/dropped/automatons/second", OWNER)
+            // The other node has its tables open.
+            let _ = ask_plain(mut b, 200, "GET /tenants/dropped/apps/album/tdata/Photo('p1')", STAFF)
+
+            let _ = ask_plain(mut a, 403, "DELETE /tenants/dropped", "$OWNER\r\nX-Caller-Tenant: dropped")
+            let _ = ask_plain(mut a, 403, "DELETE /tenants/system", OWNER)
+            let _ = ask_plain(mut a, 404, "DELETE /tenants/Odd..", OWNER)
+            assert has(ask_plain(mut a, 200, "DELETE /tenants/dropped", OWNER), ["\"automatons\":[\"album\",\"second\"]"])
+            pass_for(mut b, 1_500)
+            for e in 0..2 {
+                for path in ["album/tdata/Photo('p1')", "album/tdata/Photo", "album/sheet", "second/sheet"] {
+                    let _ = if e == 0 { ask_plain(mut a, 404, "GET /tenants/dropped/apps/$path", STAFF) } else { ask_plain(mut b, 404, "GET /tenants/dropped/apps/$path", STAFF) }
+                }
+            }
+            assert !ask_plain(mut b, 200, "GET /status", OWNER).contains("dropped")
+            assert at.is_some() || !std.sys.Fs.exists(dir.join("sql/dropped")?)?
+            assert ask_plain(mut b, 200, "GET /tenants/stays/apps/album/tdata/Photo('p1')/$$value", STAFF) == "bytes of p1"
+            assert has(ask_plain(mut a, 200, "DELETE /tenants/dropped", OWNER), ["\"automatons\":[]"])
+
+            // Its names are free, and what comes next finds nothing of what was there.
+            assert has(a.admit("dropped", album_called("album", false)?).body, ["\"version\":1"])
+            let _ = ask_plain(mut b, 404, "GET /tenants/dropped/apps/album/tdata/Photo('p1')", STAFF)
+            fill_album(mut b, "/tenants/dropped/apps/album", "p1")
+            for tenant in ["dropped", "stays"] { let _ = ask_plain(mut b, 200, "DELETE /tenants/$tenant", OWNER) }
+            assert a.take_troubles().is_empty() && b.take_troubles().is_empty()
+        }
+    }
+}
+
+/// Let a node work for `ms`.
+priv fn pass_for(mut e: Engine, ms: u64) needs { Outside } {
+    let until = elapsed_ms() + ms
+    while elapsed_ms() < until { e.tick(Room.all()); std.sys.Clock.sleep(std.time.millis(20)) }
+}

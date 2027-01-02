@@ -168,6 +168,7 @@ priv fn change_words(kind: temper_ir.AppChangeKind) -> str {
         .AppDelete => "delete the automaton",
         .AppWriteVaultKey => "write a sealed key (never read one)",
         .AppUseVaultKey => "send requests with the sealed keys (never read one)",
+        .AppEraseRecords => "erase records with their logs and files",
     }
 }
 

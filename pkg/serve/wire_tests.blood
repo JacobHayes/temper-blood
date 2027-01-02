@@ -120,6 +120,7 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Platform { work, caller } => e.look_after(work, caller),
         .Standing { app, .. } => e.app_status(app).answer,
         .Bundle { app, ask, caller } => match e.propose_bundle(app, ask, caller) { .Ok(p) => e.deploy(p.judge()), .Err(answer) => answer.clone() },
+        .GetFile { place, caller, .. } => match e.file(place, caller) { .Ok(file) => Answer { status: 200, body: std.Vec.to_str(file.body) ?? "", plain: true }, .Err(answer) => answer.clone() },
         .Address { place, caller, origin, inputs } => e.upload_address(place, caller, origin, inputs),
         .Admit { source, modules, tenant, caller } => e.admit(tenant, source, modules, caller),
         .Evolve { app, base, source, caller, modules, break_imports } => e.evolve(app, base, source, caller, modules, break_imports),
@@ -145,6 +146,8 @@ priv fn web(mut e: Engine, gate: Gate, text: str) -> Answer needs { Outside, std
         .Sheet { app, lines } => e.sheet(app, lines),
         .OpenApi { app } => e.open_api(app),
         .Retire { app, caller } => e.retire(app, caller),
+        .Erase { app, caller, records } => e.erase(app, caller, records),
+        .DropTenant { tenant, caller } => e.drop_tenant(tenant, caller).0,
         .List { app, record, ask, caller } => e.list(app, record, ask, caller),
         .Knock { knock } => match e.hear(knock) {
             .Ok(check) => e.heard(check, try temper_modules.verify_by_params(check.decl.name, check.request, check.keys, check.params)),
