@@ -16,7 +16,9 @@ pub struct ParseError { pub line: u64, pub col: u64, pub message: str }
 /// 3. A rule means all that it says, or is refused: every predicate of a term counts, `@temper.cedar` has conditions
 ///    and `unless`, and an attribute, a part of one or a place for one that means nothing is refused.
 /// 4. A `use`, `import` or `namespace` line is refused. It was passed over, as if the code it names were there.
-pub const EDITION: u64 = 4
+/// 5. A move that makes a record is for whoever `@temper.cedar` permits it, where that is how the automaton permits. It
+///    was for every person as well.
+pub const EDITION: u64 = 5
 
 /// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton. `edition` is the way to
 /// read it: the newest for a source that comes in, and for one that is deployed the one it was admitted under.

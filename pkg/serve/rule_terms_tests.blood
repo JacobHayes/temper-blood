@@ -71,6 +71,33 @@ test "a move is for whoever all the conditions of its rule let, however the rule
     }
 }
 
+/// An app whose only rules are Cedar's, and which has a record type without a move.
+priv fn cedar_alone(rules: Vec<str>) -> str {
+    "@temper.automaton(name: \"termed\", roles: [\"owner\"])
+${std.text.join(["@temper.cedar(${std.json.encode(r)})" for r in rules], "\n")}
+pub enum NoteState { Open }
+@derive(temper.Entity)
+pub struct Note { pub state: NoteState, pub text: str }
+@derive(temper.Transitions)
+impl Note { pub fn add(text: str) -> Note { Note { state: NoteState.Open, text } } }
+"
+}
+
+test "a move that a Cedar rule permits is for nobody else" {
+    let owner = "when { principal.role == \"owner\" };"
+    for rule in ["permit(principal, action == Note.add, resource) $owner", "permit(principal, action, resource) $owner"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+            set_clock()
+            let a = engine("a")?
+            defer Engine.close(move a)
+            let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", termed_as("rita", "owner"), cedar_alone([rule.clone()])))
+            std.test.assert_eq("${made.body}", made.status, 200)
+            std.test.assert_eq(rule, termed_asks(mut a, "POST @/Note/n/add", termed_as("kim"), "{\"text\":\"x\"}"), 403)
+            std.test.assert_eq(rule, termed_asks(mut a, "POST @/Note/n/add", termed_as("rita", "owner"), "{\"text\":\"x\"}"), 200)
+        }
+    }
+}
+
 test "a version whose rule has a part that would not count is not deployed, and is told which" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()

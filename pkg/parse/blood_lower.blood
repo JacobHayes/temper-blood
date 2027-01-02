@@ -467,8 +467,23 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
         l.statements.push(stmt)
     }
 
+    // A move that a Cedar rule permits is for those alone, as one that an attribute permits is. A rule about everything
+    // leaves the automaton its own timers and hooks.
+    let says_all = false
+    if edition >= 5 {
+        for a in cedar_attrs {
+            let .Some(raw) = (if battr_first_pos(a) is .Some(v) { bval_as_str(v) } else { Option<str>.None }) else { continue }
+            for rule in blood_parse_cedar(raw, a.pos, edition)? {
+                if rule.decide != .Permit { continue }
+                let (.Some(record), .Some(called)) = (rule.target_record.clone(), rule.target_move.clone()) else { says_all = true; continue }
+                for i in 0..lowered.len() { if lowered[i].rec.name == record { lowered[i].explicit_move_stmts.insert(called.clone()) } }
+            }
+        }
+    }
+
     // Entity-level & move-level policy attributes
     for i in 0..lowered.len() {
+        if says_all { lowered[i].first_moves = Set.new<str>() }
         bl_lower_entity_policies(mut l, lowered[i], global_policies, ingress_moves, policy_stmt_attrs.is_empty())?
     }
 
