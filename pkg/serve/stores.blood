@@ -488,6 +488,11 @@ pub fn Stores.erase(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.Ad
     match s.turn(app, a)? { .Some(i) => s.files[i].store.erase(records, ctx)?, .None => s.lines[0].erase(records, ctx)? }
 }
 
+/// How many records and files the automaton holds.
+pub fn Stores.held(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp) -> temper_sqldb.HowMany needs { Outside } fails { temper_sqldb.StoreError } {
+    match s.turn(app, a)? { .Some(i) => s.files[i].store.held()?, .None => s.lines[0].held()? }
+}
+
 /// Every key as it is stored, for this node to open.
 pub fn Stores.sealed_keys(mut s: Stores, app: temper_sqldb.Address, a: temper_admit.AdmittedApp) -> Vec<temper_sqldb.SealedKey> needs { Outside } fails { temper_sqldb.StoreError } {
     match s.turn(app, a)? { .Some(i) => s.files[i].store.sealed_keys()?, .None => s.lines[0].sealed_keys()? }

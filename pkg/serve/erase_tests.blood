@@ -72,6 +72,9 @@ test "a tenant that is dropped is gone from every node with all it had, and no o
                 fill_album(mut a, "/tenants/$tenant/apps/album", "p1")
             }
             let _ = ask_plain(mut a, 200, "DELETE /tenants/dropped/automatons/second", OWNER)
+            // It says what each holds before it goes, to whoever may drop it. One that is retired is not among them.
+            let _ = ask_plain(mut a, 403, "GET /tenants/dropped", "$OWNER\r\nX-Caller-Tenant: dropped")
+            assert has(ask_plain(mut b, 200, "GET /tenants/dropped", OWNER), ["\"automatons\":[{\"name\":\"album\",\"records\":2,\"files\":1}]"])
             // The other node has its tables open.
             let _ = ask_plain(mut b, 200, "GET /tenants/dropped/apps/album/tdata/Photo('p1')", STAFF)
 

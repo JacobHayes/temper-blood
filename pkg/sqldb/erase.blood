@@ -42,6 +42,15 @@ priv fn run_erase<E>(here: Here, records: Vec<(str, Vec<str>)>, ctx: temper_ir.C
     erased
 }
 
+/// How many records an automaton has, and how many of them have a file.
+pub struct HowMany { records: i64, files: i64 }
+
+priv fn run_held<E>(here: Here, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> HowMany fails { StoreError, E } {
+    let records: i64 = 0
+    for rec in here.app.records { records += cell_int(ask(bare("SELECT COUNT(*) FROM ${here.table(rec.name)}"))?[0], 0)? }
+    HowMany { records, files: cell_int(ask(bare("SELECT COUNT(*) FROM ${here.table("__blobs")}"))?[0], 0)? }
+}
+
 // ---- A tenant
 
 /// The start of a statement about the rows of one tenant in a table of the registry.

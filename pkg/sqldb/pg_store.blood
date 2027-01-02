@@ -301,6 +301,12 @@ pub fn PgAppStore.erase(mut s: PgAppStore, records: Vec<(str, Vec<str>)>, ctx: t
     server_run<u64>(mut s.conn, "BEGIN", { mut c => try run_erase<StoreError>(here, records, ctx, { q => ask_server(mut c, q)? }) })?
 }
 
+/// How many records and files there are.
+pub fn PgAppStore.held(mut s: PgAppStore) -> HowMany needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }
+    server_run<HowMany>(mut s.conn, "BEGIN", { mut c => try run_held<StoreError>(here, { q => ask_server(mut c, q)? }) })?
+}
+
 /// Every key as it is stored, those that were taken away too, for the server to open.
 pub fn PgAppStore.sealed_keys(mut s: PgAppStore) -> Vec<SealedKey> needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
     let here = Here { app: s.app, bundle: s.bundle, dialect: .Postgres, space: s.space }

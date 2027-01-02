@@ -14,6 +14,12 @@ priv struct ErasedNow { ok: bool = true, erased: u64 }
 @derive(std.Json)
 priv struct DroppedNow { ok: bool = true, tenant: str, automatons: Vec<str> }
 
+@derive(std.Json)
+priv struct HeldBy { name: str, records: Option<i64> = .None, files: Option<i64> = .None }
+
+@derive(std.Json)
+priv struct HeldNow { tenant: str, automatons: Vec<HeldBy> }
+
 /// Read `{"records":{"<Record>":["<id>"]}}`.
 priv fn erase_in(r: Request, app: temper_sqldb.Address, caller: Caller) -> Result<Call, Answer> {
     if r.method != "POST" { return .Err(wrong_method("POST")) }
@@ -49,6 +55,25 @@ priv fn Engine.erase_once(mut e: Engine, app: temper_sqldb.Address, caller: Call
     let erased = e.stores.erase(app, e.loaded[i].admitted, records, ctx)?
     if erased > 0 { e.has_moved(i) }
     Answer { status: 200, body: std.json.encode(ErasedNow { erased }) }
+}
+
+/// What each automaton of a tenant holds, retired ones left out: what whoever looks after the install is about to drop. One that
+/// can't be read says no numbers, and is no reason to say nothing of the others.
+pub fn Engine.held(mut e: Engine, tenant: str, caller: Caller) -> Answer needs { Outside } {
+    if !caller.is_platform && !caller.everywhere { return coded(403, "not_allowed", "only whoever looks after this install asks what a tenant holds") }
+    if !temper_sqldb.is_tenant(tenant) { return coded(404, "no_such_tenant", "there is no such tenant", tenant) }
+    let all = e.stores.all() catch { why => return e.answer_about("the registry", why) }
+    let automatons: Vec<HeldBy> = []
+    for a in all {
+        if a.tenant != tenant || a.deleted || a.version == 0 { continue }
+        let its = HeldBy { name: a.name.clone() }
+        if (try e.load(a.at())).ok() is .Some(i) {
+            let admitted = e.loaded[i].admitted.clone()
+            if (try e.stores.held(a.at(), admitted)).ok() is .Some(n) { its.records = .Some(n.records); its.files = .Some(n.files) }
+        }
+        automatons.push(its)
+    }
+    Answer { status: 200, body: std.json.encode(HeldNow { tenant: tenant.clone(), automatons }) }
 }
 
 /// Drop a tenant and all it has, for whoever looks after the install. The second part is what it had. A tenant that is not there

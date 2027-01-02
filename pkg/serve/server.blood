@@ -132,6 +132,8 @@ pub enum Call {
     Retire { app: temper_sqldb.Address, caller: Caller },
     /// Erase records of it by type and id, with their logs and files.
     Erase { app: temper_sqldb.Address, caller: Caller, records: Vec<(str, Vec<str>)> },
+    /// How much every automaton of a tenant holds.
+    Held { tenant: str, caller: Caller },
     /// Drop a tenant with every automaton it has and all they hold.
     DropTenant { tenant: str, caller: Caller },
     /// The page the automaton shows to people.
@@ -204,7 +206,13 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         of_path = .Some(parts[2].clone())
         parts = parts.slice(2, parts.len())
     }
-    if parts.len() == 3 && parts[1] == "tenants" { return if r.method == "DELETE" { .Ok(.DropTenant { tenant: parts[2].clone(), caller: caller.clone() }) } else { .Err(wrong_method("DELETE")) } }
+    if parts.len() == 3 && parts[1] == "tenants" {
+        return match r.method {
+            "GET" => .Ok(.Held { tenant: parts[2].clone(), caller: caller.clone() }),
+            "DELETE" => .Ok(.DropTenant { tenant: parts[2].clone(), caller: caller.clone() }),
+            _ => .Err(wrong_method("GET or DELETE")),
+        }
+    }
     if parts.len() == 2 && parts[1] == "health" { return if r.method == "GET" { .Ok(.Health { caller: caller.clone() }) } else { .Err(wrong_method("GET")) } }
     if parts.len() == 2 && parts[1] == "status" { return status_in(r, query, .None, caller) }
     if parts.len() == 4 && parts[1] == "tenants" && parts[3] == "status" { return match tenant_meant(.Some(parts[2].clone()), caller) { .Ok(tenant) => status_in(r, query, .Some(tenant.clone()), caller), .Err(a) => .Err(a.clone()) } }
@@ -983,6 +991,7 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Metadata { app } => s.engine.metadata(app),
         .Retire { app, caller } => s.retire(app, caller),
         .Erase { app, caller, records } => s.engine.erase(app, caller, records),
+        .Held { tenant, caller } => s.engine.held(tenant, caller),
         .DropTenant { tenant, caller } => s.drop_tenant(tenant, caller),
         .GetSurface { app, page } => match s.engine.surface(app, page) {
             .Ok(page) => {
