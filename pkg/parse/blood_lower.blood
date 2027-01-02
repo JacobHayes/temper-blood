@@ -5096,11 +5096,12 @@ priv fn bl_lower_cedar_attr(mut l: BLower, a: BAttr, records: Vec<temper_ir.Reco
                 continue
             }
             for rec in records {
-                if rec.moves.is_empty() { continue }
+                if rec.moves.is_empty() && l.edition < 5 { continue }
                 let clause = bl_lower_policy_term(mut l, term, rec, named_policies, a.pos, true)?
-                if clause.when != .Always { fail wrong(a.pos, "a Cedar rule with the condition `${bl_policy_term_text(term)}` says what it is about, as in `action == ${rec.name}.read` or `action == ${rec.name}.${rec.moves[0].name}`") }
+                if clause.when != .Always { fail wrong(a.pos, "a Cedar rule with the condition `${bl_policy_term_text(term)}` says what it is about, as in `action == ${rec.name}.read`${if rec.moves.is_empty() { "" } else { " or `action == ${rec.name}.${rec.moves[0].name}`" }}") }
                 if !clause.names_caller { fail wrong(a.pos, "a Cedar rule about everything says who it is for, as in `when { principal.role == \"owner\" }`") }
                 for what in [temper_ir.What.MovesOf { record: rec.name.clone(), moves: [m.name.clone() for m in rec.moves] }, temper_ir.What.ReadsOf { record: rec.name.clone(), all_fields: true, fields: [] }] {
+                    if what is .MovesOf { moves, .. } && moves.is_empty() { continue }
                     l.stmt_pos.push((l.statements.len(), a.pos))
                     l.statements.push(temper_ir.PolicyStmt { decide: cs.decide, who: clause.who.clone(), what: what.clone(), when: .Always })
                 }

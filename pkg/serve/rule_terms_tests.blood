@@ -79,7 +79,16 @@ pub enum NoteState { Open }
 @derive(temper.Entity)
 pub struct Note { pub state: NoteState, pub text: str }
 @derive(temper.Transitions)
-impl Note { pub fn add(text: str) -> Note { Note { state: NoteState.Open, text } } }
+impl Note {
+    pub fn add(text: str, ctx: temper.Context) -> Note {
+        temper.create_child(Line, child_id(ctx.own_id(), \"1\"), Line { state: LineState.Kept, words: text })
+        Note { state: NoteState.Open, text }
+    }
+}
+pub enum LineState { Kept }
+@derive(temper.Entity)
+@temper.child_of(Note)
+pub struct Line { pub state: LineState, pub words: str }
 "
 }
 
@@ -95,6 +104,20 @@ test "a move that a Cedar rule permits is for nobody else" {
             std.test.assert_eq(rule, termed_asks(mut a, "POST @/Note/n/add", termed_as("kim"), "{\"text\":\"x\"}"), 403)
             std.test.assert_eq(rule, termed_asks(mut a, "POST @/Note/n/add", termed_as("rita", "owner"), "{\"text\":\"x\"}"), 200)
         }
+    }
+}
+
+test "a Cedar rule about everything is about a record type without a move too" {
+    let rules: Vec<str> = ["permit(principal, action == Line.read, resource) when { person };", "forbid(principal, action, resource) when { principal.role == \"owner\" };", "permit(principal, action == Note.add, resource) when { person };"]
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", termed_as("rita", "owner"), cedar_alone(rules)))
+        std.test.assert_eq("${made.body}", made.status, 200)
+        std.test.assert_eq("adds", termed_asks(mut a, "POST @/Note/n/add", termed_as("kim"), "{\"text\":\"x\"}"), 200)
+        let lines = [web(mut a, Gate {}, sent("GET /tenants/t1/automatons/termed/Line", who, "")).body.clone() for who in [termed_as("kim"), termed_as("rita", "owner")]]
+        assert lines[0].contains("\"words\":\"x\"") && !lines[1].contains("\"words\"")
     }
 }
 
