@@ -41,6 +41,8 @@ pub struct Caller {
     /// Whether they look after the whole install: every tenant's automatons are theirs to ask about, and the roles that
     /// their token gives them count in each.
     pub everywhere: bool = false,
+    /// Whether they are one of those this node lets retire automatons, if it names any.
+    pub retires: Option<bool> = .None,
     /// The moves their token holds them to, if it names them. They ask for no other, and change no automaton itself.
     pub only_moves: Option<Vec<str>> = .None,
     /// The field of a record that has to name them for their token to be good, if it names one.

@@ -26,6 +26,7 @@ temper-blood: runs automatons written in Blood
                      [--creators <caller>[,<caller>]]
                      [--maker-roles system/<name>/<Record>.<field>=<role>[,<role>]]
                      [--installers <caller>[,<caller>]]
+                     [--retirers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
                      [--outbound-allow <file>] [--all-private]
                      [--requests-max <n>] [--tenant-requests-max <n>] [--calling-modules-max <n>]
@@ -95,6 +96,9 @@ temper-blood: runs automatons written in Blood
       One that is only for some automatons or some moves is no installer's. Where callers need no token, one that names
       no tenant is one.
 
+      --retirers says, in the same words, who may retire an automaton that has a version: they alone, whatever its own
+      policy says of `delete`. Whoever runs a node for tenants always may. Without it, each automaton's policy says so.
+
       What automatons call, through an egress or a webhook, has to be on the public internet. A private address, one of
       this machine's own and a port of another protocol are refused, whatever name leads there. --outbound-allow names a
       file of what they may reach besides, a line each: a host's name, an IP address or a range such as 10.0.0.0/8, with
@@ -144,6 +148,7 @@ priv struct Serve {
     creators: Option<Vec<temper_ir.Who>> = .None,
     makers: Option<MakerRule> = .None,
     installers: Option<Vec<temper_ir.Who>> = .None,
+    retirers: Option<Vec<temper_ir.Who>> = .None,
     smt_on_admit: bool = false,
     shared: bool = false,
     pg_timeout_ms: u64 = temper_sqldb.PG_TIMEOUT_MS,
@@ -189,6 +194,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--installers" => {
                 let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--installers should name callers as a policy does, like role(installer)" } }
                 s.installers = .Some(named.clone())
+            },
+            "--retirers" => {
+                let .Ok(named) = temper_parse.parse_callers(value) else { fail BadArgs { why: "--retirers should name callers as a policy does, like role(installer)" } }
+                s.retirers = .Some(named.clone())
             },
             "--public-apps" => {
                 let .Some(rule) = PublicRule.of(value) else { fail BadArgs { why: "--public-apps should be system/<name>/<Record>.<field>, and after a comma system/<name>/<Record>/<id>.<field>" } }
@@ -521,6 +530,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.os.Libc, std.sys.Env, std
         creators: s.creators.clone(),
         makers: s.makers.clone(),
         installers: s.installers.clone(),
+        retirers: s.retirers.clone(),
         token: std.sys.Env.var_non_empty("TEMPER_AUTH_TOKEN"),
         jwt_secret: std.sys.Env.var_non_empty("TEMPER_JWT_SECRET"),
         es256_key,

@@ -287,6 +287,27 @@ test "a guest's token deploys no new automaton where the node names its creators
     }
 }
 
+test "a node that names its retirers lets them alone retire an automaton, whatever its policy says" {
+    let source = provide { std.sys.Host } { fixture("album")? }
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let gate = Gate { retirers: .Some([.HasRole("keeper")]) }
+        for (name, text) in [("album", source), ("inbox", INBOX)] { std.test.assert_eq(name, web(mut a, gate, sent("POST /tenants/t1/automatons", OWNER, text)).status, 200) }
+        for headers in ["", OWNER, STAFF, "X-Caller-Person: rita\r\nX-Caller-Group: keeper"] {
+            let refused = web(mut a, gate, sent("DELETE /tenants/t1/automatons/album", headers, ""))
+            std.test.assert_eq("$headers: ${refused.status} ${refused.body}", kept_out(refused), true)
+        }
+        assert a.stores.find(t1("album"))? is .Some(row) && !row.deleted
+        for name in ["album", "inbox"] {
+            let gone = web(mut a, gate, sent("DELETE /tenants/t1/automatons/$name", "X-Caller-Person: kim\r\nX-Caller-Role: keeper", ""))
+            std.test.assert_eq("$name: ${gone.body}", gone.status, 200)
+            assert a.stores.find(t1(name))? is .Some(row) && row.deleted
+        }
+    }
+}
+
 test "the callers that may deploy are named as a policy names them" {
     assert temper_parse.parse_callers("role(builder),group(\"staff\") , person, agent, agent_kind(writer), platform, anonymous") == .Ok([.HasRole("builder"), .InGroup("staff"), .CallerPerson, .CallerAgent, .CallerAgentOfKind("writer"), .CallerPlatform, .CallerAnonymous])
     for odd in ["", ",", "role", "role(builder),", "role(builder) person", "nobody", "role(a b)"] { std.test.assert_eq(odd, temper_parse.parse_callers(odd) is .Err(_), true) }

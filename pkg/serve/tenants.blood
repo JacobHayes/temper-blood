@@ -18,6 +18,14 @@ fn Admitted.may_install(who: Admitted, gate: Gate, now_ms: u64) -> bool {
     (gate.installers ?? []).any { named => temper_policy.who_permits(named, ctx) }
 }
 
+/// Whether one of `retirers` names this caller. A token that is for some moves alone retires nothing.
+fn Admitted.may_retire(who: Admitted, retirers: Vec<temper_ir.Who>, now_ms: u64) -> bool {
+    if who.caller.is_platform { return true }
+    if who.caller.only_moves.is_some() { return false }
+    let ctx = who.caller.ctx(now_ms, "")
+    retirers.any { named => temper_policy.who_permits(named, ctx) }
+}
+
 /// Whether this caller may have a new automaton made in `tenant`: their own one, or any if they look after the install.
 /// Nobody else makes one in the system tenant.
 fn Caller.may_make_in(c: Caller, tenant: str) -> bool {

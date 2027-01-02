@@ -28,6 +28,8 @@ pub struct Gate {
     /// Who looks after the whole install: with a token of the system tenant they reach every tenant's automatons, and they
     /// alone deploy new ones into the system tenant. Without it, nobody but the platform.
     pub installers: Option<Vec<temper_ir.Who>> = .None,
+    /// Who may retire an automaton that has a version, whatever its own policy says. Without it, whoever that policy lets.
+    pub retirers: Option<Vec<temper_ir.Who>> = .None,
 }
 
 /// Where the people of each tenant are written, and which of their roles let them make an automaton there: the record `record` of

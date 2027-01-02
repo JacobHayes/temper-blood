@@ -441,6 +441,8 @@ A source, a grant and a token name an automaton as its own tenant does: `lunch` 
 
 **Who looks after the install.** With `--installers 'role(installer)'`, which names callers as `--creators` does, a token of the tenant `system` whom it names reaches every tenant's automatons, and its roles count in each. Such callers alone make automatons of `system`, make one in any tenant by `POST /tenants/<tenant>/automatons`, and copy one into another tenant by `/replicate` with a `tenant`. Everybody else makes them in their token's own tenant. A token with `only_automatons` or `only_moves` is no installer's, whatever its roles. On a node that checks no tokens it is whoever names no tenant.
 
+**Who retires automatons.** With `--retirers 'role(installer)'`, which names callers as `--creators` does, those callers alone retire an automaton that has a version, whatever its own policy says of `delete`, and everyone else gets a 403 `not_allowed`. Whoever runs a node for tenants always may. Without the flag, each automaton's policy says who.
+
 With `--platform-issuer <file>` a node is run for tenants. The file has four lines: the issuer of whoever runs the node, the id of their P-256 key, and its `x` and its `y` in hex. Callers are then nobody without a token, and a token counts only by what its `iss` and `aud` are bound to together. The platform's own tokens are for the audience `platform`.
 
 | Request | Answer |

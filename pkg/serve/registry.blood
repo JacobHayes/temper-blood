@@ -719,8 +719,11 @@ priv fn Engine.retire_now(mut e: Engine, app: temper_sqldb.Address, caller: Call
     let .Some(row) = e.stores.find(app)? else { return no_automaton(app) }
     if row.deleted { return retired(app) }
     let version = row.version
-    // Whoever runs the node may take any away. One with no version has no policy yet, so it is its maker's.
-    if version > 0 && !caller.is_platform {
+    // Whoever runs the node may take any away, and where it names who else may, nobody but them. One with no version has no
+    // policy yet, so it is its maker's.
+    if version > 0 && caller.retires is .Some(may) {
+        if !may { return coded(403, "not_allowed", "this caller retires no automatons here") }
+    } else if version > 0 && !caller.is_platform {
         let i = e.load(app)?
         version = e.loaded[i].admitted.app.version
         if e.kept_from(i, [.AppDelete], caller)? is .Some(refused) { return refused }
