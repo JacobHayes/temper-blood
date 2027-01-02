@@ -10,13 +10,21 @@ priv const TRIALS_MAX: u64 = 64
 pub struct MoveAsk { pub record: str, pub id: str, pub action: str, pub inputs: str }
 
 @derive(Eq, Show)
-pub struct MovesAsk { pub app: temper_sqldb.Address, pub moves: Vec<MoveAsk> }
+pub struct MovesAsk {
+    pub app: temper_sqldb.Address,
+    pub moves: Vec<MoveAsk>,
+    /// People to ask it for in place of the caller, each as they would make the moves themselves.
+    pub people: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Able { people: Vec<str> }
 
 @derive(std.Json)
 priv struct Verdicts { caller: Option<str>, @std.Json(raw) answers: str }
 
-/// Read `{"app", "moves": [{"set", "id", "action", "input"?}]}`, from a caller of `tenant`: `app` is `<name>` for one of
-/// theirs, or `system/<name>`.
+/// Read `{"app", "moves": [{"set", "id", "action", "input"?}], "tenant"?, "people"?}`, from a caller of `tenant`: `app` is `<name>`
+/// for one of theirs, or `system/<name>`. Whoever looks after the install may say another tenant that it is one of.
 priv fn asked_in(body: Vec<u8>, tenant: str) -> Result<MovesAsk, Answer> {
     let bad = coded(400, "malformed_body", "the body should be a JSON object with an app and its moves, each with a set, an id, an action and, if it takes any, its input")
     let text = std.Vec.to_str(body) catch { std.Malformed { .. } => return .Err(bad) }
@@ -25,6 +33,8 @@ priv fn asked_in(body: Vec<u8>, tenant: str) -> Result<MovesAsk, Answer> {
     if !root.is_object() { return .Err(bad) }
     let app: Option<str> = .None
     let moves: Option<Vec<MoveAsk>> = .None
+    let people: Vec<str> = []
+    let of: Option<str> = .None
     let members = root.fields()
     while members.next(root) is .Some(member) {
         match member.key_str() {
@@ -42,12 +52,26 @@ priv fn asked_in(body: Vec<u8>, tenant: str) -> Result<MovesAsk, Answer> {
                 }
                 moves = .Some(all)
             },
+            "tenant" => {
+                let .Some(said) = member.value.as_str() else { return .Err(bad) }
+                of = .Some(said)
+            },
+            "people" => {
+                if !member.value.is_array() { return .Err(bad) }
+                let each = member.value.elems()
+                while each.next(member.value) is .Some(one) {
+                    if people.len() == TRIALS_MAX { return .Err(coded(400, "too_many_asks", "one request asks for $TRIALS_MAX people at most", "people")) }
+                    let .Some(who) = one.as_str() else { return .Err(bad) }
+                    people.push(who)
+                }
+                if people.is_empty() { return .Err(bad) }
+            },
             _ => return .Err(bad),
         }
     }
     let (.Some(name), .Some(all)) = (app, moves) else { return .Err(bad) }
-    let .Some(meant) = temper_sqldb.meant_in(tenant, name) else { return .Err(bad) }
-    .Ok(MovesAsk { app: meant, moves: all })
+    let .Some(meant) = temper_sqldb.meant_in(of ?? tenant, name) else { return .Err(bad) }
+    .Ok(MovesAsk { app: meant, moves: all, people })
 }
 
 priv fn move_asked(n: std.json.DocNode) -> Option<MoveAsk> {
@@ -60,10 +84,10 @@ priv fn move_asked(n: std.json.DocNode) -> Option<MoveAsk> {
 }
 
 /// Say of each move whether it would be made, in the order they are asked. One that would not has the answer it
-/// would get.
+/// would get. Of `people` it says which of them could make every one of the moves, and nothing of why another could not.
 pub fn Engine.authorize(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answer needs { Outside } {
     for _ in 0..TURNS {
-        return e.authorize_once(asked, caller) catch {
+        return e.authorize_all(asked, caller) catch {
             Turned { answer } => answer,
             temper_sqldb.StoreError.Stale { .. } => { e.drop(asked.app); continue },
             why => e.answer_new(asked.app, why),
@@ -72,7 +96,19 @@ pub fn Engine.authorize(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answe
     Answer.retry("the automaton ${asked.app.name} is being changed")
 }
 
-priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.authorize_all(mut e: Engine, asked: MovesAsk, caller: Caller) -> Answer needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+    if asked.people.is_empty() { return Answer { status: 200, body: std.json.encode(e.authorize_once(asked, caller)?.0) } }
+    // Who may do what in an automaton is for whoever looks after the install to ask.
+    if !caller.everywhere && !caller.is_platform { return coded(403, "not_allowed", "only whoever looks after this install asks what other people could do") }
+    let able: Vec<str> = []
+    for person in asked.people {
+        if e.authorize_once(asked, Caller { person: .Some(person.clone()), tenant: asked.app.tenant.clone() })?.1 { able.push(person.clone()) }
+    }
+    Answer { status: 200, body: std.json.encode(Able { people: able }) }
+}
+
+/// What is said of each move, and whether all of them would be made.
+priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) -> (Verdicts, bool) needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(asked.app)?
     let now = e.now()
     let ctx = e.granted(i, caller, now)?.ctx(now, "")
@@ -92,6 +128,7 @@ priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) ->
     }
     let judged = e.stores.judge(asked.app, its, trials, ctx)?
     let answers: Vec<str> = []
+    let all = true
     for n in 0..asked.moves.len() {
         let m = asked.moves[n]
         // A record that is not there, or not for this caller to know of, is at none.
@@ -107,6 +144,7 @@ priv fn Engine.authorize_once(mut e: Engine, asked: MovesAsk, caller: Caller) ->
         ]
         if refusal is .Some(why) { said.push(("refusal", why.body.clone())) }
         answers.push(object(said))
+        all = all && refusal.is_none()
     }
-    Answer { status: 200, body: std.json.encode(Verdicts { caller: ctx.principal.acting_for(), answers: array(answers) }) }
+    (Verdicts { caller: ctx.principal.acting_for(), answers: array(answers) }, all)
 }

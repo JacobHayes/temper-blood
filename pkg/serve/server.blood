@@ -211,6 +211,7 @@ pub fn route_as(r: Request, query: str, caller: Caller, reach: Option<Reach> = .
         let tenant = match tenant_meant(.None, caller) { .Ok(its) => its.clone(), .Err(a) => return .Err(a.clone()) }
         let asked = match asked_in(r.body, tenant) { .Ok(a) => a.clone(), .Err(a) => return .Err(a.clone()) }
         if !is_name(asked.app.name) { return .Err(no_automaton(asked.app)) }
+        if asked.app.tenant != temper_sqldb.SYSTEM { match tenant_meant(.Some(asked.app.tenant.clone()), caller) { .Ok(_) => {}, .Err(a) => return .Err(a.clone()) } }
         return .Ok(.Authorize { asked, caller: caller.clone() })
     }
     if parts.len() < 2 || !is_automatons(parts[1]) { return .Err(no_path()) }

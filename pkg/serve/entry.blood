@@ -53,7 +53,8 @@ pub fn Engine.let_in(mut e: Engine, gate: Gate, r: Request, query: str, now_ms: 
         // This path names no automaton. The body does.
         app = .Some(asked.app.clone())
         row = match e.out_of_reach(who, asked.app) { .Ok(its) => its.clone(), .Err(answer) => fail NoEntry { answer: answer.clone() } }
-        hidden = is_asked && row is .Some(its) && e.is_hidden(its, who.caller)
+        // Whoever looks after the install and asks what others could do there need not have a permit of their own.
+        hidden = is_asked && !(who.caller.everywhere && !asked.people.is_empty()) && row is .Some(its) && e.is_hidden(its, who.caller)
     }
     // A socket that brings no token is turned away before anyone looks for its automaton.
     let is_turned_away = call is .Socket { has_token, .. } && !has_token && gate.takes_tokens()

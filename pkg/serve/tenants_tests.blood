@@ -313,6 +313,31 @@ test "the roles of a token count in its own tenant, and a system automaton gives
     }
 }
 
+priv fn able_ask(tenant: str, moves: str) -> str { "{\"app\":\"pen\",\"tenant\":\"$tenant\",\"moves\":[$moves],\"people\":[\"lee\",\"kim\",\"ina\"]}" }
+
+test "whoever looks after the install asks which people could make a move themselves, and nobody else does" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-able")?
+        defer std.r#test.TempDir.close(move dir)?
+        let e = node("a", .None, dir.join("able")?)?
+        defer Engine.close(move e)
+        let gate = Gate { jwt_secret: .Some("k"), installers: .Some([.HasRole("installer")]) }
+        for tenant in ["t1", "t2"] { deal(mut e, "$tenant/pen", edited(cards("pen", "pen"), "name: \"pen\",", "name: \"pen\", visibility: \"private\",")) }
+        let installer: str = token_for("system", ",\"roles\":[\"installer\"]", "ina")
+        assert web(mut e, gate, sent("POST /tenants/t1/automatons/pen/grants", token_for("t1", AS_OWNER), "{\"subject\":\"kim\",\"role\":\"owner\"}")).status == 200
+        // Kim is somebody in the one tenant and nobody in the other, and whoever asks is not on the list for asking.
+        let writes = "{\"set\":\"Card\",\"id\":\"c\",\"action\":\"write\",\"input\":{\"to\":\"c\"}}"
+        let hears = "{\"set\":\"Card\",\"id\":\"c\",\"action\":\"hear\"}"
+        for (tenant, moves, able) in [("t1", writes.clone(), "[\"kim\"]"), ("t1", "$writes,$hears", "[]"), ("t2", writes.clone(), "[]")] {
+            let said = web(mut e, gate, sent("POST /api/authorize", installer, able_ask(tenant, moves)))
+            std.test.assert_eq("$tenant $moves", member(said.body, "people"), able)
+        }
+        std.test.assert_eq("an owner", web(mut e, gate, sent("POST /api/authorize", token_for("t1", AS_OWNER), able_ask("t1", writes))).status, 403)
+        // Nobody else learns from it that a private automaton is there.
+        std.test.assert_eq("a stranger", web(mut e, gate, sent("POST /api/authorize", token_for("t1", ""), able_ask("t1", writes))).status, 404)
+    }
+}
+
 test "automatons of the system tenant are made by whoever looks after the install, and by nobody else" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()

@@ -366,7 +366,7 @@ A record's `position` is 0 with its first move and one more with each after it. 
 
 ### Asking first
 
-`POST /api/authorize` takes up to 64 moves. Each answer has `allowed`, the record's `position` and, for a move that would not be made, the `refusal` it would get. It looks at the policy, the record's place, the guard and the rules as they are at that moment. Nothing is written, no timer is set and no egress is called, and a move that is made later may still be refused.
+`POST /api/authorize` takes up to 64 moves. Each answer has `allowed`, the record's `position` and, for a move that would not be made, the `refusal` it would get. It looks at the policy, the record's place, the guard and the rules as they are at that moment. Nothing is written, no timer is set and no egress is called, and a move that is made later may still be refused. `tenant` says whose automaton `app` is, where that is not the caller's own tenant. With `people`, up to 64 names, the answer is `{"people"}`: those of them who could make every one of the moves themselves, with no agent between. Only whoever looks after the install (`--installers`) may say either.
 
 ### Callers
 
