@@ -181,12 +181,19 @@ priv fn following(app: temper_ir.AppIr, rec: temper_ir.RecordIr) -> Vec<str> {
     temper_policy.needed_predicates(app, rec.name).filter({ name => !app.looks_at(rec, [name.clone()]).links.is_empty() })
 }
 
+/// What is asked of the record that a move makes, `start` being the one it starts from. With none there is nothing else to
+/// ask any condition of, so it is all of them. One that opens finds its type's `initial` and is asked about that, and what
+/// is asked of others is asked of the record it makes.
+priv fn asked_of_made(app: temper_ir.AppIr, rec: temper_ir.RecordIr, move_name: str, start: Option<temper_ir.Row>, ctx: temper_ir.Ctx) -> Vec<str> {
+    if start.is_none() { temper_policy.move_predicates(app, rec.name, move_name, ctx) } else { following(app, rec) }
+}
+
 /// What a move's policy is asked about. Where a move makes a record or has it name others, what the policy asks of those
 /// can be said only once it is known which they are: that is a second time, with the record as the move leaves it.
 priv enum Asks {
     /// The record as it is, and if there is none yet the one that a move starts from.
     Now(Option<temper_ir.Row>),
-    /// A record that is not there yet: whether the move could be made at all, if all that is asked of others were so.
+    /// A record that is not there yet: whether the move could be made at all, if all that is asked of the one it makes were so.
     Could(Option<temper_ir.Row>),
     /// The same once the move was worked out, with the record that it makes.
     Makes(Option<temper_ir.Row>, temper_ir.Row),
@@ -228,7 +235,7 @@ priv fn decide_as(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: V
         },
         .Could(row) | .Makes(row, _) => row.clone(),
     }
-    let followed = following(app, rec)
+    let followed = asked_of_made(app, rec, move_name, row.clone(), ctx)
     let plain = temper_policy.needed_predicates(app, record).filter({ name => !followed.contains(name) })
     let .Some(names) = holding_these(app, record, plain, row, ctx, linked) else { fail no_value }
     if asks is .Makes(_, made) {
@@ -266,7 +273,8 @@ priv fn make(
     // An `Opening` move finds a record that isn't there as its type's `initial`.
     let before: Option<temper_ir.Row> = if row.is_none() && mv.from is .Opening(_) { rec.initial_row.clone() } else { row.clone() }
     let followed = following(app, rec)
-    let makes = row.is_none() && !followed.is_empty()
+    // A move that makes its record has its conditions asked of that record, a `Forbid`'s as much as a `Permit`'s.
+    let makes = row.is_none() && (before.is_none() || !followed.is_empty())
     allow(app, live, past, rec.name, mv.name, if makes { .Could(before.clone()) } else { .Now(before.clone()) }, ctx, linked)?
     let seq: u64 = if stored is .Some(s) { s.seq + 1 } else { 1 }
     let minting = temper_ir.Ctx { mint: "${rec.name}/$id/$seq", ..ctx.clone() }

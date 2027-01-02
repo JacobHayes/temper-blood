@@ -16,6 +16,8 @@ priv const COURSE: str = r##"
 @temper.policy_stmt("permit role(\"guest\") on Remark read * when reads_page")
 @temper.policy_stmt("permit role(\"guest\") on Remark move [say] when reads_page")
 @temper.policy_stmt("forbid role(\"guest\") on Remark move [say] when on_closed")
+@temper.policy_stmt("forbid role(\"guest\") on Remark move [say] when is_rude")
+@temper.policy_stmt("permit role(\"guest\") on Topic move [start] when is_draft")
 
 pub enum TopicStatus { Open, Closed }
 
@@ -30,6 +32,8 @@ impl Topic {
     }
     @temper.predicate
     pub fn is_closed(self) -> bool { self.status == TopicStatus.Closed }
+    @temper.predicate
+    pub fn is_draft(self) -> bool { self.title == "Draft" }
     pub fn start(title: str) -> Topic { Topic { status: TopicStatus.Open, title, people: Set() } }
     @temper.action
     pub fn share(mut self, people: Set<User>) { self.people = people }
@@ -68,6 +72,8 @@ impl Remark {
     pub fn reads_page(self, ctx: temper.Context) -> bool { holds(temper.id(Page, self.page), on_shared) }
     @temper.predicate
     pub fn on_closed(self, ctx: temper.Context) -> bool { holds(temper.id(Page, self.page), is_done) }
+    @temper.predicate
+    pub fn is_rude(self) -> bool { self.text == "rude" }
     pub fn say(page: str, text: str) -> Remark { Remark { status: RemarkStatus.Said, page, text } }
 }
 impl Page {
@@ -175,6 +181,11 @@ priv fn course_turns() -> Vec<(Turn, str)> {
         // Two links away: a remark on a page of a topic.
         (making("Remark", "r1", "say", remark("p1"), "ada"), "ok 1"),
         (making("Remark", "r2", "say", remark("p2"), "ada"), "PolicyDenied say"),
+        // What a rule asks of the record alone is asked of the one that is made, whether the rule forbids or permits.
+        (making("Remark", "r2", "say", [words_in("page", "p1"), words_in("text", "rude")], "ada"), "PolicyDenied say"),
+        (.Judge { record: "Remark", id: "r2", called: "say", inputs: [words_in("page", "p1"), words_in("text", "rude")], by: "ada" }, "0 PolicyDenied"),
+        (making("Topic", "mine", "start", [words_in("title", "Draft")], "ada"), "ok 1"),
+        (making("Topic", "mine2", "start", [words_in("title", "Final")], "ada"), "PolicyDenied start"),
         (.List { record: "Remark", filter: "", by: "bo" }, "r1 of 1"),
         (.List { record: "Remark", filter: "", by: "cy" }, " of 0"),
         (.Changes { record: "Remark", after: 0, by: "bo" }, "r1@1 after 1 seen 1"),

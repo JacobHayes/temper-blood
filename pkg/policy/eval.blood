@@ -118,6 +118,18 @@ pub fn needed_predicates(app: temper_ir.AppIr, record_name: str) -> Vec<str> {
     names
 }
 
+/// The predicates that the statements about one move wait on, for those of them that name the caller of `ctx`. They are
+/// what is asked of a record that the move makes, and no other statement about the record has a say in it.
+pub fn move_predicates(app: temper_ir.AppIr, record_name: str, move_name: str, ctx: temper_ir.Ctx) -> Vec<str> {
+    let names: Vec<str> = []
+    for s in app.statements {
+        if s.when is .WhenHolds(name) && is_move(s.what, record_name, move_name) && who_matches(s.who, ctx) { names.push(name.clone()) }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
 /// Those of `needed_predicates` that say who may read: what a caller is shown changes where one of these comes to
 /// something else.
 pub fn read_predicates(app: temper_ir.AppIr, record_name: str) -> Vec<str> {
