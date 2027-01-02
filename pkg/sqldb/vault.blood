@@ -21,9 +21,12 @@ priv fn read_keys(rows: Vec<Vec<SqlParam>>) -> Vec<SealedKey> fails { StoreError
     out
 }
 
-/// The keys there are, without what they hold, for a caller who may write them or whom the policy lets read of them.
+/// The keys there are, without what they hold, for a caller who may write them or whom the policy lets read of them,
+/// unless it forbids them to.
 priv fn run_vault<E>(here: Here, ctx: temper_ir.Ctx, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<SealedKey> fails { StoreError, E } {
-    if temper_policy.decide_app_read(here.app, .AppVaultKeys, ctx).is_allowed() {
+    let decided = temper_policy.decide_app_read(here.app, .AppVaultKeys, ctx)
+    if decided.is_forbidden() && decided is .Deny { reason } && !(ctx.principal is .Platform) { fail StoreError.Refused(refusal(.PolicyDenied, reason, "")) }
+    if decided.is_allowed() {
         here.check_version(ask(here.version())?)?
     } else {
         run_allowed<E>(here, [.AppWriteVaultKey], ctx, { q => ask(q)? })?

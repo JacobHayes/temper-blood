@@ -121,6 +121,20 @@ test "a Cedar rule about everything is about a record type without a move too" {
     }
 }
 
+test "who may give grants and write keys is not shown them where the policy forbids it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let above = std.text.join(["@temper.policy_stmt(\"$s\")" for s in ["permit role(owner) on automaton give_grant", "permit role(owner) on automaton write_vault_key", "forbid group(new) on automaton read grants", "forbid group(new) on automaton read vault_keys"]], "\n")
+        let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", termed_as("rita", "owner"), termed(above, "")))
+        std.test.assert_eq("${made.body}", made.status, 200)
+        for (who, status) in [(termed_as("rita", "owner"), 200u64), ("${termed_as("rita", "owner")}\r\nX-Caller-Group: new", 403), (termed_as("kim"), 403)] {
+            for part in ["grants", "vault"] { std.test.assert_eq("$part, $who", termed_asks(mut a, "GET @/$part", who), status) }
+        }
+    }
+}
+
 test "a version whose rule has a part that would not count is not deployed, and is told which" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()

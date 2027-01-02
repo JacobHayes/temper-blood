@@ -7,6 +7,9 @@ pub enum Decision { Allow, Deny { reason: str } }
 
 pub fn Decision.is_allowed(d: Decision) -> bool { d is .Allow }
 
+/// Whether a `Forbid` said no, and not that nothing said yes.
+pub fn Decision.is_forbidden(d: Decision) -> bool { d == forbidden() }
+
 /// What two decisions on one request come to: a yes from either will do, unless either is forbidden.
 pub fn Decision.or(a: Decision, b: Decision) -> Decision {
     if a == forbidden() || b == forbidden() { return forbidden() }
