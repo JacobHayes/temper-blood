@@ -36,6 +36,15 @@ test "a page of another address, or of none, may not ask who is signed in" {
     assert !is_from_here(request([("Origin", "http://")]))
 }
 
+test "over TLS a session counts only under the name that no other address can set" {
+    let tls = ("Origin", "https://home.test")
+    assert request([tls.clone(), ("Cookie", "temper_session=theirs")]).session() == .None
+    assert request([tls.clone(), ("Cookie", "temper_session=theirs; __Host-temper_session=own")]).session() == .Some("own")
+    let (_, kept) = cookie_for("v", 60, true)
+    assert kept.starts_with("__Host-") && kept.split("; ").contains("Path=/") && kept.split("; ").contains("Secure")
+    assert request([tls.clone(), ("Cookie", kept.split("; ")[0].clone())]).session() == .Some("v")
+}
+
 test "a browser that came over TLS is to send its session over nothing else" {
     let plain = [request([("Host", "home.test:8790")]), request([("Host", "home.test:8790"), ("Origin", "http://home.test:8790")]), request([("Host", "home.test"), ("X-Forwarded-Proto", "http")])]
     let tls = [request([("Host", "home.test"), ("Origin", "https://home.test")]), request([("Host", "home.test"), ("X-Forwarded-Proto", "https")])]
