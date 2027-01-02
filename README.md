@@ -219,6 +219,15 @@ impl Counter {
 
 `@temper.automaton("counter", visibility: "private")` makes the automaton private: it is there only for those its policy has a permit for, as [Private automatons](#private-automatons) says. `"public"` is what an automaton is that says nothing, and its bundle hash is the same.
 
+### What a rule says counts
+
+Everything that is written in a `@temper.permit`, `@temper.permit_read`, `@temper.forbid` or `@temper.cedar` counts, or the version is refused where it stands.
+
+- Conditions that `&&` joins all have to hold, and `||` makes a statement for each side. A term names one caller at most, and is for people if it names none. A `forbid` has to name one.
+- A Cedar rule is `permit(principal, action, resource)`, or has `action == Note.edit`, or `action == Note.read`, to be about that alone. Whom it is for and its conditions go in `when { ... }` and `unless { ... }`: one caller, such as `principal.role == "owner"` or `person`, and beside it predicates of the record by name, comparisons such as `resource.text != ""` and `holds(...)`. A rule about everything takes a caller and no condition.
+- A `@temper.` attribute that there is none of, one about a rule that stands where nothing reads it, and a part that it does not have are refused. So is `@temper.assert_never`, which nothing holds an automaton to.
+- An automaton that an older kernel deployed keeps the rules that kernel read, which had the last of several conditions count alone and passed over those of a Cedar rule. Its source sent again to `evolve` is read anew.
+
 ## Policies that look back
 
 A statement may also ask what was done before, in the way Dogwood adds the past to Cedar. A statement without such a clause means what it always did, and its automaton keeps its bundle hash.
@@ -263,7 +272,7 @@ A condition may ask its question of the record that a field names, so a page is 
 @temper.policy_stmt("permit role(\"guest\") on Page read * when holds(self.topic, is_shared_with_me)")
 ```
 
-`holds(self.topic, is_shared_with_me)` is whether the predicate `is_shared_with_me` of the record that `topic` names holds for this caller. It is a condition like any other: it may stand in a `policy_stmt`, in `@temper.permit("role(\"guest\") && holds(self.topic, is_shared_with_me)")`, in the `when` of an `@temper.cedar`, and in the body of a predicate, with `&&`, `||` and `!` around it.
+`holds(self.topic, is_shared_with_me)` is whether the predicate `is_shared_with_me` of the record that `topic` names holds for this caller. It is a condition like any other: it may stand in a `policy_stmt`, in `@temper.permit("role(\"guest\") && holds(self.topic, is_shared_with_me)")`, in the `when` or `unless` of an `@temper.cedar`, and in the body of a predicate, with `&&`, `||` and `!` around it.
 
 - The field is a `temper.Id<Topic>` or an `Option` of one. For an id that is kept as a text, name the type: `holds(temper.id(Topic, self.topic), is_shared_with_me)`. A link that is empty, or that names no record, holds nothing.
 - It counts on every path: a record, a list and its `count`, a search, a record's past, `$events`, the sockets and moves.

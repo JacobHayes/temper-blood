@@ -1,0 +1,125 @@
+/// Whether a rule says all that is written in it: each condition of it counts, or the version is refused at the rule.
+namespace temper_parse
+
+/// Notes of somebody's, where `above` stands on the automaton, `on_note` on the record and `on_edit` on its move.
+priv fn notes_ruled(above: str, on_note: str = "", on_edit: str = "", on_field: str = "") -> str {
+    "@temper.automaton(\"ruled\", roles: [\"guest\", \"owner\"])
+$above
+pub enum NoteState { Open, Shut }
+@derive(temper.Entity)
+$on_note
+pub struct Note {
+    pub state: NoteState,
+    pub by: User,
+    $on_field
+    pub text: str,
+}
+@derive(temper.Transitions)
+impl Note {
+    @temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool { ctx.acting_for() == self.by }
+    @temper.predicate
+    pub fn is_open(self) -> bool { self.state == NoteState.Open }
+    pub fn add(by: User) -> Note { Note { state: NoteState.Open, by, text: \"\" } }
+    @temper.action
+    $on_edit
+    pub fn edit(mut self, text: str) { self.text = text }
+}
+"
+}
+
+priv fn cedar(rule: str) -> str { notes_ruled("@temper.cedar(\"${rule.replace("\"", "\\\"")}\")") }
+
+priv fn on_edit(rule: str) -> str { notes_ruled("", "", rule) }
+
+/// What has to hold for the rule about a note's `edit` or its fields, by the names of the predicates it asks for.
+priv fn ruled_by(source: str, edition: u64 = EDITION) -> str needs { std.test.Asserts } {
+    let app = match parse_spec(source, 1, edition) { .Ok(a) => a, .Err(why) => { std.test.fail_msg("line ${why.line}: ${why.message}\n$source"); return "" } }
+    let .Some(note) = app.find_record("Note") else { return "" }
+    let rules = ruled_statements(app)
+    if rules.is_empty() { return "nothing" }
+    let .WhenHolds(name) = rules[0].when else { return "always" }
+    let .Some(p) = note.find_predicate(name) else { return "?" }
+    ruled_text(app, note, p.expr)
+}
+
+priv fn ruled_statements(app: temper_ir.AppIr) -> Vec<temper_ir.PolicyStmt> {
+    app.statements.filter { st => st.what is .ReadsOf { .. } || st.what is .MovesOf { moves, .. } && moves.contains("edit") }
+}
+
+priv fn ruled_text(app: temper_ir.AppIr, note: temper_ir.RecordIr, e: temper_ir.ExprId) -> str {
+    for known in ["is_mine", "is_open"] { if note.find_predicate(known) is .Some(p) && p.expr == e { return known.clone() } }
+    match app.exprs.node(e) {
+        .Binary { op: .And, left, right } => "${ruled_text(app, note, left)} and ${ruled_text(app, note, right)}",
+        .Binary { op: .Or, left, right } => "(${ruled_text(app, note, left)} or ${ruled_text(app, note, right)})",
+        .Unary { op: .Not, arg } => "not (${ruled_text(app, note, arg)})",
+        _ => "other",
+    }
+}
+
+test "every condition of a rule counts, in each of the ways to write one" {
+    let both = "is_mine and is_open"
+    for rule in ["@temper.permit(\"person && is_mine && is_open\")", "@temper.permit(\"is_mine && person && is_open\")", "@temper.forbid(\"role(\\\"guest\\\") && is_mine && is_open\")"] {
+        std.test.assert_eq(rule, ruled_by(on_edit(rule)), both)
+    }
+    std.test.assert_eq("a read", ruled_by(notes_ruled("", "@temper.permit_read(\"person && is_mine && is_open\")")), both)
+    let rules: Vec<(str, str)> = [
+        ("permit(principal, action == Note.edit, resource) when { person && is_mine && is_open };", "is_mine and is_open"),
+        ("permit(principal, action == Note.edit, resource) when { person } when { is_mine } when { is_open };", "is_mine and is_open"),
+        ("permit(principal, action == Note.edit, resource) when { person && is_mine } unless { is_open };", "is_mine and not (is_open)"),
+        ("permit(principal, action == Note.read, resource) when { person } unless { is_mine && is_open };", "not (is_mine and is_open)"),
+        ("permit(principal, action == Note.edit, resource) when { person && resource.state == NoteState.Open };", "other"),
+        ("permit(principal, action == Note.edit, resource) when { person };", "always"),
+        ("permit(principal, action, resource) when { principal.role == \"owner\" };", "always"),
+    ]
+    for (rule, says) in rules { std.test.assert_eq(rule, ruled_by(cedar(rule)), says) }
+    // One for each of several callers.
+    let .Ok(app) = parse_spec(cedar("permit(principal, action == Note.edit, resource) when { principal.role == \"owner\" || principal.role == \"guest\" && is_mine };"), 1) else { std.test.fail_msg("`||` was refused"); return }
+    assert [(st.who.clone(), st.when.clone()) for st in ruled_statements(app)] == [(.HasRole("owner"), .Always), (.HasRole("guest"), .WhenHolds("is_mine"))]
+}
+
+test "a rule is refused where a part of it would not count" {
+    let to_edit = "permit(principal, action == Note.edit, resource)"
+    let bad: Vec<(str, u64)> = [
+        // Whom it is for and what it is about, where nothing reads that.
+        (cedar("permit(principal == Person.kim, action == Note.edit, resource) when { person };"), 2),
+        (cedar("permit(principal in Role.owner, action, resource) when { person };"), 2),
+        (cedar("permit(principal, action in [Note.edit], resource) when { person };"), 2),
+        (cedar("permit(principal, action == Note.edit, resource == Note.n1) when { person };"), 2),
+        (cedar("permit(principal, action == edit, resource) when { person };"), 2),
+        (cedar("permit(principal, action == Nothing.edit, resource) when { person };"), 2),
+        // For nobody that it names, or for somebody it can't tell.
+        (cedar("$to_edit;"), 2),
+        (cedar("permit(principal, action, resource) when { is_mine };"), 2),
+        (cedar("permit(principal, action, resource) when { person && is_open };"), 2),
+        (cedar("$to_edit when { principal.age == 3 };"), 2),
+        (cedar("$to_edit when { person && principal.team == \"red\" };"), 2),
+        (cedar("$to_edit when { person } unless { principal.role == \"guest\" };"), 2),
+        (cedar("$to_edit when { person && resource.nothing == 1 };"), 2),
+        (cedar("$to_edit when { person } whenever { is_mine };"), 2),
+        (cedar("forbid(principal, action == Note.edit, resource) when { is_open };"), 2),
+        (on_edit("@temper.forbid(\"is_open\")"), 20),
+        (on_edit("@temper.permit(\"role(\\\"owner\\\") && role(\\\"guest\\\")\")"), 20),
+        // Attributes that nothing reads, or not there, or not all of it.
+        (on_edit("@temper.forbids(\"person\")"), 20), (on_edit("@permit(\"person\")"), 20), (on_edit("@temper.policy_stmt(\"forbid person on Note moves [edit]\")"), 20),
+        (notes_ruled("@temper.permit(\"person\")"), 2), (notes_ruled("", "@temper.forbid(\"person\")"), 5), (notes_ruled("", "", "", "@temper.permit(\"person\")"), 9),
+        (on_edit("@temper.permit(\"person\", when: \"is_mine\")"), 20), (on_edit("@temper.permit(\"person\", \"is_mine\")"), 20), (on_edit("@temper.permit"), 20),
+        (notes_ruled("@temper.assert_never(action: Note.edit, when: \"resource.text == 0\")"), 2),
+        (notes_ruled("@temper.policy(name: \"p\", when: \"person\")\n@temper.policy(name: \"p\", when: \"agent\")"), 3),
+    ]
+    for (source, line) in bad {
+        match parse_spec(source, 1) {
+            .Ok(_) => std.test.fail_msg("admitted: $source"),
+            .Err(told) => if told.line != line { std.test.fail_msg("line ${told.line}, and not $line: ${told.message}\n$source") },
+        }
+    }
+}
+
+test "a version that was admitted before reads as it did then" {
+    let two = on_edit("@temper.permit(\"person && is_mine && is_open\")")
+    assert ruled_by(two, 2) == "is_open" && ruled_by(two) == "is_mine and is_open"
+    let conditional = cedar("permit(principal, action == Note.edit, resource) when { person } when { is_mine };")
+    assert ruled_by(conditional, 2) == "always" && ruled_by(conditional) == "is_mine"
+    assert ruled_by(cedar("permit(principal, action == Note.edit, resource) when { is_mine };"), 2) == "nothing"
+    assert parse_spec(on_edit("@temper.forbids(\"person\")"), 1, 2) is .Ok(_)
+}

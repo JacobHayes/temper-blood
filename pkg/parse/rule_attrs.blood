@@ -1,0 +1,102 @@
+/// Whether each attribute that says who may do what is one there is, stands where it counts, and has only parts that count.
+///
+/// One that is passed over leaves an automaton with fewer rules than its source shows, so from edition 3 on it is refused.
+namespace temper_parse
+
+/// Every attribute that means something after `temper.`.
+priv const ATTRS: [str; 38] = [
+    "Entity", "entity", "action", "app", "assert_never", "automaton", "cedar", "child_of", "cron", "domain", "effect", "egress", "file_limit",
+    "first_move", "forbid", "import", "index", "indexed", "ingress", "ingress_route", "initial", "initial_status", "invariant", "module",
+    "permit", "permit_read", "policy", "policy_stmt", "predicate", "ref", "role", "says", "secret", "server_derived", "statement",
+    "status_timer", "step_rule", "subscribe",
+]
+priv const MORE_ATTRS: [str; 3] = ["timer", "unique", "was"]
+
+/// Where an attribute stands.
+@derive(Copy, Eq)
+priv enum BStand { Item, Entity, Field, Method, Inside }
+
+priv fn bl_check_rules_stand(ast: BFileAst) fails { ParseError } {
+    for item in ast.items {
+        match item {
+            .Struct(s) => {
+                let is_record = bl_is_entity_struct(s)
+                bl_check_attrs(s.attrs, if is_record { .Entity } else { .Item })?
+                for f in s.fields { bl_check_attrs(f.attrs, if is_record { .Field } else { .Inside })? }
+            },
+            .Enum(e) => {
+                bl_check_attrs(e.attrs, .Item)?
+                for v in e.variants { bl_check_attrs(v.attrs, .Inside)? }
+            },
+            .Impl(imp) => {
+                bl_check_attrs(imp.attrs, .Item)?
+                for m in imp.methods {
+                    // A move is an action, or makes its record.
+                    let is_move = !["effect", "invariant", "step_rule", "predicate"].any({ kind => bl_has_attr2(m.attrs, "temper", kind) }) && (bl_has_attr2(m.attrs, "temper", "action") || m.receiver.is_none() && (
+                        m.name == "init"
+                        || bl_has_attr2(m.attrs, "temper", "first_move")
+                        || (m.ret_ty is .Named(parts) && !parts.is_empty() && parts[parts.len() - 1] == imp.target)
+                    ))
+                    bl_check_attrs(m.attrs, if is_move { .Method } else { .Inside })?
+                    for given in m.params { bl_check_attrs(given.attrs, .Inside)? }
+                }
+            },
+            .TypeAlias(t) => bl_check_attrs(t.attrs, .Item)?,
+            .Const(c) => bl_check_attrs(c.attrs, .Item)?,
+            .Fn(f) => {
+                bl_check_attrs(f.attrs, .Item)?
+                for given in f.params { bl_check_attrs(given.attrs, .Inside)? }
+            },
+            .StandaloneAttr(a) => bl_check_attrs([a.clone()], .Item)?,
+        }
+    }
+}
+
+priv fn bl_check_attrs(attrs: Vec<BAttr>, at: BStand) fails { ParseError } {
+    for a in attrs {
+        let word: str = if a.path.is_empty() { "" } else { a.path[a.path.len() - 1].clone() }
+        let is_rule = word is "permit" | "forbid" | "permit_read" | "policy" | "policy_stmt" | "statement" | "cedar" | "role" | "automaton"
+        if a.path.len() != 2 || a.path[0] != "temper" {
+            if is_rule || a.path.len() > 1 && a.path[0] == "temper" { fail wrong(a.pos, "`@${std.text.join(a.path, ".")}` means nothing here. Write `@temper.$word`") }
+            continue
+        }
+        if !ATTRS.any({ known => known == word }) && !MORE_ATTRS.any({ known => known == word }) { fail wrong(a.pos, "there is no attribute `@temper.$word`, and what it says would not count") }
+        if word == "assert_never" { fail wrong(a.pos, "nothing holds the automaton to an `@temper.assert_never`. Write a `@temper.forbid` above the move, or a `fail` in it") }
+        if !is_rule { continue }
+        let stands = match word {
+            "permit" | "forbid" => at == .Method,
+            "permit_read" => at is .Entity | .Field,
+            _ => at is .Item | .Entity,
+        }
+        if !stands { fail wrong(a.pos, "`@temper.$word` does not count here. It stands above ${if word is "permit" | "forbid" { "a move" } else if word == "permit_read" { "a record type or one of its fields" } else { "the automaton or a record type" }}") }
+        bl_check_parts(a, word)?
+    }
+}
+
+/// That a rule's attribute has the parts that are read of it, and no others.
+priv fn bl_check_parts(a: BAttr, word: str) fails { ParseError } {
+    let (texts, named): (u64, Vec<str>) = match word {
+        "permit" | "forbid" => (1, ["when_temporal", "unless_temporal"]),
+        "policy" => (0, ["name", "when"]),
+        "role" => (0, ["name", "held_by"]),
+        "automaton" => (1, ["name", "summary", "visibility", "roles", "groups", "agent_kinds"]),
+        _ => (1, []),
+    }
+    let had: u64 = 0
+    let seen: Vec<str> = []
+    for arg in a.args {
+        match arg {
+            .Positional(v) => {
+                had += 1
+                if had > texts { fail wrong(a.pos, "`@temper.$word` takes ${if texts == 0 { "its parts by name" } else { "one text" }}, and the others would not count") }
+                if word != "automaton" && bval_as_str(v).is_none() { fail wrong(a.pos, "`@temper.$word` takes what it says as a text") }
+            },
+            .Named { name, .. } => {
+                if !named.contains(name) { fail wrong(a.pos, "`@temper.$word` has no part `$name`, and it would not count${if named.is_empty() { "" } else { ". Its parts are ${std.text.join(named, ", ")}" }}") }
+                if seen.contains(name) { fail wrong(a.pos, "`$name` is there twice, and only the first would count") }
+                seen.push(name.clone())
+            },
+        }
+    }
+    if had < texts && word != "automaton" { fail wrong(a.pos, "`@temper.$word` says nothing") }
+}

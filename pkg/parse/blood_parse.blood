@@ -1234,7 +1234,25 @@ struct BCedarParsed {
     unless_exprs: Vec<BExpr>,
 }
 
-fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError } {
+/// The head of a Cedar rule after its `(`: `principal, action, resource)`, where only the action may be narrowed.
+priv fn bp_cedar_head(mut p: BParser, pos: Pos) -> (Option<str>, Option<str>) fails { ParseError } {
+    let how = "a Cedar rule begins with `(principal, action, resource)` or `(principal, action == Note.edit, resource)`. Who it is for and every condition go in its `when`, as in `when { principal.role == \"owner\" }`"
+    let named: (Option<str>, Option<str>) = (.None, .None)
+    for part in ["principal", "action", "resource"] {
+        if part != "principal" && !p.eat(.Comma) { fail wrong(pos, how) }
+        if (p.expect_ident() catch { _ => "" }) != part { fail wrong(pos, how) }
+        if part == "action" && p.eat(.EqEq) {
+            let parts = bp_dotted_path(mut p) catch { _ => [] }
+            if parts.len() != 2 { fail wrong(pos, how) }
+            named = (.Some(parts[0].clone()), .Some(parts[1].clone()))
+        }
+    }
+    let _ = p.eat(.Comma)
+    if !p.eat(.RParen) { fail wrong(pos, how) }
+    named
+}
+
+fn blood_parse_cedar(raw: str, pos: Pos, edition: u64) -> Vec<BCedarParsed> fails { ParseError } {
     let toks = blood_lex(raw) catch { e => fail ParseError { line: pos.line, col: pos.col, message: e.message } }
     let p = BParser { toks }
     let out: Vec<BCedarParsed> = []
@@ -1249,7 +1267,12 @@ fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError
         let _ = p.expect(.LParen) catch { e => fail ParseError { line: pos.line, col: pos.col, message: e.message } }
         let target_record: Option<str> = .None
         let target_move: Option<str> = .None
-        let depth: u64 = 1
+        if edition >= 3 {
+            let (record, move_name) = bp_cedar_head(mut p, pos)?
+            target_record = record
+            target_move = move_name
+        }
+        let depth: u64 = if edition >= 3 { 0 } else { 1 }
         while depth > 0 && !p.is_eof() {
             let t = p.bump()
             if t.kind == .LParen { depth += 1 }
@@ -1266,6 +1289,7 @@ fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError
         let unless_exprs: Vec<BExpr> = []
         while !p.is_eof() && p.peek().kind != .Semi {
             let kw = p.expect_ident() catch { _ => break }
+            if edition >= 3 && !(kw is "when" | "unless") { fail wrong(pos, "a Cedar rule goes on with `when { ... }` or `unless { ... }` and ends with `;`, and not with `$kw`") }
             if kw == "when" || kw == "unless" {
                 let _ = p.expect(.LBrace) catch { e => fail ParseError { line: pos.line, col: pos.col, message: e.message } }
                 let cond = bp_expr(mut p, false) catch { e => fail ParseError { line: pos.line, col: pos.col, message: e.message } }

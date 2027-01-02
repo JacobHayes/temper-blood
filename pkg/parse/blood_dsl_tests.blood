@@ -253,8 +253,6 @@ test "parse_blood lowers temperB order syntax with where bounds, effects, Cedar,
             self.status != OrderStatus.Paid || self.total_cents > 0
         }
     }
-
-    @temper.assert_never(action: Order.pay, when: "resource.total_cents == 0")
     "##
     let app = (move parse_spec(src, 1))?
     assert app.name == "order"

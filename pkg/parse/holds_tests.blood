@@ -71,9 +71,6 @@ test "what can't be asked of another record is refused where it stands" {
         (on_read("holds(self.text, may_see)"), 2), (on_read("holds(self.nothing, may_see)"), 2),
         (on_read("holds(other.topic, may_see)"), 2), (on_read("holds(self.topic)"), 2),
         (pages("@temper.policy_stmt(\"permit person on automaton deploy when holds(self.topic, may_see)\")"), 2),
-        // A statement waits on one condition, so a second is not passed over.
-        (pages("", "@temper.permit_read(\"person && is_blank && holds(self.topic, may_see)\")"), 14),
-        (pages("@temper.cedar(\"permit(principal, action == Page.edit, resource) unless { holds(resource.topic, may_see) };\")"), 2),
         (pages("", "", "", "", "if holds(self.topic, may_see) { fail \"no\" }"), 24),
     ]
     for (source, line) in bad {

@@ -1,0 +1,91 @@
+/// A rule of several conditions, from its deploy to what it lets each caller do.
+namespace temper_serve
+
+/// Notes on topics. `on_edit` stands on the note's `edit`, and `above` on the automaton.
+priv fn termed(above: str, on_edit: str) -> str {
+    "@temper.automaton(name: \"termed\", roles: [\"owner\", \"guest\"])
+@temper.policy_stmt(\"permit person on Topic read *\")
+@temper.policy_stmt(\"permit person on Topic moves [start, let_in, let_go]\")
+@temper.policy_stmt(\"permit person on Note moves [add, shut]\")
+$above
+pub enum TopicState { Open }
+@derive(temper.Entity)
+pub struct Topic { pub state: TopicState, pub people: Set<User> }
+@derive(temper.Transitions)
+impl Topic {
+    @temper.predicate
+    pub fn may_see(self, ctx: temper.Context) -> bool { match ctx.acting_for() { Some(u) => self.people.contains(u), None => false } }
+    pub fn start() -> Topic { Topic { state: TopicState.Open, people: Set() } }
+    @temper.action
+    pub fn let_in(mut self, who: User) { self.people.add(who) }
+    @temper.action
+    pub fn let_go(mut self, who: User) { self.people = self.people.exclude(Set(who)) }
+}
+pub enum NoteState { Open, Shut }
+@derive(temper.Entity)
+pub struct Note { pub state: NoteState, pub by: User, pub topic: Option<Id<Topic>>, pub text: str }
+@derive(temper.Transitions)
+impl Note {
+    @temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool { match ctx.acting_for() { Some(u) => self.by == u, None => false } }
+    @temper.predicate
+    pub fn is_open(self) -> bool { self.state == NoteState.Open }
+    pub fn add(by: User, topic: Option<Id<Topic>>) -> Note { Note { state: NoteState.Open, by, topic, text: \"\" } }
+    @temper.action
+    $on_edit
+    pub fn edit(mut self, text: str) { self.text = text }
+    @temper.action
+    pub fn shut(mut self) { self.state = NoteState.Shut }
+}
+"
+}
+
+priv fn termed_as(person: str, roles: str = "") -> str { "X-Caller-Person: $person${if roles.is_empty() { "" } else { "\r\nX-Caller-Role: $roles" }}" }
+
+/// The status of a request about the automaton.
+priv fn termed_asks(mut e: Engine, line: str, who: str, body: str = "") -> u64 needs { Outside, std.test.Asserts } {
+    web(mut e, Gate {}, sent(line.replace("@", "/tenants/t1/automatons/termed"), who, body)).status
+}
+
+test "a move is for whoever all the conditions of its rule let, however the rule is written" {
+    let ways = [
+        termed("", "@temper.permit(\"person && is_mine && is_open\")"),
+        termed("@temper.cedar(\"permit(principal, action == Note.edit, resource) when { person && is_mine && resource.state == NoteState.Open };\")", ""),
+        termed("@temper.cedar(\"permit(principal, action == Note.edit, resource) when { person } when { is_mine } unless { !is_open };\")", ""),
+    ]
+    for source in ways {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+            set_clock()
+            let a = engine("a")?
+            defer Engine.close(move a)
+            let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", termed_as("rita", "owner"), source))
+            std.test.assert_eq("${made.body}", made.status, 200)
+            for id in ["open", "shut"] { std.test.assert_eq("adds", termed_asks(mut a, "POST @/Note/$id/add", termed_as("kim"), "{\"by\":\"kim\",\"topic\":null}"), 200) }
+            std.test.assert_eq("shuts", termed_asks(mut a, "POST @/Note/shut/shut", termed_as("lee"), "{}"), 200)
+            // Each has one of the conditions, and only the first both.
+            for (who, id, status) in [("kim", "open", 200u64), ("lee", "open", 403), ("kim", "shut", 403), ("lee", "shut", 403)] {
+                std.test.assert_eq("$who edits the one that is $id\n$source", termed_asks(mut a, "POST @/Note/$id/edit", termed_as(who), "{\"text\":\"x\"}"), status)
+            }
+        }
+    }
+}
+
+test "a version whose rule has a part that would not count is not deployed, and is told which" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let bad: Vec<(str, str)> = [
+            (termed("@temper.cedar(\"permit(principal, action == Note.edit, resource) when { person && principal.team == \\\"red\\\" };\")", ""), "principal.team"),
+            (termed("@temper.cedar(\"permit(principal, action, resource) when { person && resource.state == NoteState.Open };\")", ""), "resource.state"),
+            (termed("", "@temper.forbids(\"person\")"), "@temper.forbids"),
+            (termed("", "@temper.permit(\"role(\\\"owner\\\") && role(\\\"guest\\\")\")"), "guest"),
+        ]
+        for (source, named) in bad {
+            let said = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", termed_as("rita", "owner"), source))
+            assert said.status >= 400 && said.status < 500
+            if !said.body.contains(named) { std.test.fail_msg("it does not name $named: ${said.body}") }
+            std.test.assert_eq("is there", termed_asks(mut a, "GET @/Topic", termed_as("kim")), 404)
+        }
+    }
+}
