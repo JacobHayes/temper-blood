@@ -67,7 +67,7 @@ priv enum Live {
 priv fn to(subject: str, kind: GrantKind, value: str, expiry_ms: Option<i64> = .None) -> GrantAsk { GrantAsk { subject: subject.clone(), issuer: "https://id", kind, value: value.clone(), expiry_ms } }
 
 priv fn changes_word(got: Result<Changes, StoreError>) -> str {
-    match got { .Ok(c) => "${std.text.join(["${r.id}@${r.event_seq}" for r in c.rows], " ")} after ${c.after} seen ${c.seen}", .Err(why) => trouble_word(why) }
+    match got { .Ok(c) => "${std.text.join(["${r.id}@${r.event_seq}" for r in c.rows], " ")}${if c.gone.is_empty() { "" } else { " gone ${std.text.join(c.gone, " ")}" }} after ${c.after} seen ${c.seen}", .Err(why) => trouble_word(why) }
 }
 
 priv fn done_word(got: Result<GrantDone, StoreError>) -> str { match got { .Ok(.At { position }) => "at $position", .Ok(d) => std.text.show(d), .Err(why) => trouble_word(why) } }
@@ -265,9 +265,10 @@ test "a change that a reader may not see is neither shown nor counted for them" 
         for id in ["a", "b", "c"] { let _ = s.apply_move("Note", id, "write", [words_in("title", id), input("mark", .VInt(1))], scribe, .None)? }
         for id in ["b", "c"] { let _ = s.apply_move("Note", id, "seal", [], scribe, .None)? }
         assert changes_word(try s.changes("Note", .None, 0, 9, scribe)) == "a@1 b@2 c@2 after 5 seen 5"
-        // Two of them changed after the last one a judge may see, and nothing in the answer says so.
+        // Two of them changed after the last one a judge may see. Somebody who asks for what there is hears nothing of them,
+        // and one who read them before hears that they are gone.
         assert changes_word(try s.changes("Note", .None, 0, 9, judge)) == "a@1 after 1 seen 5"
-        assert changes_word(try s.changes("Note", .Some(1), 0, 9, judge)) == " after 1 seen 5"
+        assert changes_word(try s.changes("Note", .Some(1), 0, 9, judge)) == " gone b c after 5 seen 5"
         assert changes_word(try s.changes("Note", .None, 0, 9, scribe, [judge])) == "a@1 after 1 seen 5"
         // A field that the reader may not read isn't there.
         let left = temper_ir.Ctx { groups: ["lefts"], ..person("kim", 1, []) }
@@ -293,10 +294,22 @@ test "more changes than one look takes are all found" {
         }
         assert changes_word(try s.changes("Note", .None, 0, 9, judge)) == "first@1 after 1 seen ${1 + 2 * many}"
         let _ = s.apply_move("Note", "last", "write", [words_in("title", "x"), input("mark", .VInt(1))], scribe, .None)?
-        assert changes_word(try s.changes("Note", .Some(1), 0, 9, judge)) == "last@1 after ${2 + 2 * many} seen ${2 + 2 * many}"
+        // They were all there to be read once, so a judge is told that they are gone, a few at a time.
+        let after: u64 = 1
+        let gone: u64 = 0
+        loop {
+            let page = s.changes("Note", .Some(after), 0, 100, judge)?
+            gone += page.gone.len()
+            after = page.after
+            if !page.rows.is_empty() { assert ids_of(page.rows) == ["last"]; break }
+            if page.gone.is_empty() { std.test.fail_msg("the last one never came"); break }
+        }
+        assert (gone, after) == (many, 2 + 2 * many)
         assert s.changes("Note", .Some(0), 0, 1_000, scribe)?.rows.len() == many + 2
     }
 }
+
+priv fn ids_of(rows: Vec<RecordView>) -> Vec<str> { [r.id.clone() for r in rows] }
 
 // ---- In Postgres
 

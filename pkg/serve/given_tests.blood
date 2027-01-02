@@ -403,13 +403,15 @@ priv fn held_changes(mut s: Server, mut other: Engine, jobs: std.sync.Channel<Or
     let (ids, after) = heard_ids(body_of(first))
     assert has(first, ["HTTP/1.1 200 OK"]) && ids == "h1"
 
-    // What this caller may not read wakes nobody, and its time runs out without a word of it.
-    send_text(waits, sent("$at&after=$after&timeout_ms=900", "X-Caller-Person: jo\r\nX-Caller-Role: judge", ""))?
+    // Who could read it and may no more is told that it is gone, and that is the last they hear of it.
+    send_text(waits, sent("$at&after=$after", "X-Caller-Person: jo\r\nX-Caller-Role: judge", ""))?
     assert is_quiet(mut s, jobs, done, waits)?
     assert web(mut s.engine, Gate {}, sent("POST /tenants/t1/apps/$app/Note('h1')/App.seal", SCRIBE, "{}")).status == 200
+    let gone = body_of(hear(mut s, jobs, done, waits, "}\n")?)
+    assert has(gone, ["\"rows\":[]", "\"gone\":[\"h1\"]"])
+    send_text(waits, sent("$at&after=${heard_ids(gone).1}&timeout_ms=900", "X-Caller-Person: jo\r\nX-Caller-Role: judge", ""))?
     assert is_quiet(mut s, jobs, done, waits)?
-    let nothing = hear(mut s, jobs, done, waits, "}\n")?
-    assert has(nothing, ["HTTP/1.1 200 OK", "{\"rows\":[],\"after\":$after,\"several_actors\":true}"])
+    assert has(hear(mut s, jobs, done, waits, "}\n")?, ["HTTP/1.1 200 OK", "{\"rows\":[],\"after\":${heard_ids(gone).1},\"several_actors\":true}"])
 
     // One who may is told of that one at once, and then of what another node does.
     send_text(waits, sent("$at&after=$after", SCRIBE, ""))?

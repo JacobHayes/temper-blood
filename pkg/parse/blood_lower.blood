@@ -155,6 +155,8 @@ priv struct BEntityLowering {
     priv callback_moves: Set<str>,
     priv first_moves: Set<str>,
     priv explicit_move_stmts: Set<str>,
+    /// What a predicate of the record may name.
+    priv asks_env: BExprEnv,
 }
 
 // ---- Entry point
@@ -468,6 +470,8 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
     for a in cedar_attrs {
         bl_lower_cedar_attr(mut l, a, all_records)?
     }
+
+    bl_add_link_conditions(mut l, mut lowered)?
 
     // Default AppPropose / AppDeploy / AppDelete so verbatim temperB specs don't trigger OwnerLockout
     let has_explicit_statement_app = policy_stmt_attrs.any({ a => battr_is2(a, "temper", "statement") })
@@ -1501,6 +1505,7 @@ priv fn bl_lower_entity(
         callback_moves,
         first_moves,
         explicit_move_stmts: Set.new<str>(),
+        asks_env: base_pred_env,
     }
 }
 
@@ -4322,6 +4327,7 @@ priv fn bl_lower_call(
                 let inner = bl_lower_expr(mut l, args[1], env, pos)?
                 return l.push(.AsId { record: rec, expr: inner }, pos)?
             },
+            "holds" => return bl_lower_holds(mut l, args, env, pos)?,
             "nth" => {
                 if args.len() != 2 { fail wrong(pos, "`nth` takes `(list, index)`") }
                 let list = bl_lower_expr(mut l, args[0], env, pos)?
@@ -4699,6 +4705,62 @@ priv fn bl_policy_term_text(e: BExpr) -> str {
     }
 }
 
+/// The name of a condition that follows a link, if `e` is one: `holds(self.topic, may_see)`, or that after a `!`. It is the
+/// condition as it is written, and `bl_add_link_conditions` makes a predicate of that name.
+priv fn bl_link_condition(e: BExpr) -> Option<str> {
+    match e {
+        .Call { callee: .Ident("holds"), .. } => .Some(bl_policy_term_text(e).replace("resource.", "self.").replace("id_of(", "temper.id(")),
+        .Unary { op: .Not, expr } => .Some("!${bl_link_condition(expr)?}"),
+        _ => .None,
+    }
+}
+
+priv fn bl_is_link_condition(name: str) -> bool { name.contains("(") }
+
+/// Whether `e` asks something of another record somewhere.
+priv fn bl_has_link_condition(e: BExpr) -> bool {
+    if bl_link_condition(e).is_some() { return true }
+    match e {
+        .Binary { left, right, .. } => bl_has_link_condition(left) || bl_has_link_condition(right),
+        .Unary { expr, .. } => bl_has_link_condition(expr),
+        _ => false,
+    }
+}
+
+/// Make a predicate of each condition that a statement asks of another record. A statement waits on the name of a
+/// predicate of its own record, and for these that name is the condition itself.
+priv fn bl_add_link_conditions(mut l: BLower, mut lowered: Vec<BEntityLowering>) fails { ParseError } {
+    for si in 0..l.statements.len() {
+        let st = l.statements[si].clone()
+        let .WhenHolds(name) = st.when else { continue }
+        if !bl_is_link_condition(name) { continue }
+        let at: Pos = if l.stmt_pos.find({ p => p.0 == si }) is .Some(found) { found.1 } else { Pos { line: 1, col: 1 } }
+        let record: str = match st.what {
+            .MovesOf { record, .. } | .ReadsOf { record, .. } => record.clone(),
+            .ChangesOfApp(_) | .ReadsOfApp(_) => fail wrong(at, "a statement about the automaton itself has no record whose field `$name` could follow"),
+        }
+        let .Some(i) = lowered.find_index({ e => e.rec.name == record }) else { continue }
+        if lowered[i].rec.find_predicate(name).is_some() { continue }
+        let expr = bl_lower_expr(mut l, blood_parse_expr_str(name, at)?, lowered[i].asks_env, at)?
+        lowered[i].rec.predicates.push(temper_ir.PredicateIr { name: name.clone(), expr })
+    }
+}
+
+/// `holds(self.topic, may_see)`: whether the predicate holds of the record that the field names.
+priv fn bl_lower_holds(mut l: BLower, args: Vec<BExpr>, env: BExprEnv, pos: Pos) -> temper_ir.ExprId fails { ParseError } {
+    if args.len() != 2 { fail wrong(pos, "`holds` takes the field that names a record and the name of a predicate of that record, as in `holds(self.topic, may_see)`") }
+    let .Ident(asks) = args[1] else { fail wrong(pos, "`holds` asks for a predicate by its name, and not for `${bl_policy_term_text(args[1])}`") }
+    if !(env.scope is .Predicate) { fail wrong(pos, "only a predicate asks something of another record with `holds`. A move that needs one takes it as a parameter, as in `topic: Topic`") }
+    let link = bl_lower_expr(mut l, args[0], env, pos)?
+    let .Some(field) = l.pool.link_field(link) else { fail wrong(pos, "`holds` follows a field of the record, as in `holds(self.topic, $asks)`, and not `${bl_policy_term_text(args[0])}`") }
+    let named: Option<str> = match l.pool.node(link) {
+        .AsId { record, .. } => .Some(record.clone()),
+        _ => match env.field_ty(field) { .Some(.TId(r)) | .Some(.TOpt(.TId(r))) if !r.is_empty() => .Some(r.clone()), _ => .None },
+    }
+    let .Some(record) = named else { fail wrong(pos, "`holds` follows `$field`, which does not say what type of record it names. Declare it as `temper.Id<Topic>` or `Option<temper.Id<Topic>>`, or write `temper.id(Topic, self.$field)` for a text that is an id") }
+    l.push(.Holds { record, link, asks: asks.clone() }, pos)?
+}
+
 priv fn bl_split_and(e: BExpr) -> Vec<BExpr> {
     match e {
         .Binary { op: .And, left, right } => {
@@ -4719,11 +4781,17 @@ priv fn bl_lower_policy_term(
 ) -> BPolicyClause fails { ParseError } {
     let who: Option<temper_ir.Who> = .None
     let when: temper_ir.When = .Always
-    for part in bl_split_and(term) {
+    let parts = bl_split_and(term)
+    // One name stands for all that a statement waits on.
+    if parts.len() > 1 && parts.any({ p => bl_link_condition(p).is_some() }) && parts.count({ p => bl_link_condition(p).is_some() || p is .Ident(name) && rec.find_predicate(name).is_some() }) > 1 {
+        fail wrong(pos, "a term waits on one condition, and `${bl_policy_term_text(term)}` has more. Join them in a `@temper.predicate` method of `${rec.name}` and name that")
+    }
+    for part in parts {
         if bl_classify_who_expr(part, mut l) is .Some(w) {
             who = .Some(w.clone())
             continue
         }
+        if bl_link_condition(part) is .Some(name) { when = .WhenHolds(name); continue }
         if part is .Call { callee: .Ident(fn_name), args } && args.len() == 1 && args[0] is .StrLit(arg_s) {
             match fn_name {
                 "role" | "HasRole" => { if !l.explicit_roles { l.ensure_role(arg_s) }; who = .Some(.HasRole(arg_s.clone())); continue },
@@ -4895,6 +4963,13 @@ priv fn bl_lower_cedar_attr(mut l: BLower, a: BAttr, records: Vec<temper_ir.Reco
     let stmts = blood_parse_cedar(raw, a.pos)?
     for cs in stmts {
         let who: Option<temper_ir.Who> = .None
+        if cs.unless_exprs.any({ e => bl_has_link_condition(e) }) { fail wrong(a.pos, "`holds` goes in the `when` of a statement: write `when { !holds(...) }` for `unless { holds(...) }`") }
+        if cs.when_exprs.any({ e => bl_has_link_condition(e) }) {
+            l.stmt_pos.push((l.statements.len(), a.pos))
+            let made = bl_cedar_with_link(mut l, cs, records, a.pos)?
+            l.statements.push(made)
+            continue
+        }
         for cond in cs.when_exprs {
             if bl_classify_who_expr(cond, mut l) is .Some(w) {
                 who = .Some(w.clone())
@@ -4928,6 +5003,19 @@ priv fn bl_lower_cedar_attr(mut l: BLower, a: BAttr, records: Vec<temper_ir.Reco
             }
         }
     }
+}
+
+/// The statement of a Cedar rule whose `when` follows a link.
+priv fn bl_cedar_with_link(mut l: BLower, cs: BCedarParsed, records: Vec<temper_ir.RecordIr>, pos: Pos) -> temper_ir.PolicyStmt fails { ParseError } {
+    let (.Some(record), .Some(called)) = (cs.target_record.clone(), cs.target_move.clone()) else { fail wrong(pos, "a Cedar rule with `holds` says what it is about, as in `action == Note.read` or `action == Note.edit`") }
+    let .Some(rec) = records.find({ r => r.name == record }) else { fail wrong(pos, "a Cedar rule is about `$record`, which is not a record") }
+    let all: Option<BExpr> = .None
+    for cond in cs.when_exprs { all = .Some(if all is .Some(had) { .Binary { op: .And, left: had, right: cond.clone() } } else { cond.clone() }) }
+    let .Some(term) = all else { fail wrong(pos, "a Cedar rule with `holds` has a `when`") }
+    let clause = bl_lower_policy_term(mut l, term, rec, [], pos)?
+    let is_read = called == "read" && rec.find_move("read").is_none()
+    let what: temper_ir.What = if is_read { .ReadsOf { record: record.clone(), all_fields: true, fields: [] } } else { .MovesOf { record: record.clone(), moves: [called.clone()] } }
+    temper_ir.PolicyStmt { decide: cs.decide, who: clause.who, what, when: clause.when }
 }
 
 priv fn bl_to_snake(name: str) -> str {

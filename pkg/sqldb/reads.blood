@@ -56,9 +56,9 @@ pub struct History { pub chain_valid: bool, pub moves: Vec<PastMove> }
 
 // ---- What a caller may see
 
-/// The fields of the record the caller may read. A policy that can't be worked out shows nothing.
-priv fn readable(app: temper_ir.AppIr, rec: temper_ir.RecordIr, row: temper_ir.Row, ctx: temper_ir.Ctx) -> Vec<str> {
-    let .Some(names) = holding(app, rec.name, .Some(row.clone()), ctx) else { return [] }
+/// The fields of the record the caller may read. `linked` is what `gather` found for it. A policy that can't be worked out shows nothing.
+priv fn readable(app: temper_ir.AppIr, rec: temper_ir.RecordIr, row: temper_ir.Row, ctx: temper_ir.Ctx, linked: temper_step.Linked) -> Vec<str> {
+    let .Some(names) = holding(app, rec.name, .Some(row.clone()), ctx, linked) else { return [] }
     temper_policy.allowed_read_fields(app, rec.name, ctx, names)
 }
 
@@ -70,8 +70,8 @@ priv fn readers(ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx>) -> Vec<temper_ir.C
 }
 
 /// The fields of record `id` that every one of `readers` may read.
-priv fn readable_by(app: temper_ir.AppIr, rec: temper_ir.RecordIr, id: str, row: temper_ir.Row, readers: Vec<temper_ir.Ctx>) -> Vec<str> {
-    in_all([readable(app, rec, row, temper_ir.Ctx { own_id: id.clone(), ..ctx.clone() }) for ctx in readers])
+priv fn readable_by(app: temper_ir.AppIr, rec: temper_ir.RecordIr, id: str, row: temper_ir.Row, readers: Vec<temper_ir.Ctx>, linked: temper_step.Linked) -> Vec<str> {
+    in_all([readable(app, rec, row, temper_ir.Ctx { own_id: id.clone(), ..ctx.clone() }, linked) for ctx in readers])
 }
 
 /// The names that every one of `lists` has.
@@ -101,12 +101,12 @@ priv fn view_of(rec: temper_ir.RecordIr, s: Stored, allowed: Vec<str>) -> Record
 priv fn no_reading() -> StoreError { .Refused(refusal(.PolicyDenied, "NoMatchingPermit: nothing lets this caller read this.", "")) }
 
 /// What of the record all the readers may read. Those who may read nothing together aren't told whether it is there.
-priv fn seen(app: temper_ir.AppIr, rec: temper_ir.RecordIr, id: str, stored: Option<Stored>, readers: Vec<temper_ir.Ctx>) -> Vec<str> fails { StoreError } {
+priv fn seen(app: temper_ir.AppIr, rec: temper_ir.RecordIr, id: str, stored: Option<Stored>, readers: Vec<temper_ir.Ctx>, linked: temper_step.Linked) -> Vec<str> fails { StoreError } {
     let .Some(s) = stored else {
         if in_all([temper_policy.allowed_read_fields(app, rec.name, ctx, []) for ctx in readers]).is_empty() { fail no_reading() }
         fail .Refused(refusal(.NotFound, "there is no ${rec.name} `$id`", id))
     }
-    let allowed = readable_by(app, rec, id, s.row, readers)
+    let allowed = readable_by(app, rec, id, s.row, readers, linked)
     if allowed.is_empty() { fail no_reading() }
     allowed
 }
@@ -115,7 +115,8 @@ priv fn run_read<E>(here: Here, record: str, id: str, readers: Vec<temper_ir.Ctx
     here.check_version(ask(here.version())?)?
     let rec = here.record(record)?
     let stored = read_first(rec, ask(here.load(rec, id, false))?)?
-    let allowed = seen(here.app, rec, id, stored, readers)?
+    let linked = gather_one<E>(here, rec, stored, { q => ask(q)? })?
+    let allowed = seen(here.app, rec, id, stored, readers, linked)?
     let .Some(s) = stored else { fail no_reading() }
     let found: Vec<RecordView> = [view_of(rec, s, allowed)]
     name_movers<E>(here, rec, mut found, { q => ask(q)? })?
@@ -208,8 +209,8 @@ priv fn run_list<E>(
     let tests: Vec<temper_policy.RowTest> = [sight.visible()]
     // A record is not told of by a field of it that the readers may not read.
     for n in named { tests.push(sight.shows(n)) }
-    asked = asked.within(rec, sight)
-    let .Some(wanted) = asked.among(rec, temper_policy.every_test(tests)) else { return nothing }
+    asked = asked.within(here, rec, sight)
+    let .Some(wanted) = asked.among(here, rec, temper_policy.every_test(tests)) else { return nothing }
     let to_skip = if wanted.after.is_some() { 0 } else { skip }
     let rows: Vec<RecordView> = []
     let last: Vec<SqlParam> = []
@@ -222,11 +223,13 @@ priv fn run_list<E>(
         count = cell_int(counted[0], 0)?.to_u64()
         let found = ask(page)?
         more = found.len() > top
-        for cells in found {
+        let page = [read_stored(rec, cells)? for cells in found]
+        let linked = gather_page<E>(here, rec, page.view_of(), { q => ask(q)? })?
+        for i in 0..page.len() {
             if rows.len() == top { break }
-            let s = read_stored(rec, cells)?
-            let allowed = readable_by(here.app, rec, s.id, s.row, readers)
-            last = cells.clone()
+            let s = page[i]
+            let allowed = readable_by(here.app, rec, s.id, s.row, readers, linked)
+            last = found[i].clone()
             if !allowed.is_empty() { rows.push(view_of(rec, s, allowed)) }
         }
     } else {
@@ -239,16 +242,18 @@ priv fn run_list<E>(
             if counting { scan.after = .None }
             loop {
                 let found = ask(page_query(here.space.to_owned(), rec, here.dialect, scan, SCAN_ROWS))?
-                for cells in found {
-                    let s = read_stored(rec, cells)?
-                    let allowed = readable_by(here.app, rec, s.id, s.row, readers)
+                let page = [read_stored(rec, cells)? for cells in found]
+                let linked = gather_page<E>(here, rec, page.view_of(), { q => ask(q)? })?
+                for i in 0..page.len() {
+                    let s = page[i]
+                    let allowed = readable_by(here.app, rec, s.id, s.row, readers, linked)
                     if allowed.is_empty() || !named.all({ n => allowed.contains(n) }) || !texts.all({ t => reads_alike(t, rec, s.row, allowed) }) { continue }
                     if counting { count += 1 }
                     if !taking || more { continue }
                     if passed < to_skip { passed += 1; continue }
                     if rows.len() == top { more = true; continue }
                     rows.push(view_of(rec, s, allowed))
-                    last = cells.clone()
+                    last = found[i].clone()
                 }
                 if found.len() < SCAN_ROWS || (more && !counting) { break }
                 scan.after = .Some(place_of(rec, scan.order, found[found.len() - 1]))
@@ -334,7 +339,8 @@ priv fn run_history<E>(here: Here, record: str, id: str, top: u64, readers: Vec<
     here.check_version(ask(here.version())?)?
     let rec = here.record(record)?
     let stored = read_first(rec, ask(here.load(rec, id, false))?)?
-    let allowed = seen(here.app, rec, id, stored, readers)?
+    let linked = gather_one<E>(here, rec, stored, { q => ask(q)? })?
+    let allowed = seen(here.app, rec, id, stored, readers, linked)?
     let .Some(s) = stored else { fail no_reading() }
 
     let steps = read_renames<E>(here, { q => ask(q)? })?
@@ -354,7 +360,9 @@ priv fn run_history<E>(here: Here, record: str, id: str, top: u64, readers: Vec<
     for cells in ask(latest.done())? {
         let e = read_event(here, record, id, cells)?
         let old = past_row(rec, e.to_status, cell_text(cells, 9)?, steps, cell_int(cells, 10)?)?
-        let both = [name.clone() for name in readable_by(here.app, rec, id, old, readers) if allowed.contains(name)]
+        // It may have named another record then, which is asked as that is now.
+        gather_more<E>(here, mut linked, rec, [old.clone()], { q => ask(q)? })?
+        let both = [name.clone() for name in readable_by(here.app, rec, id, old, readers, linked) if allowed.contains(name)]
         let status_shows = both.contains(rec.status_field)
         moves.push(PastMove {
             seq: e.seq,

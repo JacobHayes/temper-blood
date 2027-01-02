@@ -16,6 +16,11 @@ pub enum RowTest {
     Is { field: str, op: temper_ir.BinaryOp, value: temper_ir.Value },
     All(Vec<RowTest>),
     Any(Vec<RowTest>),
+    /// Whether the field names a record of the type `record` that `passes`, or with `holds` false whether it
+    /// names none that does.
+    Linked { field: str, record: str, passes: RowTest, holds: bool },
+    /// Whether the list or the set in the field has `item`, or with `has` false whether it does not.
+    Has { field: str, item: temper_ir.Value, has: bool },
 }
 
 /// The fields that this caller may read of some record, each with the test of the records where they may.
@@ -124,6 +129,8 @@ priv struct Asked {
     ctx: view temper_ir.Ctx,
     parts: u64 = 0,
     exact: bool = true,
+    /// How many fields were followed to come to `rec`.
+    links: u64 = 0,
 }
 
 /// One side of a comparison: a value, a field, or `Some(..)` of a field.
@@ -146,6 +153,8 @@ priv fn Asked.rows(mut a: Asked, id: temper_ir.ExprId, want: bool) -> RowTest {
         .CtxIsAgent => sure((a.ctx.principal is .Agent { .. }) == want),
         .CtxAgentKindIs(kind) => sure((a.ctx.principal is .Agent { kind: its, .. } && its == kind) == want),
         .Once { expr, .. } => a.rows(expr, want),
+        .CollContains { coll, item } => a.has(coll, item, want),
+        .Holds { record, link, asks } => a.linked(record.clone(), link, asks.clone(), want),
         .Unary { op: .Not, arg } => a.rows(arg, !want),
         .Unary { op: .IsSome, arg } => match a.side(arg) {
             .Known(v) => sure((v is .VSome(_)) == want),
@@ -161,17 +170,44 @@ priv fn Asked.rows(mut a: Asked, id: temper_ir.ExprId, want: bool) -> RowTest {
             a.compare(if want { op } else { opposite(op) }, l, r)
         },
         .If { cond, then_e, else_e } => {
-            let yes = every_test([a.rows(cond, true), a.rows(then_e, want)])
-            let no = every_test([a.rows(cond, false), a.rows(else_e, want)])
+            let yes = a.both(cond, true, then_e, want, true)
+            let no = a.both(cond, false, else_e, want, true)
             any_test([yes, no])
         },
         _ => a.unknown(),
     }
 }
 
+/// The records whose list or set has the item, which is known, or with `want` false those whose has not.
+priv fn Asked.has(mut a: Asked, coll: temper_ir.ExprId, item: temper_ir.ExprId, want: bool) -> RowTest {
+    let (.Field(name), .Known(v)) = (a.side(coll), a.side(item)) else { return a.unknown() }
+    let .Some(f) = a.rec.find_field(name) else { return a.unknown() }
+    // Anything else may be written in more than one way in the field, or within something that it holds.
+    let plain = f.ty is .TList(of) | .TSet(of) && v.fits(of) && of is .TStr | .TUser | .TId(_)
+    if plain { .Has { field: name, item: v, has: want } } else { a.unknown() }
+}
+
+/// The records whose link names one of which `asks` holds, or with `want` false those of which that is not so.
+priv fn Asked.linked(mut a: Asked, record: str, link: temper_ir.ExprId, asks: str, want: bool) -> RowTest {
+    if a.links == temper_ir.MAX_LINKS { return a.unknown() }
+    let .Some(field) = a.app.exprs.link_field(link) else { return a.unknown() }
+    let .Some(there) = a.app.find_record(record) else { return a.unknown() }
+    let .Some(p) = there.find_predicate(asks) else { return a.unknown() }
+    let its = Asked { app: a.app, rec: there, ctx: a.ctx, parts: a.parts, links: a.links + 1 }
+    let test_ = its.rows(p.expr, true)
+    a.parts = its.parts
+    a.exact = a.exact && its.exact
+    if want { return if test_ is .No { .No } else { .Linked { field, record: record.clone(), passes: test_, holds: true } } }
+    // A test that lets too many through would leave out too many here.
+    if !its.exact { return .Yes }
+    if test_ is .No { .Yes } else { .Linked { field, record: record.clone(), passes: test_, holds: false } }
+}
+
 /// The records where `left` comes to `l` and `right` to `r`, or with `want` false those where not both do.
 priv fn Asked.both(mut a: Asked, left: temper_ir.ExprId, l: bool, right: temper_ir.ExprId, r: bool, want: bool) -> RowTest {
-    if want { every_test([a.rows(left, l), a.rows(right, r)]) } else { any_test([a.rows(left, !l), a.rows(right, !r)]) }
+    // Where the left side settles it for every record, the right one is not read, and may have no value.
+    let first = a.rows(left, l == want)
+    if want { if first is .No { .No } else { every_test([first, a.rows(right, r)]) } } else { if first is .Yes { .Yes } else { any_test([first, a.rows(right, !r)]) } }
 }
 
 priv fn Asked.side(mut a: Asked, id: temper_ir.ExprId) -> Side {
@@ -186,6 +222,7 @@ priv fn Asked.side(mut a: Asked, id: temper_ir.ExprId) -> Side {
         .CtxActingFor => .Known(if a.ctx.principal.acting_for() is .Some(user) { .VSome(.VUser(user.clone())) } else { .VNone }),
         .CtxUser => if a.ctx.principal.acting_for() is .Some(user) { .Known(.VUser(user.clone())) } else { .Unclear },
         .Once { expr, .. } => a.side(expr),
+        .Unwrap(arg) => if a.side(arg) is .Known(.VSome(v)) { .Known(v) } else { .Unclear },
         .Unary { op: .MakeSome, arg } => match a.side(arg) {
             .Known(v) => .Known(.VSome(v)),
             .Field(name) => .SomeOf(name),

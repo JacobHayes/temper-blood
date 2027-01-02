@@ -38,8 +38,8 @@ test "a change is for whoever may read what changed, and for everyone if it give
                 ("", "", ": "),
                 ("/$LOOKS_NOTES/Note/n1/write", "{\"title\":\"t\",\"mark\":1}", "scribe judge: n1"),
                 ("", "", ": "),
-                // No judge reads a sealed one.
-                ("/$LOOKS_NOTES/Note/n1/seal", "{}", "scribe: n1"),
+                // No judge reads a sealed one, and is told that it is gone.
+                ("/$LOOKS_NOTES/Note/n1/seal", "{}", "scribe judge: n1"),
                 ("/$LOOKS_NOTES/Note/n2/write", "{\"title\":\"t\",\"mark\":1}", "scribe judge: n2"),
                 ("/$LOOKS_NOTES/grants", "{\"subject\":\"max\",\"role\":\"judge\"}", "everyone"),
                 ("/$LOOKS_NOTES/grants/take", "{\"subject\":\"max\",\"role\":\"judge\"}", "everyone"),

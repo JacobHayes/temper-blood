@@ -77,7 +77,7 @@ priv fn add_reads(pool: temper_ir.ExprPool, id: temper_ir.ExprId, mut reads: Rea
             .Unary { .. } | .Binary { .. } | .If { .. } | .OrElse { .. } => {},
             .Once { .. } | .Unwrap(_) | .MakeSum { .. } | .SumIs { .. } | .SumPayload { .. } | .Format { .. } | .AsText(_) | .Local { .. } => {},
             .MakeRecord(_) | .RecordWith { .. } | .RecordField { .. } => {},
-            .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } | .AsId { .. } | .IntRange { .. } => {},
+            .ParamField { .. } | .ParamStatus(_) | .RecordStatusLit { .. } | .AsId { .. } | .Holds { .. } | .IntRange { .. } => {},
             _ => for part in operands { if pool.node(part) is .InputField(name) { reads.items.insert(name.clone()) } },
         }
         todo.append_copy(operands)

@@ -1,5 +1,7 @@
 /// The records of one type as they change: `GET .../tdata/$events?set=<Record>&after=<position>`.
 ///
+/// `gone` is in an answer if its caller could read some of the type and may no more: the ids of those.
+///
 /// Every answer has a position to ask from next, so a client that asks again and again misses nothing, whichever
 /// node it asks. If nothing has changed since, the node keeps the request until something does, or its time is up.
 ///
@@ -74,7 +76,7 @@ priv fn coded(status: u64, code: str, reason: str, names: str = "") -> Answer { 
 pub struct Changed { pub answer: Answer, pub waits: bool = false, pub after: u64 = 0, pub more: bool = false, pub seen: u64 = 0, pub who: Caller = Caller {} }
 
 @derive(std.Json)
-priv struct ShownChanges { @std.Json(raw) rows: str, after: u64, several_actors: bool = true }
+priv struct ShownChanges { @std.Json(raw) rows: str, after: u64, several_actors: bool = true, @std.Json(omit_empty) gone: Option<Vec<str>> = .None }
 
 /// The records of a type that changed after the position that `ask` names, or the last ones to change if it names
 /// none. What changed up to `seen` was looked at before.
@@ -103,10 +105,10 @@ priv fn Engine.changes_once(mut e: Engine, app: temper_sqldb.Address, ask: Chang
         ("fields", object(with_times(with_files(rec, row_members(rec, r.status, r.fields), r.id, sizes), r.created, r.updated))),
     ]) for r in found.rows]
     Changed {
-        waits: rows.is_empty() && ask.after.is_some(),
-        answer: Answer { status: 200, body: std.json.encode(ShownChanges { rows: array(rows), after: found.after }) },
+        waits: rows.is_empty() && found.gone.is_empty() && ask.after.is_some(),
+        answer: Answer { status: 200, body: std.json.encode(ShownChanges { rows: array(rows), after: found.after, gone: if found.gone.is_empty() { .None } else { .Some(found.gone.clone()) } }) },
         after: found.after,
-        more: ask.after.is_some() && rows.len() == ask.top,
+        more: ask.after.is_some() && rows.len() + found.gone.len() == ask.top,
         seen: found.seen,
         who,
     }

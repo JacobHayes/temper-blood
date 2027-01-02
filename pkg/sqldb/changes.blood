@@ -8,29 +8,58 @@ namespace temper_sqldb
 
 /// The records of one type that changed after a position, each once and as it is now, in the order of their last
 /// changes. `after` is the last one's position, or the position asked about if there are none. `seen` is how far the
-/// search went, which the reader is not to know: it may count changes that are not for them.
+/// search went, which the reader is not to know: it may count changes that are not for them. `gone` are the ids of those
+/// that the reader may read no more and could read before. Nobody is told that there is one they never could read.
 @derive(Eq, Show)
-pub struct Changes { pub rows: Vec<RecordView>, pub after: u64, pub seen: u64 }
+pub struct Changes { pub rows: Vec<RecordView>, pub after: u64, pub seen: u64, pub gone: Vec<str> = [] }
 
-/// Give each of these records, as type and id, the next number of its type. All transactions go through the types in
-/// one order, so two of them never wait for each other.
-priv fn number_changes<E>(here: Here, moved: Vec<(str, str)>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
-    let types: Vec<str> = []
-    for (record, _) in moved { if !types.contains(record) { types.push(record.clone()) } }
-    types.sort_by_key { t => t.clone() }
-    for record in types {
-        let ids: Vec<str> = []
-        for (of, id) in moved { if of == record && !ids.contains(id) { ids.push(id.clone()) } }
-        let count = here.insert("__sets", "record position", [.Text(record.clone()), .Int(ids.len().to_i64())])
-        count.push(" ON CONFLICT (\"record\") DO UPDATE SET \"position\" = \"__sets\".\"position\" + excluded.\"position\"")
-        let _ = ask(count.done())?
-        let at = set_position(ask(here.position_of(record))?)? - ids.len()
-        for id in ids {
+/// Give each of the records that changed the next number of its type, and each that is read by what one of those says.
+/// All transactions go through the types in one order, so two of them never wait for each other.
+priv fn number_changes<E>(here: Here, changes: Vec<Change>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    for n in numbering(here, changes) {
+        for (way, id, may_take) in n.under { number_under<E>(here, n.record, way, id, may_take, { q => ask(q)? })? }
+        if n.ids.is_empty() { continue }
+        let at = take_numbers<E>(here, n.record, n.ids.len(), { q => ask(q)? })?
+        for id in n.ids {
             at += 1
-            let w = here.insert("__changes", "record record_id position", [.Text(record.clone()), .Text(id.clone()), .Int(at.to_i64())])
-            w.push(" ON CONFLICT (\"record\", \"record_id\") DO UPDATE SET \"position\" = excluded.\"position\"")
-            let _ = ask(w.done())?
+            let _ = ask(here.number("__changes", n.record, id, at))?
+            if n.resorted.contains(id) { let _ = ask(here.number("__shown", n.record, id, at))? }
         }
+    }
+}
+
+/// Move the count of the type on by `count`, and give where it was. Nobody else counts this type until the transaction ends.
+priv fn take_numbers<E>(here: Here, record: str, count: u64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> u64 fails { StoreError, E } {
+    let w = here.insert("__sets", "record position", [.Text(record.clone()), .Int(count.to_i64())])
+    w.push(" ON CONFLICT (\"record\") DO UPDATE SET \"position\" = \"__sets\".\"position\" + excluded.\"position\"")
+    let _ = ask(w.done())?
+    set_position(ask(here.position_of(record))?)? - count
+}
+
+fn Here.number(here: Here, table: str, record: str, id: str, at: u64) -> SqlQuery {
+    let w = here.insert(table, "record record_id position", [.Text(record.clone()), .Text(id.clone()), .Int(at.to_i64())])
+    w.push(" ON CONFLICT (\"record\", \"record_id\") DO UPDATE SET \"position\" = excluded.\"position\"")
+    w.done()
+}
+
+/// Number every record of the type that comes to the record `id` by `way`, all in one statement.
+priv fn number_under<E>(here: Here, record: str, way: Vec<(str, str)>, id: str, may_take: bool, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    // First the count, which is the type's lock: none of them can be made or numbered by another transaction after it.
+    let _ = take_numbers<E>(here, record, 0, { q => ask(q)? })?
+    let many = Writer { dialect: here.dialect }
+    many.push("SELECT COUNT(*) FROM ${here.table(record)}")
+    here.write_way(mut many, way, id)?
+    let count = cell_int(ask(many.done())?[0], 0)?.to_u64()
+    if count == 0 { return }
+    let at = take_numbers<E>(here, record, count, { q => ask(q)? })?
+    // A record type's name is an identifier, so it needs no quoting as a text.
+    for table in ["__changes", "__shown"] {
+        if table == "__shown" && !may_take { continue }
+        let w = Writer { dialect: here.dialect }
+        w.push("INSERT INTO ${here.table(table)} (\"record\", \"record_id\", \"position\") SELECT '$record', \"id\", $at + ROW_NUMBER() OVER (ORDER BY \"id\") FROM ${here.table(record)}")
+        here.write_way(mut w, way, id)?
+        w.push(" ON CONFLICT (\"record\", \"record_id\") DO UPDATE SET \"position\" = excluded.\"position\"")
+        let _ = ask(w.done())?
     }
 }
 
@@ -55,10 +84,10 @@ pub fn Marks.none() -> Marks { Marks { sets: [], grants: (0, 0) } }
 pub fn Marks.of(m: Marks, record: str) -> u64 { if m.sets.find({ s => s.0 == record }) is .Some(s) { s.1 } else { 0 } }
 
 /// A record that changed, as it is now, and the number of its last change.
-pub struct Moved { pub record: str, pub id: str, pub position: u64, priv stored: Option<Stored> }
+pub struct Moved { pub record: str, pub id: str, pub position: u64, priv stored: Option<Stored>, priv resorted: bool = false }
 
 /// What happened to an automaton since somebody looked. `many` are types of which more changed than is in `moved`.
-pub struct Stir { pub marks: Marks, pub moved: Vec<Moved> = [], pub many: Vec<str> = [] }
+pub struct Stir { pub marks: Marks, pub moved: Vec<Moved> = [], pub many: Vec<str> = [], priv linked: temper_step.Linked = temper_step.Linked.none() }
 
 /// What changed since `was`, for the node's own use: the policy is asked about each reader by `concerns`.
 priv fn run_stir<E>(here: Here, was: Marks, now_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Stir fails { StoreError, E } {
@@ -81,27 +110,44 @@ priv fn run_stir<E>(here: Here, was: Marks, now_ms: i64, ask: |SqlQuery| -> Vec<
         let there = Map.new<str, Stored>()
         for cells in ask(here.these(rec, .Yes, [cell_text(n, 0)? for n in numbered]))? {
             let s = read_stored(rec, cells)?
+            gather_more<E>(here, mut out.linked, rec, [s.row.clone()], { q => ask(q)? })?
             there.insert(s.id.clone(), s)
         }
+        let resorted = resorted_since<E>(here, record, since, { q => ask(q)? })?
         for n in numbered {
             let id = cell_text(n, 0)?
             let stored: Option<Stored> = try there.get(id)
-            out.moved.push(Moved { record: record.clone(), id: id.clone(), position: cell_int(n, 1)?.to_u64(), stored })
+            out.moved.push(Moved { record: record.clone(), id: id.clone(), position: cell_int(n, 1)?.to_u64(), stored, resorted: resorted.contains(id) })
         }
     }
     out
 }
 
-/// Whether the readers may all read something of a record of the type that changed after `seen`, which is when somebody who
-/// waits for the type has to be told.
+/// Whether the readers may all read something of a record of the type that changed after `seen`, or could before it
+/// changed, which is when somebody who waits for the type has to be told. Where they may read nothing of it now, this
+/// says so for each whose readers may have changed: `run_changes` looks who could read it.
 pub fn Stir.concerns(s: Stir, app: temper_ir.AppIr, record: str, seen: u64, ctx: temper_ir.Ctx, also: Vec<temper_ir.Ctx> = []) -> bool {
     if s.many.contains(record) { return true }
     let .Some(rec) = app.find_record(record) else { return true }
-    s.moved.any({ m => m.record == record && m.position > seen && m.stored is .Some(its) && !readable_by(app, rec, m.id, its.row, readers(ctx, also)).is_empty() })
+    let who = readers(ctx, also)
+    let may_lose = who.all({ r => may_read_some(app, rec, r) })
+    s.moved.any({ m => m.record == record && m.position > seen && m.stored is .Some(its) && (m.resorted && may_lose || !readable_by(app, rec, m.id, its.row, who, s.linked).is_empty()) })
 }
 
 /// Whether this record may have changed.
 pub fn Stir.touched(s: Stir, record: str, id: str) -> bool { s.many.contains(record) || s.moved.any({ m => m.id == id && m.record == record }) }
+
+/// The records of the type of which others may read than before, by a change after `at`.
+priv fn resorted_since<E>(here: Here, record: str, at: u64, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Set<str> fails { StoreError, E } {
+    let out = Set.new<str>()
+    let w = Writer { dialect: here.dialect }
+    w.push("SELECT \"record_id\" FROM ${here.table("__shown")} WHERE \"record\" = ")
+    w.bind(.Text(record.clone()))
+    w.push(" AND \"position\" > ")
+    w.bind(.Int(at.to_i64()))
+    for cells in ask(w.done())? { out.insert(cell_text(cells, 0)?) }
+    out
+}
 
 /// Number the records of a database that was made before changes were counted, by when they last changed. If some were
 /// counted before, the count goes on from there.
@@ -111,6 +157,7 @@ priv fn number_all<E>(here: Here, rec: temper_ir.RecordIr, ask: |SqlQuery| -> Ve
     let (changes, records) = (here.table("__changes"), here.table(rec.name))
     let _ = ask(bare("DELETE FROM $changes WHERE \"record\" = '${rec.name}'"))?
     let _ = ask(bare("INSERT INTO $changes (\"record\", \"record_id\", \"position\") SELECT '${rec.name}', \"id\", $at + ROW_NUMBER() OVER (ORDER BY \"updated\", \"id\") FROM $records"))?
+    let _ = ask(bare("DELETE FROM ${here.table("__shown")} WHERE \"record\" = '${rec.name}'"))?
     let _ = ask(bare("DELETE FROM ${here.table("__sets")} WHERE \"record\" = '${rec.name}'"))?
     let _ = ask(bare("INSERT INTO ${here.table("__sets")} (\"record\", \"position\") SELECT '${rec.name}', $at + COUNT(*) FROM $records"))?
 }
@@ -129,24 +176,28 @@ priv fn run_changes<E>(here: Here, record: str, after: Option<u64>, seen: u64, t
     let at = if newest { found.seen + 1 } else { std.num.max(found.after, seen) }
     // Nothing is left to look at: the usual case for a reader who waits.
     if !newest && at >= found.seen { return found }
+    let resorted = if newest || visible is .Yes { Set.new<str>() } else { resorted_since<E>(here, record, at, { q => ask(q)? })? }
     loop {
         let numbered = ask(here.numbered(record, at, newest))?
         if numbered.is_empty() { break }
-        let there = Map.new<str, Stored>()
-        for cells in ask(here.these(rec, visible, [cell_text(n, 0)? for n in numbered]))? {
-            let s = read_stored(rec, cells)?
-            there.insert(s.id.clone(), s)
+        let page = [read_stored(rec, cells)? for cells in ask(here.these(rec, visible, [cell_text(n, 0)? for n in numbered]))?]
+        let linked = gather_page<E>(here, rec, page.view_of(), { q => ask(q)? })?
+        let there = Map.new<str, RecordView>()
+        for s in page {
+            let allowed = readable_by(here.app, rec, s.id, s.row, readers, linked)
+            if !allowed.is_empty() { there.insert(s.id.clone(), view_of(rec, s, allowed)) }
         }
+        let hidden: Vec<str> = []
+        for n in numbered { let id = cell_text(n, 0)?; if resorted.contains(id) && !there.contains(id) { hidden.push(id) } }
+        let lost = could_read<E>(here, rec, hidden, readers, { q => ask(q)? })?
         for n in numbered {
             at = cell_int(n, 1)?.to_u64()
-            let .Some(s) = there.get_view(cell_text(n, 0)?) else { continue }
-            let allowed = readable_by(here.app, rec, s.id, s.row, readers)
-            if allowed.is_empty() { continue }
+            let id = cell_text(n, 0)?
+            if there.contains(id) { found.rows.push(there.get(id) ?? continue) } else if lost.contains(id) { found.gone.push(id) } else { continue }
             found.after = std.num.max(found.after, at)
-            found.rows.push(view_of(rec, s, allowed))
-            if found.rows.len() == top { break }
+            if found.rows.len() + found.gone.len() == top { break }
         }
-        if found.rows.len() == top || numbered.len() < SCAN_ROWS { break }
+        if found.rows.len() + found.gone.len() == top || numbered.len() < SCAN_ROWS { break }
     }
     if newest { found.rows.reverse() }
     found
@@ -172,7 +223,7 @@ fn Here.these(here: Here, rec: temper_ir.RecordIr, visible: temper_policy.RowTes
     w.push(" JOIN ${here.table(rec.name)} ON \"id\" = \"wanted.id\"")
     if !(visible is .Yes) {
         w.push(" WHERE ")
-        write_filter(mut w, rec, filter_from(rec, visible))
+        write_filter(mut w, rec, filter_from(here, rec, visible))
     }
     w.done()
 }

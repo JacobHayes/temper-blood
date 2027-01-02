@@ -1,0 +1,256 @@
+/// Records that decide who reads and moves others: what a policy asks with `holds` of a record that a field names.
+///
+/// A policy is always asked with those records at hand, which `gather` looks up. When one of them changes, whoever
+/// follows the records that name it has to be told, though those did not change: `numbering` finds them.
+namespace temper_sqldb
+
+// ---- Looking them up
+
+/// How many records are looked up in one statement.
+priv const GATHER_ROWS: u64 = 256
+
+/// The records that the policy about `rec` asks of besides those of this `page` themselves.
+priv fn gather_page<E>(here: Here, rec: temper_ir.RecordIr, page: [Stored], ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> temper_step.Linked fails { StoreError, E } {
+    // Most types ask of none, and their rows are not copied.
+    if here.app.looks_at(rec, temper_policy.needed_predicates(here.app, rec.name)).links.is_empty() { return temper_step.Linked.none() }
+    gather<E>(here, rec, [s.row.clone() for s in page], { q => ask(q)? })?
+}
+
+priv fn gather_one<E>(here: Here, rec: temper_ir.RecordIr, stored: Option<Stored>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> temper_step.Linked fails { StoreError, E } {
+    gather<E>(here, rec, if stored is .Some(s) { [s.row.clone()] } else { [] }, { q => ask(q)? })?
+}
+
+/// The same for these `rows`.
+priv fn gather<E>(here: Here, rec: temper_ir.RecordIr, rows: Vec<temper_ir.Row>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> temper_step.Linked fails { StoreError, E } {
+    let linked = temper_step.Linked.none()
+    gather_more<E>(here, mut linked, rec, rows, { q => ask(q)? })?
+    linked
+}
+
+/// `gather` into `linked`, which may have some of them.
+priv fn gather_more<E>(here: Here, mut linked: temper_step.Linked, rec: temper_ir.RecordIr, rows: Vec<temper_ir.Row>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
+    let asked = temper_policy.needed_predicates(here.app, rec.name)
+    if here.app.looks_at(rec, asked).links.is_empty() { return }
+    loop {
+        let missing: Vec<(str, str)> = []
+        for row in rows { linked.wants(here.app, rec.name, asked, row, mut missing) }
+        if missing.is_empty() { return }
+        for (record, ids) in by_type(missing) {
+            let of = here.record(record)?
+            let from: u64 = 0
+            while from < ids.len() {
+                let some = ids.slice(from, std.num.min(from + GATHER_ROWS, ids.len()))
+                from += some.len()
+                for id in some { linked.put(record, id, .None) }
+                for cells in ask(here.these(of, .Yes, some))? {
+                    let s = read_stored(of, cells)?
+                    linked.put(record, s.id, .Some(s.row))
+                }
+            }
+        }
+    }
+}
+
+/// The ids of each type, each once, with the types in one order.
+priv fn by_type(places: Vec<(str, str)>) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    let had = Set.new<str>()
+    for (record, id) in places {
+        if !had.insert("$record/$id") { continue }
+        match out.find_index({ o => o.0 == record }) {
+            .Some(i) => out[i].1.push(id.clone()),
+            .None => out.push((record.clone(), [id.clone()])),
+        }
+    }
+    out.sort_by_key { o => o.0.clone() }
+    out
+}
+
+// ---- Who reads a record, when another one changes
+
+/// A record that a transaction moved, as it was before, if it was there, and as it is now.
+priv struct Change { priv record: str, priv id: str, priv before: Option<temper_ir.Row>, priv after: temper_ir.Row }
+
+/// Records of the type `record` that are read by what another one says: those that come to it by the fields in `way`, each
+/// with the type it is of. The first field is the record's own.
+priv struct Under { priv record: str, priv way: Vec<(str, str)>, priv looks: Vec<str> }
+
+/// Everything whose reading may rest on a record of the type `of`, with the fields of that record it rests on.
+priv fn under(app: temper_ir.AppIr, of: str) -> Vec<Under> {
+    let out: Vec<Under> = []
+    for r in app.records {
+        let asked = temper_policy.read_predicates(app, r.name)
+        if !asked.is_empty() { climb(mut out, app, r.name, [], r, asked, of) }
+    }
+    out
+}
+
+priv fn climb(mut out: Vec<Under>, app: temper_ir.AppIr, record: str, way: Vec<(str, str)>, at: temper_ir.RecordIr, asked: Vec<str>, of: str) {
+    if way.len() == temper_ir.MAX_LINKS { return }
+    for link in app.looks_at(at, asked).links {
+        let .Some(next) = app.find_record(link.record) else { continue }
+        let on = way.clone()
+        on.push((at.name.clone(), link.field.clone()))
+        if link.record == of { out.push(Under { record: record.clone(), way: on.clone(), looks: app.looks_at(next, [link.asks.clone()]).fields }) }
+        climb(mut out, app, record, on, next, [link.asks.clone()], of)
+    }
+}
+
+/// Whether one of these fields, the status among them, holds something else after the change. All do for a new record.
+priv fn Change.touches(c: Change, rec: temper_ir.RecordIr, fields: Vec<str>) -> bool {
+    let .Some(was) = c.before else { return true }
+    fields.any({ f => if f == rec.status_field { was.status != c.after.status } else { !same_value(was, c.after, f) } })
+}
+
+/// Whether both rows hold the same in this field.
+priv fn same_value(a: temper_ir.Row, b: temper_ir.Row, field: str) -> bool {
+    match (a.get(field), b.get(field)) { (.Some(x), .Some(y)) => x == y, (.None, .None) => true, _ => false }
+}
+
+/// What a transaction has to number of one type: the records it moved, those of them that others may read now than
+/// before, and the records that are read by what a moved one says. `taken` is whether that one may have taken them from someone.
+priv struct Numbering { priv record: str, priv ids: Vec<str> = [], priv resorted: Vec<str> = [], priv under: Vec<(Vec<(str, str)>, str, bool)> = [] }
+
+priv fn numbering(here: Here, changes: Vec<Change>) -> Vec<Numbering> {
+    let all: Vec<Numbering> = []
+    let has_links = here.app.exprs.nodes_view().any({ n => n is .Holds { .. } })
+    for c in changes {
+        let .Some(rec) = here.app.find_record(c.record) else { continue }
+        let at = numbering_of(mut all, c.record)
+        if !all[at].ids.contains(c.id) { all[at].ids.push(c.id.clone()) }
+        let asked = temper_policy.read_predicates(here.app, c.record)
+        if c.before.is_some() && !asked.is_empty() && c.touches(rec, here.app.looks_at(rec, asked).fields) { all[at].resorted.push(c.id.clone()) }
+        if !has_links { continue }
+        for u in under(here.app, c.record) {
+            if !c.touches(rec, u.looks) { continue }
+            let i = numbering_of(mut all, u.record)
+            let one = (u.way.clone(), c.id.clone(), c.before.is_some())
+            if !all[i].under.contains(one) { all[i].under.push(one) }
+        }
+    }
+    all.sort_by_key { n => n.record.clone() }
+    all
+}
+
+priv fn numbering_of(mut all: Vec<Numbering>, record: str) -> u64 {
+    if all.find_index({ n => n.record == record }) is .Some(i) { return i }
+    all.push(Numbering { record: record.clone() })
+    all.len() - 1
+}
+
+/// ` WHERE` of the records that come to the record `id` by the fields of `way`.
+fn Here.write_way(here: Here, mut w: Writer, way: Vec<(str, str)>, id: str) fails { StoreError } {
+    w.push(" WHERE ")
+    for i in 0..way.len() {
+        let rec = here.record(way[i].0)?
+        let .Some(f) = rec.find_field(way[i].1) else { fail .Corrupt { what: "a link" } }
+        let last = i == way.len() - 1
+        if last {
+            w.push("${column(f.name, here.dialect)} = ")
+            w.bind(to_param(if f.ty is .TOpt(inner) { .VSome(id_as(id, inner)) } else { id_as(id, f.ty) }, f.ty))
+        } else {
+            w.push("${column(f.name, here.dialect)} IN (SELECT ${id_in(f, here.dialect)} FROM ${here.table(way[i + 1].0)} WHERE ")
+        }
+    }
+    for _ in 1..way.len() { w.push(")") }
+}
+
+priv fn id_as(id: str, ty: temper_ir.FieldType) -> temper_ir.Value { if ty is .TStr { .VStr(id.clone()) } else { .VId(id.clone()) } }
+
+/// The ids of some table, as a link's column has them: one that may be missing is kept as JSON. The column itself stands bare on
+/// the other side of a comparison, so its index counts.
+priv fn id_in(f: temper_ir.FieldDecl, dialect: Dialect) -> str {
+    if !(f.ty is .TOpt(_)) { return "\"id\"" }
+    match dialect { .Sqlite => "json_quote(\"id\")", .Postgres => "to_jsonb(\"id\")" }
+}
+
+// ---- Who could read a record before
+
+/// How far back a record's past is looked at, in moves.
+priv const PAST_MOVES: u64 = 16
+
+/// What records held at the places of the log that were looked at, each with those oldest first.
+priv struct Pasts { priv of: Map<str, Vec<(i64, temper_ir.Row)>> }
+
+/// Which of the records `ids`, that none of `readers` may read together now, they could read some moves ago. Only of these
+/// is a reader told that they are gone.
+priv fn could_read<E>(here: Here, rec: temper_ir.RecordIr, ids: Vec<str>, readers: Vec<temper_ir.Ctx>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<str> fails { StoreError, E } {
+    if ids.is_empty() { return [] }
+    let asked = temper_policy.read_predicates(here.app, rec.name)
+    let steps = read_renames<E>(here, { q => ask(q)? })?
+    let pasts = Pasts { of: Map.new<str, Vec<(i64, temper_ir.Row)>>() }
+    let missing: Vec<(str, str)> = [(rec.name.clone(), id.clone()) for id in ids]
+    while !missing.is_empty() {
+        for (record, some) in by_type(missing) {
+            for id in some { pasts.of.insert("$record/$id", []) }
+            let of = here.record(record)?
+            let w = Writer { dialect: here.dialect }
+            w.push("SELECT \"record_id\", \"to_status\", \"row\", ${if here.dialect is .Sqlite { "e.rowid" } else { "e.\"place\"" }} FROM ")
+            w.wanted(["record", "id"], [[.Text(record.clone()), .Text(id.clone())] for id in some])
+            w.push(" JOIN ${here.table(record)} r ON r.\"id\" = \"wanted.id\" JOIN ${here.table("__events")} e ON e.\"record\" = \"wanted.record\" AND e.\"record_id\" = r.\"id\" AND e.\"seq\" > r.\"event_seq\" - $PAST_MOVES ORDER BY e.\"record_id\", e.\"seq\"")
+            for c in ask(w.done())? {
+                let place = cell_int(c, 3)?
+                let row = past_row(of, cell_text(c, 1)?, cell_text(c, 2)?, steps, place)?
+                let key = "$record/${cell_text(c, 0)?}"
+                let moves = pasts.of.get(key) ?? []
+                moves.push((place, row))
+                pasts.of.insert(key, moves)
+            }
+        }
+        missing = []
+        for id in ids { let _ = pasts.places(here.app, rec.name, id, temper_policy.needed_predicates(here.app, rec.name), mut missing, 0) }
+    }
+    let out: Vec<str> = []
+    for id in ids {
+        let places = pasts.places(here.app, rec.name, id, asked, mut missing, 0)
+        places.sort_by { a, b => b.cmp(a) }
+        places.dedup()
+        for place in places {
+            let .Some(row) = pasts.at(rec.name, id, place) else { break }
+            let linked = temper_step.Linked.none()
+            pasts.fill(mut linked, here.app, rec.name, temper_policy.needed_predicates(here.app, rec.name), row, place, 0)
+            if !readable_by(here.app, rec, id, row, readers, linked).is_empty() { out.push(id.clone()); break }
+        }
+    }
+    out
+}
+
+/// What the record held once everything up to `place` in the log was done.
+fn Pasts.at(p: Pasts, record: str, id: str, place: i64) -> Option<temper_ir.Row> {
+    let found: Option<temper_ir.Row> = .None
+    for (when, row) in p.of.get_view("$record/$id")? { if when <= place { found = .Some(row.clone()) } }
+    found
+}
+
+/// Where in the log something changed that these predicates of the record look at. Records that were not looked up go
+/// into `missing`.
+fn Pasts.places(p: Pasts, app: temper_ir.AppIr, record: str, id: str, asked: Vec<str>, mut missing: Vec<(str, str)>, links: u64) -> Vec<i64> {
+    let .Some(moves) = p.of.get_view("$record/$id") else {
+        if !missing.contains((record.clone(), id.clone())) { missing.push((record.clone(), id.clone())) }
+        return []
+    }
+    let out: Vec<i64> = [m.0 for m in moves]
+    let .Some(rec) = app.find_record(record) else { return out }
+    if links == temper_ir.MAX_LINKS { return out }
+    for link in app.looks_at(rec, asked).links {
+        let named: Vec<str> = []
+        for (_, row) in moves {
+            if row.get(link.field) is .Some(v) && v.link_target() is .Some(other) && !named.contains(other) { named.push(other) }
+        }
+        for other in named { out.append_copy(p.places(app, link.record, other, [link.asks.clone()], mut missing, links + 1)) }
+    }
+    out
+}
+
+/// Put what the predicates ask about into `linked`, as it was at `place`.
+fn Pasts.fill(p: Pasts, mut linked: temper_step.Linked, app: temper_ir.AppIr, record: str, asked: Vec<str>, row: temper_ir.Row, place: i64, links: u64) {
+    let .Some(rec) = app.find_record(record) else { return }
+    if links == temper_ir.MAX_LINKS { return }
+    for link in app.looks_at(rec, asked).links {
+        let .Some(v) = row.get(link.field) else { continue }
+        let .Some(other) = v.link_target() else { continue }
+        let there = p.at(link.record, other, place)
+        linked.put(link.record, other, there)
+        if there is .Some(r) { p.fill(mut linked, app, link.record, [link.asks.clone()], r, place, links + 1) }
+    }
+}

@@ -123,6 +123,14 @@ priv fn indexed(r: temper_ir.RecordIr) -> Vec<str> {
     names
 }
 
+/// Those that have an index: they, and the fields that some predicate of the record follows to another one. By these a record
+/// that changes finds the ones under it.
+priv fn indexes(app: temper_ir.AppIr, r: temper_ir.RecordIr) -> Vec<str> {
+    let names = indexed(r)
+    for link in app.looks_at(r, [p.name.clone() for p in r.predicates]).links { if !names.contains(link.field) { names.push(link.field.clone()) } }
+    names
+}
+
 // ---- Types
 
 /// How a column holds a field.
@@ -208,15 +216,15 @@ priv fn drop_named_index(space: str, called: str, dialect: Dialect) -> str {
     "DROP INDEX IF EXISTS ${if dialect is .Postgres { "${schema_name(space)}.$name" } else { name }}"
 }
 
-priv fn create_record(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
+priv fn create_record(space: str, app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
     let made: Vec<str> = [create_table(space, r, dialect)]
-    made.append_move(create_indexes(space, r, dialect))
+    made.append_move(create_indexes(space, app, r, dialect))
     made
 }
 
-priv fn create_indexes(space: str, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
+priv fn create_indexes(space: str, app: temper_ir.AppIr, r: temper_ir.RecordIr, dialect: Dialect) -> Vec<str> {
     let made: Vec<str> = []
-    for field in indexed(r) { made.push(create_index(space, r, field, dialect)) }
+    for field in indexes(app, r) { made.push(create_index(space, r, field, dialect)) }
     for cols in r.unique_keys { made.push(create_unique_index(space, r, cols, dialect)) }
     made.push("CREATE INDEX IF NOT EXISTS ${quoted("${r.name}.updated.id", dialect)} ON ${table_name(space, r.name, dialect)} (\"updated\", \"id\")")
     made
@@ -248,7 +256,7 @@ priv fn own_table(space: str, name: str, columns: Vec<(str, Own)>, key: str, dia
 }
 
 /// Which tables `create_own` makes. A database that was made with others gets the ones it lacks when it is opened.
-priv const OWN_TABLES: str = "4"
+priv const OWN_TABLES: str = "5"
 
 /// The tables every automaton has.
 priv fn create_own(space: str, dialect: Dialect) -> Vec<str> {
@@ -288,6 +296,9 @@ priv fn create_own(space: str, dialect: Dialect) -> Vec<str> {
         own_table(space, "__sets", [("record", .Text), ("position", .Whole)], "\"record\"", dialect),
         own_table(space, "__changes", [("record", .Text), ("record_id", .Text), ("position", .Whole)], of_record, dialect),
         "CREATE INDEX IF NOT EXISTS \"__changes.position\" ON ${table_name(space, "__changes", dialect)} (\"record\", \"position\")",
+        // The number of the last change that may have changed who reads the record.
+        own_table(space, "__shown", [("record", .Text), ("record_id", .Text), ("position", .Whole)], of_record, dialect),
+        "CREATE INDEX IF NOT EXISTS \"__shown.position\" ON ${table_name(space, "__shown", dialect)} (\"record\", \"position\")",
         own_table(space, "__grants", [
             ("id", .Text), ("subject", .Text), ("issuer", .Text), ("kind", .Text), ("value", .Text), ("expiry_ms", .MaybeWhole), ("granted_by", .Text), ("created_at", .Whole),
         ], "\"id\"", dialect),
@@ -307,7 +318,7 @@ pub fn schema_ddl(app: temper_ir.AppIr, dialect: Dialect, space: str) -> Vec<str
     check_app(app, dialect)?
     let made: Vec<str> = []
     if dialect is .Postgres { made.push("CREATE SCHEMA IF NOT EXISTS ${schema_name(space)}") }
-    for r in app.records { made.append_move(create_record(space, r, dialect)) }
+    for r in app.records { made.append_move(create_record(space, app, r, dialect)) }
     made.append_move(create_own(space, dialect))
     made
 }
@@ -326,17 +337,16 @@ pub fn evolve_ddl(old_app: temper_ir.AppIr, new_app: temper_ir.AppIr, dialect: D
     let made = rename_ddl(old_app, carried, new_app.renames, dialect, space)
     for now in new_app.records {
         match carried.find_record(now.name) {
-            .Some(was) => made.append_move(evolve_record(new_app, was, now, dialect, space)?),
-            .None => made.append_move(create_record(space, now, dialect)),
+            .Some(was) => made.append_move(evolve_record(new_app, was, indexes(carried, was), now, dialect, space)?),
+            .None => made.append_move(create_record(space, new_app, now, dialect)),
         }
     }
     made
 }
 
-priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper_ir.RecordIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
+priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, had: Vec<str>, now: temper_ir.RecordIr, dialect: Dialect, space: str) -> Vec<str> fails { SchemaError } {
     let made: Vec<str> = []
     let place = table_name(space, now.name, dialect)
-    let had = indexed(was)
     // Names are given up before they are taken again.
     for f in was.fields {
         if now.find_field(f.name).is_some() { continue }
@@ -360,7 +370,7 @@ priv fn evolve_record(app: temper_ir.AppIr, was: temper_ir.RecordIr, now: temper
         }
         made.push(line)
     }
-    for field in indexed(now) {
+    for field in indexes(app, now) {
         let kept = had.contains(field) && (was.find_field(field).is_some() || field == was.status_field && field == now.status_field)
         if !kept { made.push(create_index(space, now, field, dialect)) }
     }

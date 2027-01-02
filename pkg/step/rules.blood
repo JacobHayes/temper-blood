@@ -11,25 +11,27 @@ pub fn eval_predicate(
     pred_name: str,
     row: temper_ir.Row,
     ctx: temper_ir.Ctx,
+    linked: Linked = Linked.none(),
 ) -> Result<bool, EvalError> {
     try {
         let record = known_record(app, record_name)?
         let .Some(p) = record.find_predicate(pred_name) else { fail EvalError.UnknownPredicate("$pred_name") }
-        eval_bool(app.exprs, p.expr, EvalEnv { row: .Some(row), inputs: [], ctx: .Some(ctx) }, mut new_memo())?
+        eval_bool(app.exprs, p.expr, EvalEnv { row: .Some(row), inputs: [], ctx: .Some(ctx), linked: .Some(linked), app: .Some(app) }, mut new_memo())?
     }
 }
 
 /// Those of the record type's predicates `wanted` that hold, in that order. One that has no value
-/// fails them all, so a `Forbid` that rests on it is never lost.
+/// fails them all, so a `Forbid` that rests on it is never lost. `linked` has the records that they ask about besides.
 pub fn holding_predicates(
     app: temper_ir.AppIr,
     record_name: str,
     wanted: [str],
     row: temper_ir.Row,
     ctx: temper_ir.Ctx,
+    linked: Linked = Linked.none(),
 ) -> Result<Vec<str>, EvalError> {
     try {
-        let env = EvalEnv { row: .Some(row), inputs: [], ctx: .Some(ctx) }
+        let env = EvalEnv { row: .Some(row), inputs: [], ctx: .Some(ctx), linked: .Some(linked), app: .Some(app) }
         let names: Vec<str> = []
         let memo = new_memo()
         let record = known_record(app, record_name)?

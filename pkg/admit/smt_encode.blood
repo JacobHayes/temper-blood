@@ -908,6 +908,7 @@ priv fn encode_node(
             }
         },
         .IntRange { .. } => fail .Unsupported("a range"),
+        .Holds { .. } => fail .Unsupported("another record"),
     }
 }
 

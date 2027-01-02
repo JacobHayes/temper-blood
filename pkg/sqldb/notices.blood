@@ -119,7 +119,7 @@ priv fn run_claim_notices<E>(here: Here, now_ms: i64, hold_ms: i64, ask: |SqlQue
             taken.push(" WHERE \"id\" = ")
             taken.bind(.Text(hook.id.clone()))
             let _ = ask(taken.done())?
-            out.push(Notice { hook: hook.clone(), about: read_happened(here, read_renames<E>(here, { q => ask(q)? })?, found[0])?, tries: cell_int(n, 3)?.to_u64(), since_ms: cell_int(n, 4)?, claimed_ms: now_ms })
+            out.push(Notice { hook: hook.clone(), about: read_happened<E>(here, read_renames<E>(here, { q => ask(q)? })?, found[0], { q => ask(q)? })?, tries: cell_int(n, 3)?.to_u64(), since_ms: cell_int(n, 4)?, claimed_ms: now_ms })
         }
     }
     out

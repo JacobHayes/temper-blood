@@ -108,9 +108,9 @@ pub struct Agenda { pub timers: Vec<Timer>, pub kinds: Vec<EffectKind>, pub noti
 @derive(Eq, Show)
 pub struct Worked { pub made: bool, pub notes: Vec<str> }
 
-/// A move that was made, and the record as it left it.
+/// A move that was made, and the record as it left it. `linked` has the records, as they are now, that its policy asks about.
 @derive(Eq, Show)
-pub struct Happened { pub record: str, pub id: str, pub seq: u64, pub move_name: str, pub now_ms: i64, pub row: temper_ir.Row }
+pub struct Happened { pub record: str, pub id: str, pub seq: u64, pub move_name: str, pub now_ms: i64, pub row: temper_ir.Row, pub linked: temper_step.Linked = temper_step.Linked.none() }
 
 // ---- Looking
 
@@ -149,10 +149,10 @@ priv fn run_waiting<E>(here: Here, record: str, id: str, ask: |SqlQuery| -> Vec<
 fn Here.happened_columns(here: Here) -> str { "\"record\", \"record_id\", \"seq\", \"move_name\", \"now_ms\", \"to_status\", \"row\", ${here.place()}" }
 
 /// The move in a row of `Here.happened_columns`.
-priv fn read_happened(here: Here, steps: Vec<RenamedAt>, c: Vec<SqlParam>) -> Happened fails { StoreError } {
+priv fn read_happened<E>(here: Here, steps: Vec<RenamedAt>, c: Vec<SqlParam>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Happened fails { StoreError, E } {
     let rec = here.record(cell_text(c, 0)?)?
     let row = past_row(rec, cell_text(c, 5)?, cell_text(c, 6)?, steps, cell_int(c, 7)?)?
-    Happened { record: rec.name.clone(), id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), move_name: cell_text(c, 3)?, now_ms: cell_int(c, 4)?, row }
+    Happened { record: rec.name.clone(), id: cell_text(c, 1)?, seq: cell_int(c, 2)?.to_u64(), move_name: cell_text(c, 3)?, now_ms: cell_int(c, 4)?, linked: gather<E>(here, rec, [row.clone()], { q => ask(q)? })?, row }
 }
 
 /// The moves made at `since_ms` or later, in the order of their times.
@@ -164,7 +164,7 @@ priv fn run_moves<E>(here: Here, since_ms: i64, ask: |SqlQuery| -> Vec<Vec<SqlPa
     w.push(" AND \"record\" <> '$APP_RECORD' ORDER BY \"now_ms\" ASC, \"record\" ASC, \"record_id\" ASC, \"seq\" ASC")
     let steps = read_renames<E>(here, { q => ask(q)? })?
     let out: Vec<Happened> = []
-    for c in ask(w.done())? { out.push(read_happened(here, steps, c)?) }
+    for c in ask(w.done())? { out.push(read_happened<E>(here, steps, c, { q => ask(q)? })?) }
     out
 }
 

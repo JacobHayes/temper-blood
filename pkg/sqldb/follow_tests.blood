@@ -1,0 +1,309 @@
+/// A policy that asks something of the record that a field names, wherever a policy is asked. The story runs on a SQLite
+/// file and on a real Postgres if there is one.
+namespace temper_sqldb
+
+/// A topic is read by the people on it, a page by whoever reads its topic, and a remark by whoever reads its page.
+priv const COURSE: str = r##"
+@temper.automaton("course", roles: ["owner", "guest"])
+@temper.policy_stmt("permit role(\"owner\") on Topic read *")
+@temper.policy_stmt("permit role(\"owner\") on Topic move [start, share, retitle]")
+@temper.policy_stmt("permit role(\"guest\") on Topic read [title] when may_see")
+@temper.policy_stmt("permit role(\"owner\") on Page read *")
+@temper.policy_stmt("permit role(\"owner\") on Page move [add, file, mark]")
+@temper.policy_stmt("permit role(\"guest\") on Page read * when holds(self.topic, may_see)")
+@temper.policy_stmt("permit role(\"guest\") on Page move [add, file, mark] when holds(self.topic, may_see)")
+@temper.policy_stmt("permit role(\"owner\") on Remark read *")
+@temper.policy_stmt("permit role(\"guest\") on Remark read * when reads_page")
+@temper.policy_stmt("permit role(\"guest\") on Remark move [say] when reads_page")
+@temper.policy_stmt("forbid role(\"guest\") on Remark move [say] when on_closed")
+
+pub enum TopicStatus { Open, Closed }
+
+@derive(temper.Entity)
+pub struct Topic { pub status: TopicStatus, pub title: str, pub people: Set<User> }
+
+@derive(temper.Transitions)
+impl Topic {
+    @temper.predicate
+    pub fn may_see(self, ctx: temper.Context) -> bool {
+        match ctx.acting_for() { Some(u) => self.people.contains(u), None => false }
+    }
+    @temper.predicate
+    pub fn is_closed(self) -> bool { self.status == TopicStatus.Closed }
+    pub fn start(title: str) -> Topic { Topic { status: TopicStatus.Open, title, people: Set() } }
+    @temper.action
+    pub fn share(mut self, people: Set<User>) { self.people = people }
+    @temper.action
+    pub fn retitle(mut self, title: str) { self.title = title }
+    @temper.action
+    @temper.permit("role(\"owner\")")
+    pub fn close(mut self) { self.status = TopicStatus.Closed }
+}
+
+pub enum PageStatus { Kept }
+
+@derive(temper.Entity)
+pub struct Page { pub status: PageStatus, pub topic: Option<temper.Id<Topic>>, pub text: str }
+
+@derive(temper.Transitions)
+impl Page {
+    pub fn add(topic: Option<temper.Id<Topic>>, text: str) -> Page {
+        if text == "" { fail "A page says something." }
+        Page { status: PageStatus.Kept, topic, text }
+    }
+    @temper.action
+    pub fn file(mut self, topic: Option<temper.Id<Topic>>) { self.topic = topic }
+    @temper.action
+    pub fn mark(mut self) { self.text = "marked" }
+}
+
+pub enum RemarkStatus { Said }
+
+@derive(temper.Entity)
+pub struct Remark { pub status: RemarkStatus, pub page: str, pub text: str }
+
+@derive(temper.Transitions)
+impl Remark {
+    @temper.predicate
+    pub fn reads_page(self, ctx: temper.Context) -> bool { holds(temper.id(Page, self.page), on_shared) }
+    @temper.predicate
+    pub fn on_closed(self, ctx: temper.Context) -> bool { holds(temper.id(Page, self.page), is_done) }
+    pub fn say(page: str, text: str) -> Remark { Remark { status: RemarkStatus.Said, page, text } }
+}
+impl Page {
+    @temper.predicate
+    pub fn on_shared(self, ctx: temper.Context) -> bool { holds(self.topic, may_see) }
+    @temper.predicate
+    pub fn is_done(self) -> bool { holds(self.topic, is_closed) }
+}
+"##
+
+priv enum Turn {
+    Make { record: str, id: str, called: str, inputs: Vec<temper_ir.FieldVal>, by: str },
+    Read { record: str, id: str, by: str },
+    List { record: str, filter: str, by: str },
+    Changes { record: str, after: u64, by: str },
+    Find { record: str, word: str, by: str },
+    Past { record: str, id: str, by: str },
+    Judge { record: str, id: str, called: str, inputs: Vec<temper_ir.FieldVal>, by: str },
+}
+
+priv fn caller_of(by: str) -> temper_ir.Ctx { person(by, 5, [if by == "mira" { "owner" } else { "guest" }]) }
+
+priv fn list_word(got: Result<ListPage, StoreError>) -> str { match got { .Ok(p) => "${ids(p)} of ${p.count}", .Err(why) => trouble_word(why) } }
+
+priv fn found_word(got: Result<Found, StoreError>) -> str { match got { .Ok(f) => std.text.join([h.id.clone() for h in f.hits], " "), .Err(why) => trouble_word(why) } }
+
+priv fn course_in_file(mut s: SqliteAppStore, t: Turn) -> str needs { std.sys.Fs } {
+    match t {
+        .Make { record, id, called, inputs, by } => made_word(try s.apply_move(record, id, called, inputs, caller_of(by), .None)),
+        .Read { record, id, by } => read_word(try s.read_record(record, id, caller_of(by))),
+        .List { record, filter, by } => list_word(try s.list_records(record, filter, "id asc", 2, .None, caller_of(by))),
+        .Changes { record, after, by } => changes_word(try s.changes(record, .Some(after), 0, 9, caller_of(by))),
+        .Find { record, word, by } => found_word(try s.search(record, [word.clone()], 9, caller_of(by))),
+        .Past { record, id, by } => past_word(try s.read_history(record, id, 9, caller_of(by))),
+        .Judge { record, id, called, inputs, by } => judged_word(try s.judge([Trial { record: record.clone(), id: id.clone(), move_name: called.clone(), inputs: .Some(inputs.clone()) }], caller_of(by))),
+    }
+}
+
+priv fn course_on_server(mut s: PgAppStore, t: Turn) -> str needs { std.sys.Net, std.sys.Poll } {
+    match t {
+        .Make { record, id, called, inputs, by } => made_word(try s.apply_move(record, id, called, inputs, caller_of(by), .None)),
+        .Read { record, id, by } => read_word(try s.read_record(record, id, caller_of(by))),
+        .List { record, filter, by } => list_word(try s.list_records(record, filter, "id asc", 2, .None, caller_of(by))),
+        .Changes { record, after, by } => changes_word(try s.changes(record, .Some(after), 0, 9, caller_of(by))),
+        .Find { record, word, by } => found_word(try s.search(record, [word.clone()], 9, caller_of(by))),
+        .Past { record, id, by } => past_word(try s.read_history(record, id, 9, caller_of(by))),
+        .Judge { record, id, called, inputs, by } => judged_word(try s.judge([Trial { record: record.clone(), id: id.clone(), move_name: called.clone(), inputs: .Some(inputs.clone()) }], caller_of(by))),
+    }
+}
+
+priv fn making(record: str, id: str, called: str, inputs: Vec<temper_ir.FieldVal>, by: str) -> Turn { .Make { record: record.clone(), id: id.clone(), called: called.clone(), inputs: inputs.clone(), by: by.clone() } }
+
+priv fn page_of(topic: str, text: str) -> Vec<temper_ir.FieldVal> { [into(topic), words_in("text", text)] }
+
+priv fn into(topic: str) -> temper_ir.FieldVal { input("topic", if topic.is_empty() { .VNone } else { .VSome(.VId(topic.clone())) }) }
+
+priv fn shown_to(people: Vec<str>) -> Vec<temper_ir.FieldVal> { [input("people", temper_ir.Value.set([.VUser(p.clone()) for p in people]))] }
+
+priv fn remark(page: str) -> Vec<temper_ir.FieldVal> { [words_in("page", page), words_in("text", "well")] }
+
+priv const ODD: str = "a \"q\" \\ \u{8}\u{c}\n\u{1}/\u{7f} é, \u{1F41F}"
+
+/// What is done in the course, and what comes of each turn. Ada is let into the topic `reefs`, and taken off it again.
+priv fn course_turns() -> Vec<(Turn, str)> {
+    [
+        (making("Topic", "reefs", "start", [words_in("title", "Reefs")], "mira"), "ok 1"),
+        (making("Topic", "wrecks", "start", [words_in("title", "Wrecks")], "mira"), "ok 1"),
+        (making("Page", "p1", "add", page_of("reefs", "coral"), "mira"), "ok 1"),
+        (making("Page", "p2", "add", page_of("wrecks", "coral"), "mira"), "ok 1"),
+        (making("Page", "p3", "add", page_of("", "coral"), "mira"), "ok 1"),
+        // A page may name a topic that is not there, and nothing holds of that.
+        (making("Page", "p4", "add", page_of("nowhere", "coral"), "mira"), "ok 1"),
+        // Nobody else reads any of them yet.
+        (.Read { record: "Page", id: "p1", by: "ada" }, "PolicyDenied "),
+        (.List { record: "Page", filter: "", by: "ada" }, " of 0"),
+        (.Changes { record: "Page", after: 0, by: "ada" }, " after 0 seen 4"),
+        // Nor can they put one into a topic they may not see, or say anything there.
+        (making("Page", "a1", "add", page_of("reefs", "mine"), "ada"), "PolicyDenied add"),
+        (making("Page", "a1", "add", page_of("nowhere", "mine"), "ada"), "PolicyDenied add"),
+        (making("Page", "a1", "add", page_of("", "mine"), "ada"), "PolicyDenied add"),
+        (.Judge { record: "Page", id: "a1", called: "add", inputs: page_of("reefs", "mine"), by: "ada" }, "0 PolicyDenied"),
+        (making("Remark", "r0", "say", remark("p1"), "ada"), "PolicyDenied say"),
+
+        // The topic is shared. Its page comes to her, though nobody touched the page.
+        (making("Topic", "reefs", "share", shown_to(["ada", "bo"]), "mira"), "ok 2"),
+        (.Changes { record: "Page", after: 0, by: "ada" }, "p1@1 after 5 seen 5"),
+        (.Read { record: "Page", id: "p1", by: "ada" }, "Kept {\"topic\":\"reefs\",\"text\":\"coral\"}"),
+        (.Read { record: "Page", id: "p2", by: "ada" }, "PolicyDenied "),
+        (.List { record: "Page", filter: "", by: "ada" }, "p1 of 1"),
+        (.List { record: "Page", filter: "text eq 'coral'", by: "mira" }, "p1 p2 of 4"),
+        (.Find { record: "Page", word: "coral", by: "ada" }, "p1"),
+        (.Past { record: "Page", id: "p1", by: "ada" }, "true add"),
+        (.List { record: "Topic", filter: "", by: "ada" }, "reefs of 1"),
+        // She may add to it, and to no other.
+        (.Judge { record: "Page", id: "a1", called: "add", inputs: page_of("reefs", "mine"), by: "ada" }, "0 yes"),
+        (making("Page", "a1", "add", page_of("reefs", "mine"), "ada"), "ok 1"),
+        (making("Page", "a2", "add", page_of("wrecks", "mine"), "ada"), "PolicyDenied add"),
+        (making("Page", "a2", "add", page_of("reefs", ""), "ada"), "GuardRefused add"),
+        (making("Page", "a1", "mark", [], "ada"), "ok 2"),
+        // Nor can one be moved to where she may not see, and out of every topic it can.
+        (making("Page", "a1", "file", [into("wrecks")], "ada"), "PolicyDenied file"),
+        (making("Page", "a1", "file", [into("reefs")], "ada"), "ok 3"),
+        (making("Page", "a1", "file", [into("")], "ada"), "ok 4"),
+        (.Read { record: "Page", id: "a1", by: "ada" }, "PolicyDenied "),
+        // Two links away: a remark on a page of a topic.
+        (making("Remark", "r1", "say", remark("p1"), "ada"), "ok 1"),
+        (making("Remark", "r2", "say", remark("p2"), "ada"), "PolicyDenied say"),
+        (.List { record: "Remark", filter: "", by: "bo" }, "r1 of 1"),
+        (.List { record: "Remark", filter: "", by: "cy" }, " of 0"),
+        (.Changes { record: "Remark", after: 0, by: "bo" }, "r1@1 after 1 seen 1"),
+
+        // A change of the topic that says nothing about who reads leaves the pages alone.
+        (making("Topic", "reefs", "retitle", [words_in("title", "Reefs!")], "mira"), "ok 3"),
+        (.Changes { record: "Page", after: 9, by: "mira" }, " after 9 seen 9"),
+        // Ada is taken off it. She is told what is gone, and someone who never read it is not told that there was anything.
+        (making("Topic", "reefs", "share", shown_to(["bo"]), "mira"), "ok 4"),
+        (.Read { record: "Page", id: "p1", by: "ada" }, "PolicyDenied "),
+        (.List { record: "Page", filter: "", by: "ada" }, " of 0"),
+        (.Find { record: "Page", word: "coral", by: "ada" }, ""),
+        (.Changes { record: "Page", after: 9, by: "ada" }, " gone p1 after 10 seen 10"),
+        (.Changes { record: "Page", after: 9, by: "cy" }, " after 9 seen 10"),
+        (.Changes { record: "Page", after: 9, by: "bo" }, "p1@1 after 10 seen 10"),
+        (.Changes { record: "Remark", after: 1, by: "ada" }, " gone r1 after 2 seen 2"),
+        (.Changes { record: "Remark", after: 1, by: "cy" }, " after 1 seen 2"),
+        (.Changes { record: "Remark", after: 1, by: "bo" }, "r1@1 after 2 seen 2"),
+        (making("Page", "p1", "mark", [], "ada"), "PolicyDenied mark"),
+        // A page that is filed elsewhere is gone for who reads only where it was.
+        (making("Page", "p1", "file", [into("wrecks")], "mira"), "ok 2"),
+        (.Changes { record: "Page", after: 10, by: "bo" }, " gone p1 after 11 seen 11"),
+        (.Changes { record: "Remark", after: 2, by: "bo" }, " gone r1 after 3 seen 3"),
+        (making("Page", "p1", "file", [into("reefs")], "mira"), "ok 3"),
+        (.Changes { record: "Remark", after: 3, by: "bo" }, "r1@1 after 4 seen 4"),
+        // What is forbidden by what another record says is forbidden for a record that is being made, too.
+        (making("Topic", "reefs", "close", [], "mira"), "ok 5"),
+        (making("Remark", "r3", "say", remark("p1"), "bo"), "PolicyDenied say"),
+        (.Read { record: "Page", id: "p1", by: "bo" }, "Kept {\"topic\":\"reefs\",\"text\":\"coral\"}"),
+        // An id may be any text, and a list finds it as a read does.
+        (making("Topic", ODD, "start", [words_in("title", "Odd")], "mira"), "ok 1"),
+        (making("Topic", ODD, "share", shown_to(["cy"]), "mira"), "ok 2"),
+        (making("Page", "odd", "add", page_of(ODD, "x"), "cy"), "ok 1"),
+        (.List { record: "Page", filter: "", by: "cy" }, "odd of 1"),
+        (making("Topic", ODD, "share", shown_to([]), "mira"), "ok 3"),
+        (.Changes { record: "Page", after: 13, by: "cy" }, " gone odd after 14 seen 14"),
+    ]
+}
+
+test "what a policy asks of another record counts wherever a policy is asked, and goes with that record" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let app = parsed(COURSE)
+        assert temper_policy.check_policy(app) == []
+        let s = SqliteAppStore.open(dir.path(), app)?
+        defer s.close()
+        for (turn, want) in course_turns() {
+            let said = course_in_file(mut s, turn)
+            if said != want { std.test.fail_msg("$said, and not $want: ${turn_word(turn)}") }
+        }
+        // The database does all of it by itself.
+        assert temper_policy.compile_read_where(app, "Remark", caller_of("bo")).exact
+    }
+}
+
+priv fn turn_word(t: Turn) -> str {
+    match t {
+        .Make { record, id, called, by, .. } => "$by $record $id $called",
+        .Read { record, id, by } => "$by reads $record $id",
+        .List { record, by, .. } => "$by lists $record",
+        .Changes { record, after, by } => "$by follows $record after $after",
+        .Find { record, by, .. } => "$by looks in $record",
+        .Past { record, id, by } => "$by asks for the past of $record $id",
+        .Judge { record, id, called, by, .. } => "$by could $record $id $called",
+    }
+}
+
+test "someone who waits for a type is woken when what they may read of it comes or goes with another record" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let app = parsed(COURSE)
+        let s = SqliteAppStore.open(dir.path(), app)?
+        defer s.close()
+        for (turn, _) in course_turns().slice(0, 6) { let _ = course_in_file(mut s, turn) }
+        let stood = s.stir(Marks.none(), 5)?.marks
+        assert course_in_file(mut s, making("Topic", "reefs", "share", shown_to(["ada"]), "mira")) == "ok 2"
+        let came = s.stir(stood, 5)?
+        assert came.concerns(app, "Page", stood.of("Page"), caller_of("ada"))
+        assert came.touched("Page", "p1") && !came.touched("Page", "p2")
+        assert course_in_file(mut s, making("Topic", "reefs", "share", shown_to([]), "mira")) == "ok 3"
+        let went = s.stir(came.marks, 5)?
+        assert went.concerns(app, "Page", came.marks.of("Page"), caller_of("ada"))
+    }
+}
+
+test "the same on a real Postgres" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let .Some(config) = real_postgres() else { assert std.sys.Env.var("TEMPER_PG_URL").is_none(); return }
+        clear(config, "course")?
+        {
+            let s = dial(config, parsed(COURSE))?
+            defer s.close()
+            for (turn, want) in course_turns() {
+                let said = course_on_server(mut s, turn)
+                if said != want { std.test.fail_msg("$said, and not $want: ${turn_word(turn)}") }
+            }
+        }
+        clear(config, "course")?
+    }
+}
+
+/// The course with more predicates of a topic and of a page, and what is said of its policy then. Each is its name, the type
+/// of record it follows a field to, and what it asks there.
+priv fn troubles_with(topic: Vec<(str, str, str)>, page: Vec<(str, str, str)>) -> Vec<str> needs { std.test.Asserts } {
+    let of_topic = std.text.join([asks_on(a, "title") for a in topic], "")
+    let of_page = std.text.join([asks_on(a, "text") for a in page], "")
+    let (closed, shared) = ("    @temper.predicate\n    pub fn is_closed", "    @temper.predicate\n    pub fn on_shared")
+    match temper_parse.parse_spec(COURSE.replace(closed, "$of_topic$closed").replace(shared, "$of_page$shared"), 1) {
+        .Ok(app) => {
+            let out: Vec<str> = []
+            for i in temper_policy.check_policy(app) { if !out.contains(i.code) { out.push(i.code.clone()) } }
+            out
+        },
+        .Err(why) => { std.test.fail_msg(why.message); [] },
+    }
+}
+
+priv fn asks_on(a: (str, str, str), field: str) -> str { "    @temper.predicate\n    pub fn ${a.0}(self, ctx: temper.Context) -> bool { holds(temper.id(${a.1}, self.$field), ${a.2}) }\n" }
+
+test "what a policy follows is of this automaton, comes to an end, and is not too long" {
+    assert troubles_with([], []) == []
+    assert troubles_with([("t1", "Shelf", "may_see")], []) == ["UnknownRecord"]
+    assert troubles_with([("t1", "Page", "may_hear")], []) == ["UnknownPredicate"]
+    assert troubles_with([("t1", "Page", "p1")], [("p1", "Topic", "t1")]) == ["LinkCycle"]
+    assert troubles_with([("t1", "Topic", "t1")], []) == ["LinkCycle"]
+    // Four are as many as it follows.
+    let pages: Vec<(str, str, str)> = [("p1", "Topic", "t2"), ("p2", "Topic", "may_see")]
+    assert troubles_with([("t1", "Page", "p1"), ("t2", "Page", "p2")], pages) == []
+    assert troubles_with([("t0", "Topic", "t1"), ("t1", "Page", "p1"), ("t2", "Page", "p2")], pages) == ["LinkDepth"]
+}

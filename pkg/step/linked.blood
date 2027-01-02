@@ -1,0 +1,55 @@
+/// Records that predicates ask about besides their own.
+///
+/// A predicate never looks a record up. Whoever asks it does so before: `wants` says which records are still missing for
+/// some row, and they are `put` here until it says none. Each turn goes one link further, so there are `MAX_LINKS` at most.
+namespace temper_step
+
+/// The records that were looked up, as type and id, each with what it holds if it is there.
+@derive(Eq, Show)
+pub struct Linked { priv rows: Map<str, Option<temper_ir.Row>> }
+
+pub fn Linked.none() -> Linked { Linked { rows: Map.new<str, Option<temper_ir.Row>>() } }
+
+priv fn place_of(record: str, id: str) -> str { "$record/$id" }
+
+pub fn Linked.put(mut l: Linked, record: str, id: str, row: Option<temper_ir.Row>) { l.rows.insert(place_of(record, id), row.clone()) }
+
+/// Adds the records to `missing`, as type and id, that the predicates `asked` of `row` need and that were not looked up.
+pub fn Linked.wants(l: Linked, app: temper_ir.AppIr, record: str, asked: [str], row: temper_ir.Row, mut missing: Vec<(str, str)>) {
+    l.look(app, record, asked, row, mut missing, 0)
+}
+
+priv fn Linked.look(l: Linked, app: temper_ir.AppIr, record: str, asked: [str], row: temper_ir.Row, mut missing: Vec<(str, str)>, links: u64) {
+    if links == temper_ir.MAX_LINKS { return }
+    let .Some(rec) = app.find_record(record) else { return }
+    for link in app.looks_at(rec, asked).links {
+        let .Some(value) = row.get(link.field) else { continue }
+        let .Some(id) = value.link_target() else { continue }
+        match l.rows.get_view(place_of(link.record, id)) {
+            .Some(.Some(there)) => l.look(app, link.record, [link.asks.clone()], there, mut missing, links + 1),
+            .Some(.None) => {},
+            .None => if !missing.contains((link.record.clone(), id.clone())) { missing.push((link.record.clone(), id)) },
+        }
+    }
+}
+
+/// What a `Holds` comes to. The predicate is asked of the other record as it would be there: with that record's id.
+priv fn holds_there(
+    pool: temper_ir.ExprPool, record: str, link: temper_ir.ExprId, asks: str, env: EvalEnv, mut memo: Memo,
+) -> bool fails { EvalError } {
+    let .Some(field) = pool.link_field(link) else { fail .BadExprId }
+    let value = field_of(row_of(env)?, field)?
+    let .Some(id) = value.link_target() else { return false }
+    if env.links == temper_ir.MAX_LINKS { fail .TooManyLinks }
+    let (.Some(linked), .Some(app)) = (env.linked, env.app) else { fail .NotLookedUp { record: record.clone(), id } }
+    let .Some(found) = linked.rows.get_view(place_of(record, id)) else { fail .NotLookedUp { record: record.clone(), id } }
+    let .Some(there) = found else { return false }
+    let .Some(p) = known_record(app, record)?.find_predicate(asks) else { fail .UnknownPredicate(asks.clone()) }
+    let ctx = temper_ir.Ctx { own_id: id.clone(), ..ctx_of(env)?.to_owned() }
+    let own = new_memo()
+    own.work = memo.work
+    let its = EvalEnv { row: .Some(there), inputs: [], ctx: .Some(ctx), linked: .Some(linked), app: .Some(app), links: env.links + 1 }
+    let holds = eval_bool(pool, p.expr, its, mut own)?
+    memo.work = own.work
+    holds
+}

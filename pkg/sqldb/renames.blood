@@ -63,13 +63,13 @@ priv fn rename_ddl(was: temper_ir.AppIr, now: temper_ir.AppIr, renames: Vec<temp
         let its = now.records[i]
         let columns_moved = columns_of(old) != columns_of(its)
         if old.name != its.name || columns_moved {
-            for field in indexed(old) { made.push(drop_index(space, old.name, field, dialect)) }
+            for field in indexes(was, old) { made.push(drop_index(space, old.name, field, dialect)) }
             for cols in old.unique_keys { made.push(drop_unique_index(space, old.name, cols, dialect)) }
             made.push(drop_named_index(space, "${old.name}.updated.id", dialect))
         }
         if old.name != its.name {
             made.push("ALTER TABLE ${table_name(space, old.name, dialect)} RENAME TO ${quoted(its.name, dialect)}")
-            for table in ["__events", "__timers", "__outbox", "__idempotency", "__blobs", "__notices", "__sets", "__changes"] {
+            for table in ["__events", "__timers", "__outbox", "__idempotency", "__blobs", "__notices", "__sets", "__changes", "__shown"] {
                 made.push("UPDATE ${table_name(space, table, dialect)} SET \"record\" = '${its.name}' WHERE \"record\" = '${old.name}'")
             }
             made.push("UPDATE ${table_name(space, "__outbox", dialect)} SET \"target_record\" = '${its.name}' WHERE \"target_record\" = '${old.name}' AND \"kind\" IN $TO_ITSELF")
@@ -78,7 +78,7 @@ priv fn rename_ddl(was: temper_ir.AppIr, now: temper_ir.AppIr, renames: Vec<temp
             if old.fields[f].name == its.fields[f].name { continue }
             made.push("ALTER TABLE ${table_name(space, its.name, dialect)} RENAME COLUMN ${column(old.fields[f].name, dialect)} TO ${column(its.fields[f].name, dialect)}")
         }
-        if old.name != its.name || columns_moved { made.append_move(create_indexes(space, its, dialect)) }
+        if old.name != its.name || columns_moved { made.append_move(create_indexes(space, now, its, dialect)) }
         for s in 0..old.statuses.len() {
             let before = old.statuses[s].clone()
             let after = its.statuses[s].clone()

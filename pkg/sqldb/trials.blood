@@ -39,8 +39,9 @@ priv fn run_trials<E>(here: Here, trials: Vec<Trial>, ctx: temper_ir.Ctx, ask: |
         } else {
             stored = read_first(rec, ask(here.load(rec, t.id, false))?)?
         }
+        let linked = gather_one<E>(here, rec, stored, { q => ask(q)? })?
         let allowed = t.inputs.is_some() && refused.is_none()
-        let position: u64 = if stored is .Some(s) && (allowed || !readable(here.app, rec, s.row, its).is_empty()) { s.seq } else { 0 }
+        let position: u64 = if stored is .Some(s) && (allowed || !readable(here.app, rec, s.row, its, linked).is_empty()) { s.seq } else { 0 }
         out.push(Judged { position, refusal: refused })
     }
     out

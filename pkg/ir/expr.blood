@@ -136,6 +136,9 @@ pub enum ExprNode {
     RecordStatusLit { record: str, status: str },
     /// Converts a string or id expression into an id of `record`.
     AsId { record: str, expr: ExprId },
+    /// Whether the predicate `asks` holds, for the same caller, of the record of the type `record` that `link` names:
+    /// a field of this record, or a text of it that `AsId` makes an id. Nothing holds of a record that is not there.
+    Holds { record: str, link: ExprId, asks: str },
     /// A bounded integer range `start..end` (or `start..=end` when `inclusive`), evaluated to a list of ints.
     IntRange { start: ExprId, end: ExprId, inclusive: bool },
 }
@@ -208,6 +211,7 @@ pub fn ExprNode.operands(n: ExprNode) -> Vec<ExprId> {
         .Format { parts, .. } => parts.clone(),
         .ChildId { parent, part } => [parent, part],
         .AsId { expr, .. } => [expr],
+        .Holds { link, .. } => [link],
         .IntRange { start, end, .. } => [start, end],
     }
 }

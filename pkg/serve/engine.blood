@@ -785,7 +785,7 @@ priv fn readable_of(app: temper_ir.AppIr, h: temper_sqldb.Happened, caller: Call
     allowed.push(rec.status_field.clone())
     for ctx in caller.readers(now_ms, h.id) {
         // A policy that can't be worked out shows nothing.
-        let holding = temper_step.holding_predicates(app, h.record, temper_policy.needed_predicates(app, h.record), h.row, ctx).ok()?
+        let holding = temper_step.holding_predicates(app, h.record, temper_policy.needed_predicates(app, h.record), h.row, ctx, h.linked).ok()?
         let its = temper_policy.allowed_read_fields(app, h.record, ctx, holding)
         allowed.retain { f => its.contains(f) }
     }

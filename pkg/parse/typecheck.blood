@@ -570,6 +570,13 @@ priv fn node_type(known: Known, node: temper_ir.ExprNode) -> Ty fails { Clash } 
             }
             .One(.TId(record.clone()))
         },
+        .Holds { record, link, asks } => {
+            reads(known, [.Asks], "another record with `holds`: only a predicate asks something of the record that a field names")?
+            let got = known.typed(link)
+            if !(got is .Open | .One(.TId(_)) | .Opt(.One(.TId(_)))) { fail clash("`holds` follows a field that names a record, and gets ${said(known, link)}") }
+            if known.app.find_record(record) is .Some(there) && there.find_predicate(asks).is_none() { fail clash("`holds` asks `$asks` of a `$record`, which has no such predicate") }
+            .One(.TBool)
+        },
         .IntRange { start, end, .. } => {
             let _ = known.takes("range", .One(.TInt), start)?
             let _ = known.takes("range", .One(.TInt), end)?

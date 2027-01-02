@@ -171,7 +171,7 @@ test "a list for several callers holds what each may read, and its policy is ask
         let ask = read_ask(app.records[0], "mark gt 1", "id", .None)?
         let sight = temper_policy.compile_read_where(app, "Note", judge)
         assert sight.exact
-        let .Some(narrowed) = ask.among(app.records[0], sight.visible()) else { std.test.fail_msg("a judge reads some"); return }
+        let .Some(narrowed) = ask.among(Here { app, bundle: "", dialect: .Sqlite, space: "" }, app.records[0], sight.visible()) else { std.test.fail_msg("a judge reads some"); return }
         assert count_query("t1/notes", app.records[0], .Postgres, narrowed) == SqlQuery { sql: "SELECT COUNT(*) FROM \"app_t1/notes\".\"Note\" WHERE (\"mark\" > $$1 AND \"place\" = $$2)", params: [.Int(1), .Text("Open")] }
     }
 }

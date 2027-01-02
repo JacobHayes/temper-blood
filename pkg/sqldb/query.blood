@@ -31,7 +31,11 @@ priv enum Filter {
     StrCall { on: Named, func: StringFn, pattern: str },
     In { on: Named, values: Vec<SqlParam> },
     /// `contains(*, ..)`: one of these fields, each looked at only where its test holds, has the text in it.
-    AnyText { fields: Vec<(Named, temper_policy.RowTest)>, pattern: str },
+    AnyText { fields: Vec<(Named, Filter)>, pattern: str },
+    /// The field names a record in `table` that `passes`, or with `holds` false none that does.
+    Linked { link: str, its: str, table: str, passes: Filter, holds: bool },
+    /// The list or the set in the field has this text in it, or with `has` false has not.
+    Has { on: Named, item: str, has: bool },
     Not(Filter),
     And(Vec<Filter>),
     Or(Vec<Filter>),
@@ -55,22 +59,32 @@ pub fn compile_list(
 }
 
 /// The records of a list that pass `test` too. `.None` if none can.
-fn Ask.among(a: Ask, rec: temper_ir.RecordIr, test_: temper_policy.RowTest) -> Option<Ask> {
+fn Ask.among(a: Ask, here: Here, rec: temper_ir.RecordIr, test_: temper_policy.RowTest) -> Option<Ask> {
     if test_ is .No { return .None }
     let narrowed = a.clone()
     if test_ is .Yes { return .Some(narrowed) }
-    let more = filter_from(rec, test_)
+    let more = filter_from(here, rec, test_)
     narrowed.filter = .Some(if a.filter is .Some(f) { .And([f.clone(), more]) } else { more })
     .Some(narrowed)
 }
 
 /// What the read policy asks of a record, as a filter. `Yes` and `No` are never within another test.
-priv fn filter_from(rec: temper_ir.RecordIr, test_: temper_policy.RowTest) -> Filter {
+priv fn filter_from(here: Here, rec: temper_ir.RecordIr, test_: temper_policy.RowTest) -> Filter {
     match test_ {
         .Yes => .And([]),
         .No => .Or([]),
-        .All(sides) => .And([filter_from(rec, s) for s in sides]),
-        .Any(sides) => .Or([filter_from(rec, s) for s in sides]),
+        .All(sides) => .And([filter_from(here, rec, s) for s in sides]),
+        .Any(sides) => .Or([filter_from(here, rec, s) for s in sides]),
+        .Linked { field, record, passes, holds } => {
+            // The policy was made of this automaton, so it has both. Without them nothing is let through.
+            let (.Some(f), .Some(of)) = (rec.find_field(field), here.app.find_record(record)) else { return .Or([]) }
+            .Linked { link: column(f.name, here.dialect), its: id_in(f, here.dialect), table: here.table(record), passes: filter_from(here, of, passes), holds }
+        },
+        .Has { field, item, has } => {
+            let .Some(f) = rec.find_field(field) else { return .Or([]) }
+            let text: str = match item { .VStr(s) | .VUser(s) | .VId(s) => s.clone(), _ => return .Or([]) }
+            .Has { on: Named { name: field.clone(), column: column_name(field), ty: f.ty.clone() }, item: text, has }
+        },
         .Is { field, op, value } => {
             let ty: temper_ir.FieldType = if rec.find_field(field) is .Some(f) { f.ty.clone() } else { .TStatus }
             let how: Compare = match op { .Ne => .Differs, .Gt => .Over, .Ge => .AtLeast, .Lt => .Under, .Le => .AtMost, _ => .Same }
@@ -202,8 +216,8 @@ priv fn read_test(rec: temper_ir.RecordIr, mut w: Words, depth: u64) -> Filter f
             if !w.pass(',') { fail wrong("`$field(...)` needs a comma before the text to match", "$$filter") }
             let pattern = read_quoted(mut w)?
             if !w.pass(')') { fail wrong("`$field(...)` is missing its closing `)`", "$$filter") }
-            let fields: Vec<(Named, temper_policy.RowTest)> = []
-            for f in rec.fields { if f.ty is .TStr | .TOpt(.TStr) { fields.push((named(rec, f.name)?, .Yes)) } }
+            let fields: Vec<(Named, Filter)> = []
+            for f in rec.fields { if f.ty is .TStr | .TOpt(.TStr) { fields.push((named(rec, f.name)?, .And([]))) } }
             return .AnyText { fields, pattern }
         }
         let on = named(rec, target)?
@@ -322,7 +336,7 @@ priv fn filter_names(f: Filter, mut names: Vec<str>) {
     match f {
         .Test { on, .. } | .StrCall { on, .. } | .In { on, .. } => names.push(on.name.clone()),
         // Each of those has a test of its own.
-        .AnyText { .. } => {},
+        .AnyText { .. } | .Linked { .. } | .Has { .. } => {},
         .Not(inner) => filter_names(inner, mut names),
         .And(sides) | .Or(sides) => for side in sides { filter_names(side, mut names) },
     }
@@ -361,16 +375,16 @@ priv fn has_text(row: temper_ir.Row, name: str, wanted: str) -> bool {
 }
 
 /// The same list, whose `contains(*, ..)` looks at a field only where the readers may.
-fn Ask.within(a: Ask, rec: temper_ir.RecordIr, sight: temper_policy.ReadPlan) -> Ask {
-    Ask { filter: if a.filter is .Some(f) { .Some(text_within(f, sight)) } else { .None }, ..a.clone() }
+fn Ask.within(a: Ask, here: Here, rec: temper_ir.RecordIr, sight: temper_policy.ReadPlan) -> Ask {
+    Ask { filter: if a.filter is .Some(f) { .Some(text_within(f, here, rec, sight)) } else { .None }, ..a.clone() }
 }
 
-priv fn text_within(f: Filter, sight: temper_policy.ReadPlan) -> Filter {
+priv fn text_within(f: Filter, here: Here, rec: temper_ir.RecordIr, sight: temper_policy.ReadPlan) -> Filter {
     match f {
-        .AnyText { fields, pattern } => .AnyText { fields: [(on.clone(), sight.shows(on.name)) for (on, _) in fields], pattern: pattern.clone() },
-        .Not(inner) => .Not(text_within(inner, sight)),
-        .And(sides) => .And([text_within(s, sight) for s in sides]),
-        .Or(sides) => .Or([text_within(s, sight) for s in sides]),
+        .AnyText { fields, pattern } => .AnyText { fields: [(on.clone(), filter_from(here, rec, sight.shows(on.name))) for (on, _) in fields], pattern: pattern.clone() },
+        .Not(inner) => .Not(text_within(inner, here, rec, sight)),
+        .And(sides) => .And([text_within(s, here, rec, sight) for s in sides]),
+        .Or(sides) => .Or([text_within(s, here, rec, sight) for s in sides]),
         _ => f.clone(),
     }
 }
@@ -457,7 +471,7 @@ priv fn write_filter(mut w: Writer, rec: temper_ir.RecordIr, f: Filter) {
         .Or(sides) => write_sides(mut w, rec, sides, " OR "),
         .AnyText { fields, pattern } => {
             let sides: Vec<Filter> = []
-            for (on, test_) in fields { if !(test_ is .No) { sides.push(.And([filter_from(rec, test_), .StrCall { on: on.clone(), func: .Contains, pattern: pattern.clone() }])) } }
+            for (on, where_) in fields { if where_ != .Or([]) { sides.push(.And([where_.clone(), .StrCall { on: on.clone(), func: .Contains, pattern: pattern.clone() }])) } }
             write_sides(mut w, rec, sides, " OR ")
         },
         .Not(inner) => {
@@ -483,6 +497,27 @@ priv fn write_filter(mut w: Writer, rec: temper_ir.RecordIr, f: Filter) {
             w.bind(.Text(like_pat))
             // SQLite compares one character after the other once an escape is named, which takes it several times as long.
             w.push(if escaped == sought { ")" } else { " ESCAPE '\\')" })
+        },
+        .Linked { link, its, table, passes, holds } => {
+            w.push(if holds { "($link IN (SELECT $its FROM $table" } else { "($link IS NULL OR $link NOT IN (SELECT $its FROM $table" })
+            if passes != .And([]) { w.push(" WHERE "); write_filter(mut w, rec, passes) }
+            w.push("))")
+        },
+        .Has { on, item, has } => {
+            let its = quoted(on.column, w.dialect)
+            if w.dialect is .Postgres {
+                w.push(if has { "($its ? " } else { "(NOT $its ? " })
+                w.bind(.Text(item.clone()))
+                w.push(")")
+                return
+            }
+            // The list is JSON, where a quote in a text has a `\` before it. So these can't be a part of another text.
+            let quoted_item = std.json.encode(item)
+            w.push(if has { "(instr($its, " } else { "(NOT (instr($its, " })
+            w.bind(.Text("[$quoted_item"))
+            w.push(") = 1 OR instr($its, ")
+            w.bind(.Text(",$quoted_item"))
+            w.push(if has { ") > 0)" } else { ") > 0))" })
         },
         .In { on, values } => {
             w.push("(")

@@ -118,6 +118,18 @@ pub fn needed_predicates(app: temper_ir.AppIr, record_name: str) -> Vec<str> {
     names
 }
 
+/// Those of `needed_predicates` that say who may read: what a caller is shown changes where one of these comes to
+/// something else.
+pub fn read_predicates(app: temper_ir.AppIr, record_name: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for s in app.statements {
+        if s.what is .ReadsOf { record, .. } && record == record_name && s.when is .WhenHolds(name) { names.push(name.clone()) }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
 priv fn has_name(names: [str], name: str) -> bool {
     for n in names { if n == name { return true } }
     false

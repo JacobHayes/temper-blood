@@ -161,6 +161,7 @@ priv fn expr_text(app: temper_ir.AppIr, id: temper_ir.ExprId) -> str {
         .ParamStatus(param) => "$param.<status>",
         .RecordStatusLit { record, status } => "$record.$status",
         .AsId { record, expr } => "id<$record>(${expr_text(app, expr)})",
+        .Holds { link, asks, .. } => "holds(${expr_text(app, link)}, $asks)",
         .IntRange { start, end, inclusive } => "(${expr_text(app, start)}${if inclusive { "..=" } else { ".." }}${expr_text(app, end)})",
     }
 }

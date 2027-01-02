@@ -162,21 +162,42 @@ priv fn set_off(app: temper_ir.AppIr, by: temper_ir.Ctx, cause: temper_ir.Cause,
 
 // ---- Policy, step and rules
 
-/// The predicates that hold of the record, for its policy. There is none to ask before it exists.
-priv fn holding(app: temper_ir.AppIr, record: str, row: Option<temper_ir.Row>, ctx: temper_ir.Ctx) -> Option<Vec<str>> {
+/// The predicates that hold of the record, for its policy. There is none to ask before it exists. `linked` has the
+/// records that they ask about besides.
+priv fn holding(app: temper_ir.AppIr, record: str, row: Option<temper_ir.Row>, ctx: temper_ir.Ctx, linked: temper_step.Linked) -> Option<Vec<str>> {
+    holding_these(app, record, temper_policy.needed_predicates(app, record), row, ctx, linked)
+}
+
+priv fn holding_these(app: temper_ir.AppIr, record: str, wanted: Vec<str>, row: Option<temper_ir.Row>, ctx: temper_ir.Ctx, linked: temper_step.Linked) -> Option<Vec<str>> {
     let .Some(r) = row else { return .Some([]) }
-    match temper_step.holding_predicates(app, record, temper_policy.needed_predicates(app, record), r, ctx) {
+    match temper_step.holding_predicates(app, record, wanted, r, ctx, linked) {
         .Ok(names) => .Some(names.clone()),
         .Err(_) => .None,
     }
 }
 
+/// The predicates of the policy about `rec` that ask something of other records.
+priv fn following(app: temper_ir.AppIr, rec: temper_ir.RecordIr) -> Vec<str> {
+    temper_policy.needed_predicates(app, rec.name).filter({ name => !app.looks_at(rec, [name.clone()]).links.is_empty() })
+}
+
+/// What a move's policy is asked about. Where a move makes a record or has it name others, what the policy asks of those
+/// can be said only once it is known which they are: that is a second time, with the record as the move leaves it.
+priv enum Asks {
+    /// The record as it is, and if there is none yet the one that a move starts from.
+    Now(Option<temper_ir.Row>),
+    /// A record that is not there yet: whether the move could be made at all, if all that is asked of others were so.
+    Could(Option<temper_ir.Row>),
+    /// The same once the move was worked out, with the record that it makes.
+    Makes(Option<temper_ir.Row>, temper_ir.Row),
+}
+
 /// Refuse a move the policy does not let `ctx` make. What an automaton does by itself may also be done on the
 /// automaton's account, and a `Forbid` on either stops it. `past` has what `Here.move_needs` asks for.
-priv fn allow(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, record: str, move_name: str, row: Option<temper_ir.Row>, ctx: temper_ir.Ctx) fails { Refusal } {
-    let decided = decide_as(app, live, past, record, move_name, row, ctx)?
+priv fn allow(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, record: str, move_name: str, asks: Asks, ctx: temper_ir.Ctx, linked: temper_step.Linked) fails { Refusal } {
+    let decided = decide_as(app, live, past, record, move_name, asks, ctx, linked)?
     if is_on_its_account(ctx) {
-        decided = decided.or(decide_as(app, live, past, record, move_name, row, app_ctx(app, ctx.now_ms, ctx.cause, ctx.own_id))?)
+        decided = decided.or(decide_as(app, live, past, record, move_name, asks, app_ctx(app, ctx.now_ms, ctx.cause, ctx.own_id), linked)?)
     }
     if decided is .Deny { reason } { fail refusal(.PolicyDenied, if reason == temper_policy.NO_PERMIT { not_for(record, move_name, ctx) } else { reason.clone() }, move_name) }
 }
@@ -196,28 +217,57 @@ pub fn plain_why(reason: str) -> str {
 /// Whether the automaton makes the move by itself, though in someone's name.
 priv fn is_on_its_account(ctx: temper_ir.Ctx) -> bool { !(ctx.cause is .ByRequest) && !(ctx.principal is .App(_)) }
 
-priv fn decide_as(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, record: str, move_name: str, row: Option<temper_ir.Row>, ctx: temper_ir.Ctx) -> temper_policy.Decision fails { Refusal } {
+priv fn decide_as(app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, record: str, move_name: str, asks: Asks, ctx: temper_ir.Ctx, linked: temper_step.Linked) -> temper_policy.Decision fails { Refusal } {
+    let .Some(rec) = app.find_record(record) else { fail refusal(.NoSuchType, "there is no record type `$record`", record) }
     // One that has no value may be the one a `Forbid` rests on.
-    let .Some(names) = holding(app, record, row, ctx) else { fail refusal(.PolicyDenied, "a condition of the automaton's policy has no value here", move_name) }
-    temper_policy.decide_move_with_history(app, live, record, move_name, ctx, names, past)
+    let no_value = refusal(.PolicyDenied, "a condition of the automaton's policy has no value here", move_name)
+    let row: Option<temper_ir.Row> = match asks {
+        .Now(row) => {
+            let .Some(names) = holding(app, record, row.clone(), ctx, linked) else { fail no_value }
+            return temper_policy.decide_move_with_history(app, live, record, move_name, ctx, names, past)
+        },
+        .Could(row) | .Makes(row, _) => row.clone(),
+    }
+    let followed = following(app, rec)
+    let plain = temper_policy.needed_predicates(app, record).filter({ name => !followed.contains(name) })
+    let .Some(names) = holding_these(app, record, plain, row, ctx, linked) else { fail no_value }
+    if asks is .Makes(_, made) {
+        let .Some(more) = holding_these(app, record, followed, .Some(made.clone()), ctx, linked) else { fail no_value }
+        names.append_cloned(more)
+        return temper_policy.decide_move_with_history(app, live, record, move_name, ctx, names, past)
+    }
+    let decided = temper_policy.decide_move_with_history(app, live, record, move_name, ctx, names, past)
+    // One permit is enough, and each waits on one condition.
+    for name in followed {
+        if decided.is_allowed() { break }
+        let all = names.clone()
+        all.push(name.clone())
+        let with_it = temper_policy.decide_move_with_history(app, live, record, move_name, ctx, all, past)
+        if with_it.is_allowed() { decided = with_it }
+    }
+    decided
 }
 
 /// A move that may be made, and has not been.
-priv struct Made { priv move_name: str, priv outcome: temper_step.StepOutcome, priv entry: temper_ir.EventEntry, priv created: i64, priv updated: i64 }
+priv struct Made { priv move_name: str, priv outcome: temper_step.StepOutcome, priv entry: temper_ir.EventEntry, priv created: i64, priv updated: i64, priv asks: Option<Asks> = .None }
 
 /// Ask the policy, the move's guards and the automaton's rules, and work out what the move leaves. `live` are the
-/// rules put on the automaton while it runs, `past` is what `Here.move_needs` asks for, and `children` what
-/// `read_children` found.
+/// rules put on the automaton while it runs, `past` is what `Here.move_needs` asks for, `children` what
+/// `read_children` found, and `linked` what `gather` found for the record as it is. With `Made.asks` the policy has to
+/// be asked that too before the move may be made.
 priv fn make(
     app: temper_ir.AppIr, live: Vec<temper_ir.PolicyStmt>, past: Vec<temper_policy.HistoryFact>, rec: temper_ir.RecordIr, id: str, stored: Option<Stored>, called: str, inputs: Vec<temper_ir.FieldVal>, ctx: temper_ir.Ctx,
     children: Vec<temper_step.ChildTable>,
-    entity_params: Vec<temper_step.ParamRow> = [],
+    entity_params: Vec<temper_step.ParamRow>,
+    linked: temper_step.Linked,
 ) -> Made fails { Refusal } {
     let .Some(mv) = rec.find_wire_move(called) else { fail refusal(.NoSuchMove, "${rec.name} has no move `$called`", called) }
     let row: Option<temper_ir.Row> = if stored is .Some(s) { .Some(s.row.clone()) } else { .None }
     // An `Opening` move finds a record that isn't there as its type's `initial`.
     let before: Option<temper_ir.Row> = if row.is_none() && mv.from is .Opening(_) { rec.initial_row.clone() } else { row.clone() }
-    allow(app, live, past, rec.name, mv.name, before, ctx)?
+    let followed = following(app, rec)
+    let makes = row.is_none() && !followed.is_empty()
+    allow(app, live, past, rec.name, mv.name, if makes { .Could(before.clone()) } else { .Now(before.clone()) }, ctx, linked)?
     let seq: u64 = if stored is .Some(s) { s.seq + 1 } else { 1 }
     let minting = temper_ir.Ctx { mint: "${rec.name}/$id/$seq", ..ctx.clone() }
     let outcome = match move temper_step.step_move(app, rec.name, row, mv.name, inputs, minting, children, entity_params) {
@@ -244,7 +294,19 @@ priv fn make(
         }
     }
     let entry = temper_step.event_entry(app.name, seq, head, rec.name, id, was, mv.name, ctx, outcome.next_row)
-    Made { move_name: mv.name.clone(), outcome, entry, created, updated }
+    let asks: Option<Asks> = .None
+    if makes {
+        asks = .Some(.Makes(before.clone(), outcome.next_row.clone()))
+    } else if row is .Some(old) && !followed.is_empty() {
+        // One that comes to name another record is asked about as if it had named that one before.
+        let there = old.clone()
+        for link in app.looks_at(rec, followed).links {
+            let .Some(now) = outcome.next_row.get(link.field) else { continue }
+            if now.link_target().is_some() && !same_value(old, outcome.next_row, link.field) { there.set(link.field, now.to_owned()) }
+        }
+        if there != old { asks = .Some(.Now(.Some(there))) }
+    }
+    Made { move_name: mv.name.clone(), outcome, entry, created, updated, asks }
 }
 
 /// Admission walks samples, so a rule can still break here.
@@ -646,7 +708,8 @@ priv fn run_move<E>(here: Here, call: Call, ask: |SqlQuery| -> Vec<Vec<SqlParam>
     let ran = run_all<E>(here, live_statements(standing)?, subscribers_in(standing)?, in_turn, work, move stored, { q => ask(q)? }, move locked.params)?
     if ran.refused is .Some(why) { fail StoreError.Refused(why.clone()) }
     let .Some(made) = ran.made else { fail StoreError.Corrupt { what: "a move that left nothing" } }
-    let done = receipt_of(here.app, rec, call, made)
+    let linked = gather<E>(here, rec, [made.outcome.next_row.clone()], { q => ask(q)? })?
+    let done = receipt_of(here.app, rec, call, made, linked)
     done.notes = ran.notes.clone()
     if call.file is .Some(body) {
         let kept = here.insert("__blobs", "record record_id digest body now_ms", [
@@ -719,7 +782,7 @@ priv fn run_all<E>(
     let queue: Vec<Work> = [first.clone()]
     let ran = Ran {}
     let hooks: Option<Vec<(str, Vec<str>)>> = .None
-    let moved: Vec<(str, str)> = []
+    let changes: Vec<Change> = []
     let told: u64 = 0
     let in_turn = had_turn
     let at: u64 = 0
@@ -768,14 +831,17 @@ priv fn run_all<E>(
         if made is .Some(m) {
             for q in here.write(rec, work, m, stored.is_none(), mut mail) { let _ = ask(q)? }
             if rec.file_field() is .Some(field) { let _ = ask(here.keep_one_file(rec.name, work.id, m.outcome.next_row.get(field)))? }
-            for q in here.tell(subscribers, rec, m, work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
-            moved.push((rec.name.clone(), work.id.clone()))
+            let heard = subscribers.any({ s => s.record == rec.name })
+            let linked = if heard { gather<E>(here, rec, [m.outcome.next_row.clone()], { q => ask(q)? })? } else { temper_step.Linked.none() }
+            for q in here.tell(subscribers, rec, m, linked, work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
+            changes.push(Change { record: rec.name.clone(), id: work.id.clone(), before: if stored is .Some(s) { .Some(s.row.clone()) } else { .None }, after: m.outcome.next_row.clone() })
             if hooks.is_none() { hooks = .Some(read_hooks(ask(here.hooks())?)?) }
             for c in children {
-                let under = here.record(c.made.entry.record)?
-                for q in here.write(under, c.work, c.made, c.is_new, mut mail) { let _ = ask(q)? }
-                for q in here.tell(subscribers, under, c.made, c.work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
-                moved.push((under.name.clone(), c.work.id.clone()))
+                let its_type = here.record(c.made.entry.record)?
+                for q in here.write(its_type, c.work, c.made, c.is_new, mut mail) { let _ = ask(q)? }
+                let its = if subscribers.any({ s => s.record == its_type.name }) { gather<E>(here, its_type, [c.made.outcome.next_row.clone()], { q => ask(q)? })? } else { temper_step.Linked.none() }
+                for q in here.tell(subscribers, its_type, c.made, its, c.work.ctx, mut told, mut ran.notes) { let _ = ask(q)? }
+                changes.push(Change { record: its_type.name.clone(), id: c.work.id.clone(), before: c.before.clone(), after: c.made.outcome.next_row.clone() })
             }
             for (hook, records) in hooks ?? [] {
                 if records.is_empty() || records.contains(rec.name) { let _ = ask(here.write_notice(hook, m.entry))? }
@@ -820,7 +886,7 @@ priv fn run_all<E>(
             }
         }
     }
-    number_changes<E>(here, moved, { q => ask(q)? })?
+    number_changes<E>(here, changes, { q => ask(q)? })?
     ran
 }
 
@@ -834,9 +900,9 @@ fn Work.refused_note(w: Work, why: Refusal) -> str { "${w.record} ${w.id}: `${w.
 
 fn Work.grant_note(w: Work, a: GrantAsk, why: str) -> str { "${w.record} ${w.id}: `${w.moves[0].0}` left the ${a.kind.word()} `${a.value}` of ${a.subject} as it was: $why" }
 
-priv fn receipt_of(app: temper_ir.AppIr, rec: temper_ir.RecordIr, call: Call, m: Made) -> MoveReceipt {
+priv fn receipt_of(app: temper_ir.AppIr, rec: temper_ir.RecordIr, call: Call, m: Made, linked: temper_step.Linked) -> MoveReceipt {
     let row = m.outcome.next_row
-    let allowed = readable(app, rec, row, temper_ir.Ctx { own_id: call.id.clone(), ..call.ctx.clone() })
+    let allowed = readable(app, rec, row, temper_ir.Ctx { own_id: call.id.clone(), ..call.ctx.clone() }, linked)
     MoveReceipt {
         record: rec.name.clone(),
         id: call.id.clone(),

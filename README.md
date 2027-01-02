@@ -252,6 +252,24 @@ curl -X DELETE -H 'X-Caller-Role: owner' -H 'X-Caller-Person: ada' \
   http://127.0.0.1:18001/tenants/lab/automatons/watchloop/policies/temporal/tick-cap
 ```
 
+## Policies that ask another record
+
+A condition may ask its question of the record that a field names, so a page is for whoever its topic is for, and no list of people is kept twice.
+
+```blood
+@temper.policy_stmt("permit role(\"guest\") on Topic read * when is_shared_with_me")
+@temper.policy_stmt("permit role(\"guest\") on Page read * when holds(self.topic, is_shared_with_me)")
+```
+
+`holds(self.topic, is_shared_with_me)` is whether the predicate `is_shared_with_me` of the record that `topic` names holds for this caller. It is a condition like any other: it may stand in a `policy_stmt`, in `@temper.permit("role(\"guest\") && holds(self.topic, is_shared_with_me)")`, in the `when` of an `@temper.cedar`, and in the body of a predicate, with `&&`, `||` and `!` around it.
+
+- The field is a `temper.Id<Topic>` or an `Option` of one. For an id that is kept as a text, name the type: `holds(temper.id(Topic, self.topic), is_shared_with_me)`. A link that is empty, or that names no record, holds nothing.
+- It counts on every path: a record, a list and its `count`, a search, a record's past, `$events`, the sockets and moves.
+- A move that makes a record is asked about the record it makes, so nobody puts a page into a topic that is not shared with them. So is a move that has a link name another record: about where it was, and about where it goes.
+- Where the other record changes, those that follow it change for their readers. `$events` and `CHANGES` tell whoever may read them now, and `gone` has the ids of what somebody could read and may no more. Each record that follows is numbered anew in the same transaction, so it takes longer to share a topic of many pages, and no longer to read one.
+- The predicate that is asked may itself follow a link, up to 4 in a row. A chain that comes back to where it began is refused when the automaton is deployed, with `LinkCycle`, and a longer one with `LinkDepth`. Only records of the same automaton can be asked.
+- It is for policies. A guard, an effect or a rule can't ask it.
+
 ## The language
 
 `fixtures/arena.blood` uses what this part describes.
@@ -323,7 +341,7 @@ A rule counts as proved only if it was checked on something. If no input that wa
 | `PUT /automatons/<name>/<Record>('<id>')/$value` | The bytes of the record's file, as they are. It makes the one move that takes a file |
 | `POST /automatons/<name>/<Record>('<id>')/$value` | `{"origin","input"}`, both of which may be left out. An address that the file can be sent to without a token, below |
 | `GET /automatons/<name>/<Record>('<id>')/$value` | Those bytes, for a caller who may read the field. With `Range: bytes=<from>-<to>` a part of them, as a 206 |
-| `GET /automatons/<name>/tdata/$events?set=<Record>&after=<n>` | `{"rows":[{"id","position","fields"}],"after","several_actors"}`, the records that changed after position `n` |
+| `GET /automatons/<name>/tdata/$events?set=<Record>&after=<n>` | `{"rows":[{"id","position","fields"}],"after","several_actors","gone"}`, the records that changed after position `n`. `gone` is there if something is |
 | `POST /automatons/<name>/webhooks` | `{"url","secret_key","records"}`. Have an address hear of the automaton's moves |
 | `GET /automatons/<name>/webhooks`, `DELETE /automatons/<name>/webhooks/<id>` | The addresses, and an end to one |
 | `POST /tenants/<tenant>/apps/<name>/hooks/<route>` | Make the move of an `Ingress`, for a request whose signature holds. A `GET` goes to the verifier too, and may only be answered by it. The gateway has both at the same path |
@@ -362,7 +380,7 @@ A record's `position` is 0 with its first move and one more with each after it. 
 
 ### Changes
 
-`$events` tells a client which records of one type have changed, and none is missed between two requests. Without `after` it answers at once with the records that changed last. Each answer has the `after` to ask with next. If nothing the caller may read has changed since, the request is kept until something does, on whichever node that is, and after 60 seconds, or `timeout_ms` if that is less, it is a 200 with no rows and the same `after`. A record that changed several times is there once, as it is now. `$top` is at most 1,000, and 100 if it is left out. A record that a caller may no longer read is not in the answer, and nothing says so.
+`$events` tells a client which records of one type have changed, and none is missed between two requests. Without `after` it answers at once with the records that changed last. Each answer has the `after` to ask with next. If nothing the caller may read has changed since, the request is kept until something does, on whichever node that is, and after 60 seconds, or `timeout_ms` if that is less, it is a 200 with no rows and the same `after`. A record that changed several times is there once, as it is now. `$top` is at most 1,000, and 100 if it is left out. `gone` has the ids of those that the caller could read before and may no more, because the record or one that its policy asks about has changed. How far a record's past is looked at for this is its last 16 moves. A record that they never could read is not in the answer, and nothing says so. Nor does anything where what the caller holds has changed, such as a grant: read the list again then.
 
 ### Asking first
 
@@ -533,7 +551,7 @@ A browser opens `ws://<gateway>/tenants/<tenant>/apps/<name>/ws/<Record>/<id>?to
 - Two messages pass between those who have a record open, and nothing keeps them. Both have a `channel`, any name of up to 32 bytes, and `data`, any JSON, and go to every other socket that was shown the record, with `from` for the sender's subject. Who may read the record hears them and may send them, so a record that two may read is a line between those two.
   - `{"type":"EPHEMERAL","channel","data"}` is for where something is now: up to 2 KiB, and of what comes within 40 ms on a channel only the last goes on.
   - `{"type":"STREAM","channel","data"}` is for what has to be whole, such as what a program writes: up to 64 KiB, each one passed on at once and in order. A socket that does not read them as fast as they come is closed with 4408 and has missed something. A sender whose socket has not been shown the record gets an `ERROR`. One who opens the record later is not sent what went before, so whoever needs that asks the other side for it.
-- `{"type":"SUBSCRIBE","set":"<Record>","after":<n>}` follows a type of record, up to 4 of them. `after` may be left out. The answer is `{"type":"CHANGES","set","after","rows"}`, at once and then whenever some record of the type has changed: `rows` is what `tdata/$events` lists for the socket's caller, each row as Temper writes it, and `after` is what to send after connecting again. `{"type":"UNSUBSCRIBE","set"}` ends it.
+- `{"type":"SUBSCRIBE","set":"<Record>","after":<n>}` follows a type of record, up to 4 of them. `after` may be left out. The answer is `{"type":"CHANGES","set","after","rows","gone"}`, at once and then whenever some record of the type has changed: `rows` and `gone` are what `tdata/$events` lists for the socket's caller, each row as Temper writes it, and `after` is what to send after connecting again. `{"type":"UNSUBSCRIBE","set"}` ends it.
 - A socket is closed with 1008 when its token ends, whatever it follows. The browser comes again with a new token and `lastPosition`. It is closed so, after an `ERROR` that says why, as soon as the record behind its token stands behind it no more, or the automaton is there for its caller no more, or not for people off its lists. A refusal of one record or one move closes nothing.
 
 ## How it holds together
@@ -599,6 +617,8 @@ How long one request takes over HTTP, for a `GameRoom` of the Castle Siege autom
 | Read right after a move | 1.36 / 1.99 | 0.40 / 0.43 | 0.87 |
 | Read while another client moves | 20.9 / 45.6 | 0.96 / 1.21 | 9.64 / 11.69 |
 | List | 0.38 / 0.76 | 0.30 / 0.34 | |
+
+A list of 50 of 100,000 pages with their count, in SQLite on a Linux machine, median of 40: 5 ms for a caller who reads all of them, 30 ms where the policy looks for the caller in a set on each page, and 16 ms where it asks the page's topic with `holds`. One page is read in 0.4 ms in each case. Sharing a topic of 1,000 pages takes 12 ms, and one of none 3.5 ms.
 
 The disk sets the pace of a move. A real flush of this drive takes about 4 ms, and a move in SQLite takes several. Postgres on macOS does not flush the drive's own cache unless it is told to with `wal_sync_method = fsync_writethrough`, so its 0.71 ms would not all survive a power cut and the last column would.
 

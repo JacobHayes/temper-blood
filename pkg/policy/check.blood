@@ -18,10 +18,11 @@ priv fn report(mut out: Vec<PolicyIssue>, code: str, message: str) {
 /// `DuplicateSecret`, `DuplicateEgress`, `DuplicateIngress`, `DuplicateModule`, `DuplicateImport`,
 /// `UndeclaredSecret`, `UndeclaredEgress`, `UndeclaredModule`, `UndeclaredSigner`, `UndeclaredVerifier`,
 /// `UndeclaredImport`, `UnimportedMove`, `UndeclaredTimer`, `SealedKeyReadable`, `OwnerLockout`,
-/// `TemporalRead`, `TemporalScope`, `TemporalWindow`, `TemporalLimit`, `SubscribesToItself`, `EventInput`.
+/// `LinkCycle`, `LinkDepth`, `TemporalRead`, `TemporalScope`, `TemporalWindow`, `TemporalLimit`, `SubscribesToItself`, `EventInput`.
 pub fn check_policy(app: temper_ir.AppIr) -> Vec<PolicyIssue> {
     let out: Vec<PolicyIssue> = []
     for s in app.statements { check_statement(mut out, app, s) }
+    for r in app.records { check_links(mut out, app, r) }
     check_boundary(mut out, app)
     check_modules(mut out, app)
     check_repeats(mut out, "DuplicateImport", "import alias", [i.alias.clone() for i in app.imports])
@@ -70,6 +71,40 @@ priv fn check_statement(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, s: temp
             }
         },
         .ChangesOfApp(_) | .ReadsOfApp(_) => {},
+    }
+}
+
+/// What the predicates of `r` ask of other records: those have to have the predicate, and asking on from one to the next
+/// comes to an end, after `MAX_LINKS` at most.
+priv fn check_links(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, r: temper_ir.RecordIr) {
+    for p in r.predicates { follow_links(mut out, app, r, p.name, [(r.name.clone(), p.name.clone())]) }
+}
+
+/// `way` is the record types and predicates that were asked up to this one, the last of them `asked` of `r`.
+priv fn follow_links(mut out: Vec<PolicyIssue>, app: temper_ir.AppIr, r: temper_ir.RecordIr, asked: str, way: Vec<(str, str)>) {
+    let (first, name) = way[0]
+    for link in app.looks_at(r, [asked.clone()]).links {
+        let .Some(there) = app.find_record(link.record) else {
+            if way.len() == 1 { report(mut out, "UnknownRecord", "`$name` of $first follows `${link.field}` to a `${link.record}`, which is not a record of this automaton.") }
+            continue
+        }
+        if there.find_predicate(link.asks).is_none() {
+            if way.len() == 1 { report(mut out, "UnknownPredicate", "`$name` of $first asks `${link.asks}` of a ${link.record}, which has no such predicate.") }
+            continue
+        }
+        let on = way.clone()
+        on.push((link.record.clone(), link.asks.clone()))
+        let steps = std.text.join(["${w.0}.${w.1}" for w in on], " -> ")
+        if way.contains(on[on.len() - 1]) {
+            // Every predicate of the circle would say so.
+            if on[on.len() - 1] == way[0] { report(mut out, "LinkCycle", "`$name` of $first asks for itself by way of other records: $steps. Let one of them decide without `holds`.") }
+            continue
+        }
+        if way.len() > temper_ir.MAX_LINKS {
+            report(mut out, "LinkDepth", "`$name` of $first follows more than ${temper_ir.MAX_LINKS} links, one after the other: $steps. Name a record nearer to the one that decides.")
+            continue
+        }
+        follow_links(mut out, app, there, link.asks, on)
     }
 }
 

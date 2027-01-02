@@ -3,7 +3,7 @@
 namespace temper_sqldb
 
 /// A record that a move writes under the one it moves, not written yet.
-priv struct Child { priv work: Work, priv made: Made, priv is_new: bool }
+priv struct Child { priv work: Work, priv made: Made, priv is_new: bool, priv before: Option<temper_ir.Row> }
 
 /// What each type of record that this move reads has under the record `id`. `lock` is as for `Here.load`.
 priv fn read_children<E>(here: Here, rec: temper_ir.RecordIr, called: str, id: str, lock: bool, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<temper_step.ChildTable> fails { StoreError, E } {
@@ -186,7 +186,13 @@ priv fn attempt<E>(
         temper_step.ParamRow { param: lp.param.clone(), record: lp.record.clone(), id: lp.id.clone(), row: lp.stored.row.clone() }
         for lp in locked_params
     ]
-    let made = match move (try make(here.app, live, past, rec, id, stored, called, inputs, ctx, tables, param_rows)) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    let linked = gather_one<E>(here, rec, stored, { q => ask(q)? })?
+    let made = match move (try make(here.app, live, past, rec, id, stored, called, inputs, ctx, tables, param_rows, linked)) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    if made.asks is .Some(asks) {
+        let as_left: temper_ir.Row = match asks { .Makes(_, row) | .Now(.Some(row)) => row.clone(), _ => made.outcome.next_row.clone() }
+        gather_more<E>(here, mut linked, rec, [as_left], { q => ask(q)? })?
+        if (try allow(here.app, live, past, rec.name, made.move_name, asks, ctx, linked)) is .Err(why) { return .Err(why) }
+    }
     let staged: Vec<Child> = []
     let batch: Vec<(str, str, temper_ir.Row)> = [(rec.name.clone(), id.clone(), made.outcome.next_row.clone())]
 
@@ -262,7 +268,7 @@ priv fn place_param(app: temper_ir.AppIr, target: temper_ir.RecordIr, pc: temper
     let outcome = temper_step.StepOutcome { next_row: pc.row.clone(), follow: [], arm_status_timers, cancel_status_timers }
     let entry = temper_step.event_entry(app.name, seq, old.head, target.name, pc.id, was, move_name, ctx, pc.row)
     let work = Work { record: target.name.clone(), id: pc.id.clone(), moves: [], ctx, timer_taken: true }
-    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: old.created, updated: by.now_ms }, is_new: false }
+    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: old.created, updated: by.now_ms }, is_new: false, before: .Some(old.row.clone()) }
 }
 
 /// Stage an atomically spawned record, rejecting duplicates and checking target invariants.
@@ -274,7 +280,7 @@ priv fn place_spawn(app: temper_ir.AppIr, target: temper_ir.RecordIr, sc: temper
     let outcome = temper_step.StepOutcome { next_row: sc.row.clone(), follow: [], arm_status_timers, cancel_status_timers }
     let entry = temper_step.event_entry(app.name, 1, "", target.name, sc.id, .None, move_name, ctx, sc.row)
     let work = Work { record: target.name.clone(), id: sc.id.clone(), moves: [], ctx, timer_taken: true }
-    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: by.now_ms, updated: by.now_ms }, is_new: true }
+    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created: by.now_ms, updated: by.now_ms }, is_new: true, before: .None }
 }
 
 /// Why a record under another one can't be written.
@@ -303,5 +309,5 @@ priv fn place(app: temper_ir.AppIr, child: temper_ir.RecordIr, c: temper_step.Ch
     let outcome = temper_step.StepOutcome { next_row: c.row.clone(), follow: [], arm_status_timers, cancel_status_timers }
     let entry = temper_step.event_entry(app.name, seq, head, child.name, c.id, was, move_name, ctx, c.row)
     let work = Work { record: child.name.clone(), id: c.id.clone(), moves: [], ctx, timer_taken: true }
-    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created, updated: by.now_ms }, is_new: before.is_none() }
+    Child { work, made: Made { move_name: move_name.clone(), outcome, entry, created, updated: by.now_ms }, is_new: before.is_none(), before: if before is .Some(old) { .Some(old.row.clone()) } else { .None } }
 }

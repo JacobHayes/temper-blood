@@ -488,7 +488,7 @@ priv fn bp_type_inner(mut p: BParser) -> BTypeRef fails { ParseError } {
             "Time" => return .Time,
             "Millis" => return .Millis,
             "Blob" => return .Blob,
-            "Id" => return .Id(""),
+            "Id" => { if p.peek().kind != .Lt { return .Id("") } },
             "Ctx" | "Context" => return .Ctx,
             _ => {},
         }
@@ -1231,6 +1231,7 @@ struct BCedarParsed {
     target_record: Option<str>,
     target_move: Option<str>,
     when_exprs: Vec<BExpr>,
+    unless_exprs: Vec<BExpr>,
 }
 
 fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError } {
@@ -1262,6 +1263,7 @@ fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError
             }
         }
         let when_exprs: Vec<BExpr> = []
+        let unless_exprs: Vec<BExpr> = []
         while !p.is_eof() && p.peek().kind != .Semi {
             let kw = p.expect_ident() catch { _ => break }
             if kw == "when" || kw == "unless" {
@@ -1270,11 +1272,13 @@ fn blood_parse_cedar(raw: str, pos: Pos) -> Vec<BCedarParsed> fails { ParseError
                 let _ = p.expect(.RBrace) catch { e => fail ParseError { line: pos.line, col: pos.col, message: e.message } }
                 if kw == "when" {
                     when_exprs.push(cond)
+                } else {
+                    unless_exprs.push(cond)
                 }
             }
         }
         let _ = p.eat(.Semi)
-        out.push(BCedarParsed { decide, target_record, target_move, when_exprs })
+        out.push(BCedarParsed { decide, target_record, target_move, when_exprs, unless_exprs })
     }
     out
 }

@@ -1,0 +1,85 @@
+/// A condition that is asked of another record, in each of the ways a policy is written, and where it can't stand.
+namespace temper_parse
+
+/// Pages of topics, where `rules` stand on the automaton, `on_page` on the page and `on_move` on its move.
+priv fn pages(rules: str, on_page: str = "", on_move: str = "", predicate: str = "", guard: str = "") -> str {
+    "@temper.automaton(\"pages\", roles: [\"guest\"])
+$rules
+pub enum TopicState { Open }
+@derive(temper.Entity)
+pub struct Topic { pub state: TopicState, pub people: Set<User> }
+@derive(temper.Transitions)
+impl Topic {
+    @temper.predicate
+    pub fn may_see(self, ctx: temper.Context) -> bool { match ctx.acting_for() { Some(u) => self.people.contains(u), None => false } }
+    pub fn start() -> Topic { Topic { state: TopicState.Open, people: Set() } }
+}
+pub enum PageState { Kept }
+@derive(temper.Entity)
+$on_page
+pub struct Page { pub state: PageState, pub topic: Option<Id<Topic>>, pub shelf: str, pub text: str }
+@derive(temper.Transitions)
+impl Page {
+    @temper.predicate
+    pub fn is_blank(self) -> bool { self.text == \"\" }
+    $predicate
+    pub fn add(topic: Option<Id<Topic>>, shelf: str) -> Page { Page { state: PageState.Kept, topic, shelf, text: \"\" } }
+    @temper.action
+    $on_move
+    pub fn edit(mut self, text: str) { $guard self.text = text }
+}
+"
+}
+
+/// What the page's statements ask of a topic: the field and whether it is for it to hold or not to.
+priv fn asked_of_topic(source: str) -> Vec<(str, bool)> needs { std.test.Asserts } {
+    let app = match parse_spec(source, 1) { .Ok(a) => a, .Err(why) => { std.test.fail_msg("line ${why.line}: ${why.message}"); return [] } }
+    let .Some(page) = app.find_record("Page") else { return [] }
+    let out: Vec<(str, bool)> = []
+    for st in app.statements.clone() {
+        let .WhenHolds(name) = st.when else { continue }
+        let .Some(p) = page.find_predicate(name) else { continue }
+        let (at, is_so) = match app.exprs.node(p.expr) { .Unary { op: .Not, arg } => (arg, false), _ => (p.expr, true) }
+        let .Holds { record: "Topic", link, asks: "may_see" } = app.exprs.node(at) else { continue }
+        out.push((app.exprs.link_field(link) ?? "", is_so))
+    }
+    out
+}
+
+test "what is asked of another record is the same in each of the ways to write a policy" {
+    let ways = [
+        pages("@temper.policy_stmt(\"permit role(\\\"guest\\\") on Page read * when holds(self.topic, may_see)\")"),
+        pages("@temper.policy_stmt(\"permit role(\\\"guest\\\") on Page move [edit] when holds(self.topic, may_see)\")"),
+        pages("", "@temper.permit_read(\"role(\\\"guest\\\") && holds(self.topic, may_see)\")"),
+        pages("", "", "@temper.permit(\"role(\\\"guest\\\") && holds(self.topic, may_see)\")"),
+        pages("@temper.cedar(\"permit(principal, action == Page.edit, resource) when { principal.role == \\\"guest\\\" && holds(resource.topic, may_see) };\")"),
+        pages("@temper.cedar(\"permit(principal, action == Page.read, resource) when { holds(resource.topic, may_see) };\")"),
+    ]
+    for source in ways { assert asked_of_topic(source) == [("topic", true)] }
+    assert asked_of_topic(pages("", "", "@temper.forbid(\"role(\\\"guest\\\") && !holds(self.topic, may_see)\")")) == [("topic", false)]
+    // A text names a record if the condition says of what type.
+    assert asked_of_topic(pages("@temper.policy_stmt(\"permit person on Page read * when holds(temper.id(Topic, self.shelf), may_see)\")")) == [("shelf", true)]
+    // In a predicate it stands beside anything else.
+    assert parse_spec(pages("@temper.policy_stmt(\"permit person on Page read * when is_mine\")", "", "", "@temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool { self.text == \"y\" || holds(self.topic, may_see) && self.text != \"x\" }"), 1) is .Ok(_)
+}
+
+priv fn on_read(holds: str) -> str { pages("@temper.policy_stmt(\"permit person on Page read * when $holds\")") }
+
+test "what can't be asked of another record is refused where it stands" {
+    let bad: Vec<(str, u64)> = [
+        (on_read("holds(self.text, may_see)"), 2), (on_read("holds(self.nothing, may_see)"), 2),
+        (on_read("holds(other.topic, may_see)"), 2), (on_read("holds(self.topic)"), 2),
+        (pages("@temper.policy_stmt(\"permit person on automaton deploy when holds(self.topic, may_see)\")"), 2),
+        // A statement waits on one condition, so a second is not passed over.
+        (pages("", "@temper.permit_read(\"person && is_blank && holds(self.topic, may_see)\")"), 14),
+        (pages("@temper.cedar(\"permit(principal, action == Page.edit, resource) unless { holds(resource.topic, may_see) };\")"), 2),
+        (pages("", "", "", "", "if holds(self.topic, may_see) { fail \"no\" }"), 24),
+    ]
+    for (source, line) in bad {
+        match parse_spec(source, 1) {
+            .Ok(_) => std.test.fail_msg("admitted: $source"),
+            .Err(told) => if told.line != line { std.test.fail_msg("line ${told.line}, and not $line: ${told.message}") },
+        }
+    }
+}

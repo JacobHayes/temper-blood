@@ -67,10 +67,10 @@ priv fn subscribers_in(rows: Vec<Vec<SqlParam>>) -> Vec<Subscriber> fails { Stor
 
 /// What the automaton `listener` is told of a move: of the event itself and of the fields it takes, those that the
 /// policy lets it read. `.None` if it may read nothing of the record.
-priv fn event_json(app: temper_ir.AppIr, rec: temper_ir.RecordIr, e: temper_ir.EventEntry, row: temper_ir.Row, listener: str, takes: Vec<str>) -> Option<str> {
+priv fn event_json(app: temper_ir.AppIr, rec: temper_ir.RecordIr, e: temper_ir.EventEntry, row: temper_ir.Row, listener: str, takes: Vec<str>, linked: temper_step.Linked) -> Option<str> {
     // It comes as itself, with none of this automaton's roles.
     let ctx = temper_ir.Ctx { principal: .App(listener.clone()), roles: [], groups: [], now_ms: e.now_ms, cause: .ByRequest, own_id: e.record_id.clone() }
-    let allowed = readable(app, rec, row, ctx)
+    let allowed = readable(app, rec, row, ctx, linked)
     if allowed.is_empty() { return .None }
     let members: Vec<(str, str)> = []
     for name in takes {
@@ -92,13 +92,13 @@ priv fn event_json(app: temper_ir.AppIr, rec: temper_ir.RecordIr, e: temper_ir.E
     .Some(object(members))
 }
 
-/// The statements that tell each listener of a move, as effects after the `after` that the move has of its own.
+/// The statements that tell each listener of a move, whose record asks about those in `linked`, as effects after the `after` that the move has of its own.
 /// A move that came about through `MAX_HOPS` subscriptions is told to nobody, and `notes` says so.
 ///
 /// `told` is how many the transaction has told so far. Each time that doubles, the next ones count as one more
 /// subscription down the line, so automatons that listen to each other through many subscriptions come to rest
 /// about as soon as two that do through one, and don't make sixteen times as many moves at each step.
-fn Here.tell(here: Here, subscribers: Vec<Subscriber>, rec: temper_ir.RecordIr, made: Made, by: temper_ir.Ctx, mut told: u64, mut notes: Vec<str>) -> Vec<SqlQuery> {
+fn Here.tell(here: Here, subscribers: Vec<Subscriber>, rec: temper_ir.RecordIr, made: Made, linked: temper_step.Linked, by: temper_ir.Ctx, mut told: u64, mut notes: Vec<str>) -> Vec<SqlQuery> {
     let e = made.entry
     let out: Vec<SqlQuery> = []
     for s in subscribers {
@@ -107,7 +107,7 @@ fn Here.tell(here: Here, subscribers: Vec<Subscriber>, rec: temper_ir.RecordIr, 
             notes.push("${rec.name} ${e.record_id}: `${e.move_name}` came about through ${by.hops} subscriptions, and no automaton is told of it")
             break
         }
-        let .Some(inputs) = event_json(here.app, rec, e, made.outcome.next_row, s.app, s.takes) else { continue }
+        let .Some(inputs) = event_json(here.app, rec, e, made.outcome.next_row, s.app, s.takes, linked) else { continue }
         let parcel = Parcel { kind: EffectKind.TellApp.word(), target: s.app.clone(), record: s.to_record.clone(), id: (s.to_id ?? e.record_id).clone(), move_name: s.to_move.clone(), inputs, paths: temper_ir.EffectPaths.none() }
         out.push(here.post(e, made.outcome.follow.len() + out.len(), parcel, temper_ir.Ctx { hops: by.hops + doublings(told), ..by.clone() }))
         told += 1

@@ -34,6 +34,10 @@ pub enum EvalError {
     MissingParam(str),
     /// An empty or invalid record id was passed to `AsId`.
     BadId(str),
+    /// A predicate asks something of a record that a field names, and nobody looked that record up.
+    NotLookedUp { record: str, id: str },
+    /// Predicates follow more than `MAX_LINKS` fields, one after the other.
+    TooManyLinks,
 }
 
 /// The records of one type that are kept under the record a move is on, as they were before it.
@@ -76,6 +80,11 @@ pub struct EvalEnv {
     pub children: Option<view Vec<ChildTable>> = .None,
     /// Locked entity parameter rows before the move, keyed by parameter name.
     pub entity_params: Option<view Vec<ParamRow>> = .None,
+    /// The automaton and the records that its predicates ask about besides `row`. Only a predicate has them.
+    pub linked: Option<view Linked> = .None,
+    pub app: Option<view temper_ir.AppIr> = .None,
+    /// How many fields were followed to come to `row`.
+    pub links: u64 = 0,
 }
 
 /// The value of expression `id`. It never traps: what has no value is an `EvalError`.
@@ -212,6 +221,7 @@ priv fn eval(pool: temper_ir.ExprPool, id: temper_ir.ExprId, env: EvalEnv, mut m
                         if slot.to_u64() >= memo.locals.len() { fail .BadExprId }
                         vals.push(memo.locals[slot.to_u64()].clone())
                     },
+                    .Holds { record, link, asks } => vals.push(.VBool(holds_there(pool, record.clone(), link, asks.clone(), env, mut memo)?)),
                     .Each { coll, .. } => { todo.push(.Begin(at)); todo.push(.Read(coll)) },
                     .Fold { coll, init, .. } => { todo.push(.Begin(at)); todo.push(.Read(coll)); todo.push(.Read(init)) },
                     other => {

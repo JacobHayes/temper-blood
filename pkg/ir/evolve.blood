@@ -171,6 +171,7 @@ priv fn node_digest(n: ExprNode, exprs: Vec<str>) -> str {
         .ParamStatus(param) => { put_str(mut c, "param_status"); put_str(mut c, param) },
         .RecordStatusLit { record, status } => { put_str(mut c, "record_status_lit"); put_str(mut c, record); put_str(mut c, status) },
         .AsId { record, .. } => { put_str(mut c, "as_id"); put_str(mut c, record); put_operands(mut c, n, exprs) },
+        .Holds { record, asks, .. } => { put_str(mut c, "holds"); put_str(mut c, record); put_str(mut c, asks); put_operands(mut c, n, exprs) },
         .IntRange { inclusive, .. } => { put_str(mut c, "int_range"); put_bool(mut c, inclusive); put_operands(mut c, n, exprs) },
     }
     finish(c)

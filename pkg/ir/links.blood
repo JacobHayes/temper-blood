@@ -1,0 +1,59 @@
+/// What a predicate looks at: fields of its own record, and records that some of those name, of which it asks another
+/// predicate.
+namespace temper_ir
+
+/// How many fields predicates may follow one after the other: a note's topic, the topic's course, and so on.
+pub const MAX_LINKS: u64 = 4
+
+/// A field that a predicate follows, the type of the record it names and the predicate that is asked of that.
+@derive(Eq, Hash, Show)
+pub struct Link { pub field: str, pub record: str, pub asks: str }
+
+/// The fields of its record that a predicate reads, the status field among them, and the ones it follows.
+@derive(Eq, Show)
+pub struct LooksAt { pub fields: Vec<str> = [], pub links: Vec<Link> = [] }
+
+/// The field that the `link` of a `Holds` follows, if it is one: a field that is an id, or a text that is made one.
+pub fn ExprPool.link_field(p: ExprPool, link: ExprId) -> Option<str> {
+    let at = link
+    loop {
+        match p.node(at) {
+            .RowField(name) => return .Some(name.clone()),
+            .AsId { expr, .. } | .Once { expr, .. } => { at = expr },
+            _ => return .None,
+        }
+    }
+}
+
+/// What the predicates `asked` of a record type look at together.
+pub fn AppIr.looks_at(app: AppIr, rec: RecordIr, asked: [str]) -> LooksAt {
+    let out = LooksAt {}
+    let todo: Vec<ExprId> = []
+    let seen = Set.new<ExprId>()
+    for name in asked { if rec.find_predicate(name) is .Some(p) { todo.push(p.expr) } }
+    while todo.len() > 0 {
+        let at = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if !seen.insert(at) { continue }
+        let node = app.exprs.node(at)
+        match node {
+            .RowField(name) => if !out.fields.contains(name) { out.fields.push(name.clone()) },
+            .RowStatus => if !out.fields.contains(rec.status_field) { out.fields.push(rec.status_field.clone()) },
+            .Holds { record, link, asks } => if app.exprs.link_field(link) is .Some(field) {
+                let one = Link { field, record: record.clone(), asks: asks.clone() }
+                if !out.links.contains(one) { out.links.push(one) }
+            },
+            _ => {},
+        }
+        todo.append_copy(node.operands())
+    }
+    out
+}
+
+/// The id of the record that a field's value names, if it names one.
+pub fn Value.link_target(v: Value) -> Option<str> {
+    match v {
+        .VId(id) | .VStr(id) | .VSome(.VId(id)) | .VSome(.VStr(id)) => if id.is_empty() { .None } else { .Some(id.clone()) },
+        _ => .None,
+    }
+}

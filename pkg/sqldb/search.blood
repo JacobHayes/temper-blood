@@ -78,8 +78,8 @@ priv fn run_search<E>(here: Here, record: str, words: Vec<str>, top: u64, reader
     let texts: Vec<str> = [f.name.clone() for f in rec.fields if is_text(f.ty)]
     let asked = asked_words(rec, words, texts) catch { QueryError { reason, names, .. } => fail StoreError.Refused(refusal(.InputRefused, reason, names)) }
     let called = asked_words(rec, words, [title.clone()]) catch { QueryError { reason, names, .. } => fail StoreError.Refused(refusal(.InputRefused, reason, names)) }
-    let .Some(wanted) = asked.within(rec, sight).among(rec, sight.visible()) else { return found }
-    let first = called.within(rec, sight)
+    let .Some(wanted) = asked.within(here, rec, sight).among(here, rec, sight.visible()) else { return found }
+    let first = called.within(here, rec, sight)
     // The database looks at every record, which is what a search takes its time for. So it does that once, and says which
     // ones to read: those that have the letters in their title, and then those that have them elsewhere.
     let elsewhere: Vec<Hit> = []
@@ -97,9 +97,10 @@ priv fn run_search<E>(here: Here, record: str, words: Vec<str>, top: u64, reader
             let ids: Vec<SqlParam> = []
             while at < named.len() && ids.len() < at_once && (cell_int(named[at], 1)? == 0) == in_titles { ids.push(named[at][0].clone()); at += 1 }
             if !in_titles && found.hits.len() + later > top { break }
-            for cells in ask(page_query(here.space.to_owned(), rec, here.dialect, these(rec, ids), at_once))? {
-                let s = read_stored(rec, cells)?
-                let allowed = readable_by(here.app, rec, s.id, s.row, readers)
+            let page = [read_stored(rec, cells)? for cells in ask(page_query(here.space.to_owned(), rec, here.dialect, these(rec, ids), at_once))?]
+            let linked = gather_page<E>(here, rec, page.view_of(), { q => ask(q)? })?
+            for s in page {
+                let allowed = readable_by(here.app, rec, s.id, s.row, readers, linked)
                 if allowed.is_empty() { continue }
                 let .Some(hit) = hit_in(rec, s, title, words, texts.filter({ t => allowed.contains(t) }), allowed) else { misses += 1; continue }
                 if hit.in_title { found.hits.push(hit) } else { elsewhere.push(hit); if !in_titles { later += 1 } }
@@ -143,8 +144,8 @@ priv fn named_query(space: str, rec: temper_ir.RecordIr, dialect: Dialect, wante
 /// The records that have each word in one of these fields, the last changed first.
 priv fn asked_words(rec: temper_ir.RecordIr, words: Vec<str>, names: Vec<str>) -> Ask fails { QueryError } {
     let ask = read_ask(rec, "", "updated desc", .None)?
-    let fields: Vec<(Named, temper_policy.RowTest)> = []
-    for name in names { fields.push((named(rec, name)?, .Yes)) }
+    let fields: Vec<(Named, Filter)> = []
+    for name in names { fields.push((named(rec, name)?, .And([]))) }
     ask.filter = .Some(.And([.AnyText { fields: fields.clone(), pattern: w.clone() } for w in words]))
     ask
 }

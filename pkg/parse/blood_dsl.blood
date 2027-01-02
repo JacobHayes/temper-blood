@@ -259,6 +259,8 @@ priv fn bs_parse_policy_stmt(mut p: BsParser) -> temper_ir.PolicyStmt fails { Pa
     let when = if !bs_at_temporal(p, "when") && p.eat_word("when") {
         if p.eat_word("Always") || p.eat_word("always") {
             temper_ir.When.Always
+        } else if p.at_word("holds") && p.peek_at(1).kind == .Sign && p.peek_at(1).text == "(" {
+            temper_ir.When.WhenHolds(bs_parse_link_condition(mut p)?)
         } else {
             temper_ir.When.WhenHolds(p.expect_ident()?)
         }
@@ -279,6 +281,36 @@ priv fn bs_parse_policy_stmt(mut p: BsParser) -> temper_ir.PolicyStmt fails { Pa
         }
     }
     stmt
+}
+
+/// `holds(self.topic, may_see)`, as the name of the predicate that `bl_add_link_conditions` makes of it.
+priv fn bs_parse_link_condition(mut p: BsParser) -> str fails { ParseError } {
+    p.expect_word("holds")?
+    p.expect_sign("(")?
+    let link = bs_parse_link(mut p)?
+    p.expect_sign(",")?
+    let asks = p.expect_ident()?
+    p.expect_sign(")")?
+    "holds($link, $asks)"
+}
+
+/// `self.topic`, or `temper.id(Topic, self.topic)` for a text that is the id of a record.
+priv fn bs_parse_link(mut p: BsParser) -> str fails { ParseError } {
+    let pos = p.peek().pos
+    let word = p.expect_ident()?
+    if word == "temper" {
+        p.expect_sign(".")?
+        p.expect_word("id")?
+        p.expect_sign("(")?
+        let record = p.expect_ident()?
+        p.expect_sign(",")?
+        let field = bs_parse_link(mut p)?
+        p.expect_sign(")")?
+        return "temper.id($record, $field)"
+    }
+    if !(word is "self" | "resource") { fail wrong(pos, "`holds` follows a field of the record, as in `holds(self.topic, may_see)`, and not `$word`") }
+    p.expect_sign(".")?
+    "self.${p.expect_ident()?}"
 }
 
 priv fn bs_at_temporal(p: BsParser, word: str) -> bool {
