@@ -98,6 +98,11 @@ priv fn read(fields: str) -> std.json.Doc from { fields } { std.json.Doc.parse(f
 
 // ---- What the rules say
 
+/// Whether any rule goes by what a record of this kind holds.
+pub fn Rules.reads(r: Rules, kind: Kind) -> bool {
+    r.presence.any({ p => p.kind == kind }) || r.aim.any({ a => a.kind == kind }) || r.closed.any({ c => c.kind == kind }) || r.learn.any({ l => l.kind == kind }) || r.boards.any({ b => b.app == kind.app })
+}
+
 /// Who a frame on a channel goes to.
 @derive(Eq, Show)
 pub enum Verdict {

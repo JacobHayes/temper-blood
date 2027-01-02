@@ -8,6 +8,10 @@
 /// With `Accept: text/event-stream` the answer goes on, and has several types if there are several `set`s, each with its
 /// own `after` behind it. Each `answer` event is `{"set", "status", "body"}`: what a request for that type alone would
 /// be answered then. A type is not followed any more after a status other than 200. One without a `set` is the last.
+///
+/// A `set` with an `id` behind it is that record alone. Its events have that `id`, and as their body what a `GET` of the
+/// record would answer its caller then: one at once, and one whenever it
+/// has moved or the status is another, so that whoever may read it no more is told that and nothing else.
 namespace temper_serve
 
 /// How many records an answer has if nobody says.
@@ -20,7 +24,7 @@ priv const CHANGES_HOLD_MS: u64 = 60_000
 priv const WHOLE_MAX: u64 = 9_007_199_254_740_991
 
 @derive(Eq, Show)
-pub struct ChangesAsk { pub record: str, pub after: Option<u64> = .None, pub top: u64 = CHANGES_USUAL, pub hold_ms: u64 = CHANGES_HOLD_MS }
+pub struct ChangesAsk { pub record: str, pub id: Option<str> = .None, pub after: Option<u64> = .None, pub top: u64 = CHANGES_USUAL, pub hold_ms: u64 = CHANGES_HOLD_MS }
 
 /// Read the query. A part this server does not know is refused, as in a list.
 pub fn ChangesAsk.parse(query: str) -> Result<ChangesAsk, Answer> {
@@ -62,7 +66,12 @@ pub fn streams_in(query: str) -> Result<Vec<ChangesAsk>, Answer> {
     if each.len() > STREAM_SETS { return .Err(coded(400, "bad_query_value", "a stream follows up to $STREAM_SETS types of record", "set")) }
     let asks: Vec<ChangesAsk> = []
     for parts in each {
-        match ChangesAsk.parse(std.text.join(parts, "&")) { .Ok(ask) => asks.push(ask), .Err(answer) => return .Err(answer.clone()) }
+        let id: Option<str> = .None
+        if parts.find({ p => p.starts_with("id=") }) is .Some(part) {
+            id = query_text(part["id=".len()..part.len()])
+            if (id ?? "").is_empty() { return .Err(coded(400, "bad_query_value", "`id` should name a record", "id")) }
+        }
+        match ChangesAsk.parse(std.text.join(parts.filter { p => !p.starts_with("id=") }, "&")) { .Ok(ask) => asks.push(ChangesAsk { id, ..ask }), .Err(answer) => return .Err(answer.clone()) }
     }
     .Ok(asks)
 }
@@ -117,11 +126,13 @@ priv fn Engine.changes_once(mut e: Engine, app: temper_sqldb.Address, ask: Chang
 // ---- Streams
 
 /// One type that a stream follows. Up to `seen` nothing is for its caller, who held what `who` does when it was last read for them.
-pub struct Followed { pub ask: ChangesAsk, pub seen: u64 = 0, pub who: Caller = Caller {}, pub is_new: bool = true }
+/// Of a record alone, `told` is the status of what was last said, and the record's count of moves.
+pub struct Followed { pub ask: ChangesAsk, pub told: Option<(u64, u64)> = .None, pub seen: u64 = 0, pub who: Caller = Caller {}, pub is_new: bool = true }
 
-/// One event of a stream: what there is to say of a type, or of all of them with no `set`.
-pub fn answer_event(set: Option<str>, answer: Answer) -> str {
+/// One event of a stream: what there is to say of a type, of its record `id`, or of everything with no `set`.
+pub fn answer_event(set: Option<str>, answer: Answer, id: Option<str> = .None) -> str {
     let members: Vec<(str, str)> = [("status", "${answer.status}"), ("body", answer.body.clone())]
+    if id is .Some(name) { members.push(("id", std.json.encode(name))) }
     if set is .Some(name) { members.push(("set", std.json.encode(name))) }
     "event: answer\ndata: ${object(members)}\n\n"
 }

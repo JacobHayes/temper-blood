@@ -147,7 +147,8 @@ priv fn Gateway.take_status(mut g: Gateway, status: Status) needs { std.sys.Cloc
             g.say(g.sockets[k].at, text)
             if !is_new_version { continue }
             // The records have the new version's fields now, and its policy says who may see them.
-            for sub in mut g.sockets[k].subs { if sub.sent.is_some() { sub.again_ms = .Some(elapsed_ms()) } }
+            for sub in mut g.sockets[k].subs { if sub.sent.is_some() { sub.is_evolved = true } }
+            if !g.sockets[k].subs.is_empty() { g.opens_soon(k); g.rouse(g.sockets[k].at) }
         }
     }
 }

@@ -1,4 +1,5 @@
-/// A rule of several conditions, from its deploy to what it lets each caller do.
+/// A rule of several conditions, from its deploy to what it lets each caller do, and a page that follows one record for a
+/// caller who loses it.
 namespace temper_serve
 
 /// Notes on topics. `on_edit` stands on the note's `edit`, and `above` on the automaton.
@@ -87,5 +88,57 @@ test "a version whose rule has a part that would not count is not deployed, and 
             if !said.body.contains(named) { std.test.fail_msg("it does not name $named: ${said.body}") }
             std.test.assert_eq("is there", termed_asks(mut a, "GET @/Topic", termed_as("kim")), 404)
         }
+    }
+}
+
+test "a stream of one record tells its caller of each move, until something lets them read it no more" {
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let dir = std.r#test.TempDir.with_prefix("temper-stream-one")?
+        defer std.r#test.TempDir.close(move dir)?
+        let server = Server.open(Engine.open("a", .Files { dir: dir.join("sql")? }, Edges.none())?, 0)?
+        defer Server.close(move server)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let source = termed("@temper.policy_stmt(\"permit person on Note read * when holds(self.topic, may_see)\")\n@temper.policy_stmt(\"permit role(guest) on Note read [state]\")", "@temper.permit(\"person\")")
+        let made = server.engine.admit("t1", source)
+        std.test.assert_eq("${made.body}", made.status, 200)
+        let asks: Vec<(str, str)> = [("Topic/t/start", "{}"), ("Topic/t/let_in", "{\"who\":\"kim\"}"), ("Topic/t/let_in", "{\"who\":\"lee\"}"), ("Note/n/add", "{\"by\":\"kim\",\"topic\":\"t\"}"), ("Note/other/add", "{\"by\":\"kim\",\"topic\":\"t\"}")]
+        for (path, body) in asks { std.test.assert_eq(path, listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/$path", termed_as("kim"), body)?, "HTTP/1.1 200") }
+
+        let clients = Vec.new_linear<std.os.Fd>()
+        defer Vec.drain_with(move clients) { move fd => std.sys.Net.close_quiet(move fd) }
+        // Max is on no topic, and hears that from the start.
+        for (who, first) in [("kim", "\"status\":200"), ("lee", "\"status\":200"), ("max", "\"id\":\"n\"")] {
+            clients.push_linear(waits_sent(server, sent("GET /tenants/t1/automatons/termed/tdata/$$events?set=Note&id=n", "${termed_as(who)}\r\nAccept: text/event-stream", ""))?)
+            let heard = hear(mut server, jobs, done, clients[clients.len_linear() - 1], "}\n\n")?
+            assert has(heard, [first.clone(), "\"id\":\"n\"", "\"set\":\"Note\""])
+            std.test.assert_eq("$who is shown it", heard.contains("\"by\""), who != "max")
+        }
+        // Another record is no news, and each move of this one is.
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/Note/other/edit", termed_as("kim"), "{\"text\":\"x\"}")? == "HTTP/1.1 200"
+        for client in clients.view_linear() { assert waits_still(mut server, jobs, done, client)? }
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/Note/n/edit", termed_as("kim"), "{\"text\":\"first\"}")? == "HTTP/1.1 200"
+        for i in 0..2 { assert has(hear(mut server, jobs, done, clients[i], "}\n\n")?, ["\"first\""]) }
+        assert waits_still(mut server, jobs, done, clients[2])?
+
+        // Lee is let go of: the record itself has not moved, and lee is told at once, and of nothing that comes after.
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/Topic/t/let_go", termed_as("kim"), "{\"who\":\"lee\"}")? == "HTTP/1.1 200"
+        let lost = hear(mut server, jobs, done, clients[1], "}\n\n")?
+        assert !lost.contains("\"status\":200") && !lost.contains("first")
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/Note/n/edit", termed_as("kim"), "{\"text\":\"second\"}")? == "HTTP/1.1 200"
+        assert has(hear(mut server, jobs, done, clients[0], "}\n\n")?, ["\"second\""])
+        for i in 1..3 { assert waits_still(mut server, jobs, done, clients[i])? }
+
+        // Let in again, or given a role, they are shown what may be read then.
+        assert listed_asks(mut server, jobs, done, "POST /tenants/t1/automatons/termed/Topic/t/let_in", termed_as("kim"), "{\"who\":\"lee\"}")? == "HTTP/1.1 200"
+        assert has(hear(mut server, jobs, done, clients[1], "}\n\n")?, ["\"status\":200", "\"second\""])
+        let grants = "POST /tenants/t1/automatons/termed/grants"
+        assert listed_asks(mut server, jobs, done, grants, termed_as("rita", "owner"), "{\"subject\":\"max\",\"role\":\"guest\"}")? == "HTTP/1.1 200"
+        let given = hear(mut server, jobs, done, clients[2], "}\n\n")?
+        assert has(given, ["\"status\":200", "\"Open\""]) && !given.contains("second")
+        assert listed_asks(mut server, jobs, done, "$grants/take", termed_as("rita", "owner"), "{\"subject\":\"max\",\"role\":\"guest\"}")? == "HTTP/1.1 200"
+        assert !hear(mut server, jobs, done, clients[2], "}\n\n")?.contains("\"status\":200")
     }
 }

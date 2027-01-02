@@ -44,6 +44,12 @@ fn PlayedTemper.events(t: PlayedTemper, who: str, path: str) -> str {
     let events: Vec<str> = []
     for ask in path.split("set=").slice(1, path.split("set=").len()) {
         let set: str = ask.split("&")[0].clone()
+        if ask.contains("&id=") {
+            let id: str = ask.split("&id=")[1].split("&")[0].clone()
+            let (status, body): (u64, str) = if t.kept_from.contains(who) { (403, "{\"code\":\"not_allowed\"}") } else if t.none_for.contains(who) { (404, "{}") } else { (200, "{\"event_seq\":${t.position}}") }
+            events.push("event: answer\ndata: {\"status\":$status,\"body\":$body,\"id\":\"$id\",\"set\":\"$set\"}\n\n")
+            continue
+        }
         let gone = if t.gone.is_empty() { "" } else { ",\"gone\":[\"${t.gone}\"]" }
         let rows = if ask.contains("after=${t.position}") || !t.gone.is_empty() { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
         let (status, body): (u64, str) = if t.kept_from.contains(who) || set != "Task" { (403, "{\"code\":\"not_allowed\"}") } else { (200, "{\"rows\":[$rows],\"after\":${t.position}$gone}") }
@@ -129,6 +135,34 @@ test "a socket is sent a record's moves as its own caller may read them, also wh
         assert kept.text.contains("\"status\":403") && !kept.text.contains("\"position\":3,")
         t.position = 4
         assert !played_turns(mut g, t, orders, done, viewer, "\"position\":4,", 600)?.text.contains("\"SNAPSHOT\"")
+    }
+}
+
+test "a socket is told no more of a record once its own caller may not read it, whatever the gateway's reader may" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = played_gateway()?
+        defer Gateway.close(move g)
+        let t = PlayedTemper { issuer: issuer()? }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let (vera, lee) = (played_socket(g, t, "vera", 600)?, played_socket(g, t, "lee", 600)?)
+        defer std.sys.Net.close_quiet(move vera)
+        defer std.sys.Net.close_quiet(move lee)
+        assert played_turns(mut g, t, orders, done, vera, "\"position\":1,", 5_000)?.text.contains("\"position\":1,")
+        assert played_turns(mut g, t, orders, done, lee, "\"position\":1,", 5_000)?.text.contains("\"position\":1,")
+
+        // The record is there for her no more, and the next change is for the others alone.
+        t.none_for = ["vera"]
+        t.position = 2
+        let lost = played_turns(mut g, t, orders, done, vera, "\"SNAPSHOT\"", 5_000)?.text
+        assert lost.contains("\"gone\"") && !lost.contains("shown_to")
+        assert played_turns(mut g, t, orders, done, lee, "\"position\":2,", 5_000)?.text.contains("\"shown_to\":\"lee\"")
+        // What the others say to each other there is not for her either.
+        played_send(lee, cursor_frame("after"))?
+        t.position = 3
+        assert played_turns(mut g, t, orders, done, vera, "nothing", 1_200)?.text == ""
     }
 }
 

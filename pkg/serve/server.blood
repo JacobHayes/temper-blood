@@ -1136,12 +1136,12 @@ priv fn delegation_of(caller: Caller) -> str { "${caller.held_in.clone() ?? ""} 
 
 /// What was found in one pass over the streams, so that a caller's many are read for once: what there is to say to them, and
 /// whether a change is for them at all. `marks` are those of the automatons whose changes are not for everyone.
-priv struct Told { answers: Map<str, Changed>, heeds: Map<str, bool>, marks: Map<temper_sqldb.Address, temper_sqldb.Marks> }
+priv struct Told { answers: Map<str, Changed>, records: Map<str, Answer>, heeds: Map<str, bool>, marks: Map<temper_sqldb.Address, temper_sqldb.Marks> }
 
 priv fn Told.of(glances: Map<temper_sqldb.Address, Glance>) -> Told {
     let marks = Map.new<temper_sqldb.Address, temper_sqldb.Marks>()
     glances.for_each { app, glance => if glance is .Stirred(stir) { marks.insert(app.clone(), stir.marks.clone()) } }
-    Told { answers: Map.new<str, Changed>(), heeds: Map.new<str, bool>(), marks }
+    Told { answers: Map.new<str, Changed>(), records: Map.new<str, Answer>(), heeds: Map.new<str, bool>(), marks }
 }
 
 /// What a look means for one type that a stream of the caller `known` follows.
@@ -1163,6 +1163,24 @@ priv fn Server.tell_stream(mut s: Server, i: u64, glances: Map<temper_sqldb.Addr
     let is_new = sets.any { set => set.is_new }
     let left: Vec<Followed> = []
     for set in sets {
+        if set.ask.id is .Some(id) {
+            let place = Place { app: app.clone(), record: set.ask.record.clone(), id: id.clone() }
+            if !set.is_new && glances.get_view(app) is .Some(.Stirred(stir)) && !stir.touched(place.record, id) { left.push(set.clone()); continue }
+            // Its caller is judged each time, whatever it was that changed.
+            let key = "$known ${place.record} $id"
+            if !told.records.contains(key) { told.records.insert(key.clone(), s.engine.ask(place, .Read { caller: caller.clone(), brief: true })) }
+            let .Some(answer) = told.records.get_cloned(key) else { continue }
+            if answer.status >= 500 {
+                s.conns[i].sending.push_bytes(says.view_of())
+                s.conns[i].last = true
+                return
+            }
+            let now: (u64, u64) = (answer.status, moves_in(answer))
+            if set.told != .Some(now) { says.push_str(answer_event(.Some(place.record.clone()), for_unikon(answer, s.engine.bundle_of(app)), .Some(id.clone()))) }
+            // What no automaton here has can't be seen to come.
+            if s.engine.has_type(place) { left.push(Followed { ask: set.ask.clone(), told: .Some(now), is_new: false }) }
+            continue
+        }
         let its = Followed { ask: set.ask.clone(), seen: set.seen, who: set.who.clone(), is_new: false }
         if !set.is_new {
             match s.due_of(app, its, known, glances, mut told) {
@@ -1193,6 +1211,13 @@ priv fn Server.tell_stream(mut s: Server, i: u64, glances: Map<temper_sqldb.Addr
     // It would hold this node's memory for as long as it does not read.
     if s.conns[i].sending.len() > BACKLOG_MAX && !is_new { s.conns[i].broken = true }
     s.conns[i].waiting = .Some(.Stream { app, sets: left, caller, known, until_ms, told_ms: if says.is_empty() { told_ms } else { elapsed_ms() } })
+}
+
+/// How many moves the record in this answer has had, or 0 if it has none to show.
+priv fn moves_in(answer: Answer) -> u64 {
+    if answer.status != 200 { return 0 }
+    let doc = std.json.Doc.parse(answer.body) catch { std.json.Bad { .. } => return 0 }
+    number_in(doc.root(), "event_seq").to_u64()
 }
 
 /// Tell a stream why there is no more to come, and let it go.

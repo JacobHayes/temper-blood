@@ -439,12 +439,6 @@ priv fn says_more(token: str) -> Vec<(str, str)> {
     members_of(doc.root()).filter({ m => !(m.0 is "iss" | "aud" | "sub" | "exp" | "iat" | "guest") })
 }
 
-/// Whether a record stands behind this token, which ends it whenever that record says so.
-fn is_delegated(token: str) -> bool {
-    let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return false }
-    doc.root().get("delegation_in").is_some()
-}
-
 /// The record that stands behind an agent's key, or `.None` for a token that is no such key.
 priv fn renewable(token: str) -> Option<str> {
     let doc = std.json.Doc.parse_bytes(said_in(token) ?? []) catch { std.json.Bad { .. } => return .None }

@@ -88,11 +88,9 @@ priv fn run_order(shapes: std.sync.Mutex<Shapes>, temper: str, move order: Order
 priv enum Why {
     /// To see a hub's record move.
     Watch { key: Key, serial: u64 },
-    /// To show a socket a record that it asked to follow, as it may see it.
-    Open { socket: u64, key: Key, serial: u64 },
-    /// To show a socket a record that this gateway's reader may not read, once it has moved.
-    Follow { socket: u64, key: Key, serial: u64 },
-    /// To tell a socket of the changes of all the types that it follows.
+    /// To show a socket a record that it follows, as Temper said it is for the socket's caller.
+    Show { socket: u64, key: Key, serial: u64 },
+    /// To tell a socket of the changes of all the records and types that it follows.
     Stream { socket: u64, serial: u64 },
     Move { socket: u64, command: str, key: Key, lesson: Option<Lesson> },
     Tell { key: Key, subject: str },
@@ -178,8 +176,6 @@ priv struct Socket {
     token: str,
     /// When that token ends, in seconds since 1970.
     until_secs: u64,
-    /// Whether a record stands behind that token, and so may end it sooner.
-    is_delegated: bool,
     reader: Reader,
     subs: Vec<Sub>,
     sets: Vec<SetSub>,
@@ -202,19 +198,17 @@ priv struct Sub {
     serial: u64,
     /// Whether the browser had the record before.
     is_back: bool,
-    /// The position it was last sent, or `.None` until its own read has shown that it may see the record.
+    /// The position it was last sent, or `.None` until Temper has said how the record is for the socket's caller.
     sent: Option<u64>,
-    /// Whether its own read found a record. Until one does, it is sent nothing that another's read found.
+    /// Whether the record was there for its caller then.
     is_there: bool = false,
-    /// Whether it was shown a record that is there for its caller no more. It looks for that one itself.
+    /// Whether it was shown a record that is there for its caller no more.
     is_lost: bool = false,
-    /// When to read it, until a read has shown it.
-    again_ms: Option<u64>,
-    misses: u64,
-    /// The socket's own watch of it, for a record that the reader may not read: whether a read is under way, and when
-    /// the next one is due.
+    /// Whether the automaton has another version since it was last sent the record.
+    is_evolved: bool = false,
+    /// Whether a worker reads what Temper said of it, and what Temper has said since: the status and the body.
     reading: bool = false,
-    read_ms: u64 = 0,
+    next: Option<(u64, str)> = .None,
 }
 
 /// A type of record whose changes a socket follows.
@@ -372,7 +366,6 @@ pub fn Gateway.turn(mut g: Gateway, orders: std.sync.Channel<Order>, done: std.s
     g.sweep()
     g.let_go()
     g.send_held()
-    g.open_again()
     g.tell_records()
     g.watch_records()
     g.watch_sets()
@@ -443,10 +436,6 @@ priv fn Gateway.due_ms(g: Gateway, i: u64) -> u64 needs { std.sys.Clock } {
     let left = if g.sockets[k].until_secs < wall { std.u64.saturating_sub(g.sockets[k].until_secs * 1_000, wall) } else { PING_MS }
     due = std.num.min(std.num.min(due, now + left), std.num.min(g.sockets[k].heard_ms + SILENT_MS, g.sockets[k].pinged_ms + PING_MS))
     if g.sockets[k].lanes.next_ms() is .Some(at) { due = std.num.min(due, at) }
-    for sub in g.sockets[k].subs {
-        if sub.again_ms is .Some(at) { due = std.num.min(due, at) }
-        if !sub.reading && g.watches_itself(g.sockets[k], sub) { due = std.num.min(due, sub.read_ms) }
-    }
     if g.sockets[k].opens_ms is .Some(at) { due = std.num.min(due, at) }
     due
 }
@@ -853,7 +842,6 @@ priv fn Gateway.let_go(mut g: Gateway) needs { std.sys.Net } {
 priv fn Gateway.is_wanted(g: Gateway, why: Why) -> bool {
     match why {
         .Watch { serial, .. } => g.hub_of(serial).is_some(),
-        .Follow { socket, key, serial, .. } => g.socket_at(socket) is .Some(k) && g.sockets[k].subs.any({ sub => sub.key == key && sub.serial == serial }),
         .Stream { socket, serial } => g.socket_at(socket) is .Some(k) && g.sockets[k].stream == .Some(serial),
         .Pass { conn, .. } | .List { conn, .. } => g.conn_at(conn).is_some(),
         _ => true,
@@ -868,19 +856,14 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
     match why {
         .Watch { key, serial } => {
             let .Some(h) = g.hubs.find_index({ h => h.serial == serial }) else { return }
-            let was_refused = g.hubs[h].is_refused
             if found is .Seen { snapshot } {
                 let has_moved = g.hubs[h].take(snapshot, now)
-                if has_moved { g.has_moved(key, serial, snapshot) }
+                if has_moved { g.has_moved(key, snapshot) }
             } else {
                 if g.hubs[h].fail(now) { g.troubles.push("cannot read ${key.app}/${key.record}/${key.id}: ${words_of(reply)}") }
-                g.hubs[h].is_refused = reply is .Refused { status, .. } && status is 401 | 403
             }
-            // Whoever follows it may have to watch it by themselves now.
-            if g.hubs[h].is_refused != was_refused { for at in g.hubs[h].followers.clone() { g.rouse(at) } }
         },
-        .Open { socket, key, serial } => g.show(socket, key, serial, reply),
-        .Follow { socket, key, serial } => g.show_moved(socket, key, serial, reply),
+        .Show { socket, key, serial } => g.show(socket, key, serial, reply),
         .Stream { socket, serial } => g.stream_ended(socket, serial, reply),
         .Move { socket, command, key, lesson } => g.answer_move(socket, command, key, lesson, reply),
         .Tell { key, subject } => {
@@ -963,7 +946,6 @@ priv fn Gateway.open_socket(mut g: Gateway, i: u64, app: str, own: Option<Key>, 
         own: own.clone(),
         subject: subject.clone(),
         until_secs: ends_secs(token) ?? 0,
-        is_delegated: is_delegated(token),
         token,
         reader: Reader.new(),
         subs: [],
@@ -1056,11 +1038,11 @@ priv fn Gateway.do_ask(mut g: Gateway, k: u64, text: str) needs { Loop } {
             if g.sockets[k].sets.any({ s => s.set == set }) { return }
             if g.sockets[k].sets.len() >= SETS_MAX { g.say_error(at, .None, 400, "a socket may follow $SETS_MAX types of record", .Set(set)); return }
             g.sockets[k].sets.push(SetSub { set, after })
-            g.sockets[k].opens_ms = .Some(elapsed_ms() + GATHER_MS)
+            g.opens_soon(k)
         },
         .UnsubscribeSet { set } => {
             g.sockets[k].sets.retain { s => s.set != set }
-            if g.sockets[k].sets.is_empty() { g.stream_closes(k) }
+            if g.sockets[k].sets.is_empty() && g.sockets[k].subs.is_empty() { g.stream_closes(k) }
         },
         .Move { command, name, input, target } => {
             let .Some(key) = key_of(app, own, target) else { g.say_error(at, .Some(command), 400, NO_RECORD_NAMED); return }
@@ -1092,7 +1074,7 @@ priv fn kind_of(key: Key) -> Kind { Kind { app: key.app.clone(), record: key.rec
 
 // ---- Following records
 
-/// Have a socket follow a record. It hears of it once a read of its own has shown that it may.
+/// Have a socket follow a record. Its stream says how the record is for its own caller, now and whenever that changes.
 priv fn Gateway.follow(mut g: Gateway, k: u64, key: Key, is_back: bool) needs { std.sys.Clock } {
     let at = g.sockets[k].at
     if g.sockets[k].subs.any({ sub => sub.key == key }) { return }
@@ -1101,74 +1083,80 @@ priv fn Gateway.follow(mut g: Gateway, k: u64, key: Key, is_back: bool) needs { 
         g.hubs[h].serial
     } else {
         let n = g.new_number()
-        g.hubs.push(Hub { key: key.clone(), serial: n })
+        g.hubs.push(Hub { key: key.clone(), serial: n, read_ms: if g.config.rules.reads(kind_of(key)) { 0 } else { NEVER } })
         n
     }
     if g.hub_of(serial) is .Some(h) { g.hubs[h].followers.push(at) }
     g.rouse(at)
-    g.sockets[k].subs.push(Sub { key: key.clone(), serial, is_back, sent: .None, again_ms: .Some(elapsed_ms()), misses: 0 })
+    g.sockets[k].subs.push(Sub { key: key.clone(), serial, is_back, sent: .None })
+    g.opens_soon(k)
 }
 
 priv fn Gateway.unfollow(mut g: Gateway, k: u64, key: Key) {
     if g.sockets[k].subs.find_index({ sub => sub.key == key }) is .Some(j) && g.sockets[k].subs.try_remove(j) is .Some(gone) { g.follow_no_more(g.sockets[k].at, gone.serial) }
     g.has_left = true
+    if g.sockets[k].sets.is_empty() && g.sockets[k].subs.is_empty() { g.stream_closes(k) }
 }
 
 priv fn Gateway.follow_no_more(mut g: Gateway, socket: u64, serial: u64) { if g.hub_of(serial) is .Some(h) { g.hubs[h].followers.retain { at => at != socket } } }
 
-/// Read each record that a socket has yet to be shown, as the player themselves.
-priv fn Gateway.open_again(mut g: Gateway) needs { std.sys.Clock } {
-    let now = elapsed_ms()
-    for at in g.up.clone() {
-        let .Some(k) = g.socket_at(at) else { continue }
-        for j in 0..g.sockets[k].subs.len() {
-            if !(g.sockets[k].subs[j].again_ms is .Some(due) && now >= due) { continue }
-            g.sockets[k].subs[j].again_ms = .None
-            let key = g.sockets[k].subs[j].key.clone()
-            let serial = g.sockets[k].subs[j].serial
-            let errand = Errand.Read { key: g.at_temper(key), token: g.sockets[k].token.clone(), beyond: .None, patience_ms: 0 }
-            g.ask(errand, .Open { socket: g.sockets[k].at, key, serial })
-        }
-    }
+/// Take how Temper says a record is for a socket's caller now. What is said while a worker still reads what was said before waits,
+/// so that a socket is shown one after the other, and only the last of several.
+priv fn Gateway.take_record(mut g: Gateway, k: u64, j: u64, status: u64, body: str) {
+    if g.sockets[k].subs[j].reading { g.sockets[k].subs[j].next = .Some((status, body.clone())); return }
+    g.sockets[k].subs[j].reading = true
+    let key = g.sockets[k].subs[j].key.clone()
+    let n = g.new_number()
+    let errand = Errand.Read { key: g.at_temper(key), token: g.sockets[k].token.clone(), beyond: .None, patience_ms: 0 }
+    g.asked.insert(n, Asked { why: .Show { socket: g.sockets[k].at, key, serial: g.sockets[k].subs[j].serial }, held: .None })
+    g.waiting.push(Order { n, errand, answer: .Some(temper_remote.HttpResponse { status, headers: [], body: std.bytes.of_str(body) }) })
 }
 
-/// Show a socket the record that its own read found.
+/// Show a socket a record that it follows, if it is another for its caller than what the socket has.
 priv fn Gateway.show(mut g: Gateway, socket: u64, key: Key, serial: u64, reply: Reply) needs { std.sys.Clock } {
     let .Some(k) = g.socket_at(socket) else { return }
     g.rouse(socket)
     let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.key == key && sub.serial == serial }) else { return }
+    g.sockets[k].subs[j].reading = false
+    if g.sockets[k].subs[j].next.take() is .Some((status, body)) { g.take_record(k, j, status, body); return }
     // An automaton that is not there may come yet, unless this socket has seen it.
-    let answer = if g.sockets[k].subs.any({ sub => sub.is_there }) { reply.clone() } else { reply.or_no_record() }
+    let answer = if g.sockets[k].subs.any({ sub => sub.is_there || sub.is_lost }) { reply.clone() } else { reply.or_no_record() }
     match answer {
         .Seen { snapshot } => {
-            let is_first = g.sockets[k].subs[j].sent.is_none()
-            let was_there = g.sockets[k].subs[j].is_there
+            let sub = g.sockets[k].subs[j].clone()
             let is_there = snapshot.body != "null"
-            // For them there is still none, and that is all they are to know of it.
-            if !is_first && !was_there && !is_there { return }
-            let reason = if !is_first { if was_there { "evolved" } else { "commit" } } else if g.sockets[k].subs[j].is_back { "reconnect" } else { "initial" }
-            g.sockets[k].subs[j].sent = .Some(snapshot.position)
             g.sockets[k].subs[j].is_there = is_there
-            g.observe(key, snapshot)
-            g.say(socket, snapshot_text(target_of(key), snapshot, reason, wall_ms()))
-            // The watch may have seen more by now, and will not say it twice.
-            if is_there && g.hub_of(serial) is .Some(h) && g.hubs[h].latest is .Some(latest) && latest.position > snapshot.position {
-                g.sockets[k].subs[j].sent = .Some(latest.position)
-                g.say(socket, snapshot_text(target_of(key), latest, "commit", wall_ms()))
+            if !is_there {
+                g.sockets[k].subs[j].is_lost = sub.is_there || sub.is_lost
+                // What they were shown is there for them no more. They knew of it, so they are told that much, and nothing of
+                // what became of it. If there never was one for them, that is all they are to know.
+                if sub.is_there { g.say(socket, snapshot_text(target_of(key), snapshot, "gone", wall_ms())) }
+                if sub.sent.is_some() { return }
+            } else if sub.is_there && !sub.is_evolved && sub.sent is .Some(sent) && snapshot.position <= sent {
+                return
             }
-            if is_first && g.sockets[k].own == .Some(key.clone()) { g.arrive(k, key, snapshot) }
+            g.sockets[k].subs[j].is_evolved = false
+            g.sockets[k].subs[j].is_lost = false
+            g.sockets[k].subs[j].sent = .Some(snapshot.position)
+            g.observe(key, snapshot)
+            let reason = if sub.sent.is_none() { if sub.is_back { "reconnect" } else { "initial" } } else if sub.is_there && sub.is_evolved { "evolved" } else { "commit" }
+            g.say(socket, snapshot_text(target_of(key), snapshot, reason, wall_ms()))
+            if g.sockets[k].own != .Some(key.clone()) { return }
+            if sub.sent.is_none() { g.arrive(k, key, snapshot) } else if g.config.rules.is_over(kind_of(key), snapshot.body) { g.hang_up(socket, RECORD_CLOSED) }
         },
+        // Their policy lets them read it no more.
         .Refused { status, body } if status < 500 => {
             g.refuse(socket, .None, .Record(target_of(key)), status, body)
             if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
         },
         _ => {
-            g.say_error(socket, .None, 502, "the record cannot be read now", .Record(target_of(key)))
-            g.sockets[k].subs[j].again_ms = .Some(elapsed_ms() + wait_after(g.sockets[k].subs[j].misses))
-            g.sockets[k].subs[j].misses += 1
+            g.say_error(socket, .None, 502, UNREADABLE, .Record(target_of(key)))
+            g.opens_later(k)
         },
     }
 }
+
+priv const UNREADABLE: str = "the record cannot be read now"
 
 priv fn Gateway.hub_of(g: Gateway, serial: u64) -> Option<u64> {
     let h = std.slice.partition_point(g.hubs, { its => its.serial < serial })
@@ -1204,7 +1192,7 @@ priv fn Gateway.is_open(g: Gateway, key: Key, s: Snapshot) -> bool { s.body != "
 /// Learn what players are called.
 priv fn Gateway.observe(mut g: Gateway, key: Key, s: Snapshot) { for (player, called) in g.config.rules.names_in(key.app, s.body) { g.names.insert(player.clone(), called.clone()) } }
 
-/// Read each record that is not being read, and have Temper hold the read until the record moves.
+/// Read each record that a rule goes by and that is not being read, and have Temper hold the read until the record moves.
 priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
     let now = elapsed_ms()
     for h in 0..g.hubs.len() {
@@ -1216,77 +1204,12 @@ priv fn Gateway.watch_records(mut g: Gateway) needs { std.sys.Clock } {
         let errand = g.read_as_reader(key, known)
         g.ask(errand, .Watch { key, serial: g.hubs[h].serial })
     }
-    for at in g.up.clone() {
-        let .Some(k) = g.socket_at(at) else { continue }
-        for j in 0..g.sockets[k].subs.len() {
-            let serial = g.sockets[k].subs[j].serial
-            let .Some(sent) = g.sockets[k].subs[j].sent else { continue }
-            if g.sockets[k].subs[j].reading || now < g.sockets[k].subs[j].read_ms || !g.watches_itself(g.sockets[k], g.sockets[k].subs[j]) { continue }
-            g.sockets[k].subs[j].reading = true
-            let key = g.sockets[k].subs[j].key.clone()
-            let who: str = g.sockets[k].subject.clone()
-            let errand = Errand.Read { key: g.at_temper(key), token: g.sockets[k].token.clone(), beyond: .Some(sent), patience_ms: g.config.patience_ms }
-            g.ask(errand, .Follow { socket: g.sockets[k].at, key, serial }, who)
-        }
-    }
 }
 
-/// Whether a socket watches a record by itself. What the reader may not read, it can't pass on, and neither a record that
-/// Temper has for a socket's caller and not for the reader. Each socket that was shown such a record watches it with its own
-/// token, and hears of it what its own caller may read. So does one whose token a record may end, to hear of that.
-priv fn Gateway.watches_itself(g: Gateway, k: Socket, sub: Sub) -> bool {
-    if sub.sent.is_none() { return false }
-    k.is_delegated || g.hub_of(sub.serial) is .Some(h) && (g.hubs[h].is_refused || ((sub.is_there || sub.is_lost) && g.hubs[h].latest is .Some(found) && found.body == "null"))
-}
+// ---- What a socket is told
 
-/// Take what a socket's own watch of a record found: send it if the record has moved, and read on.
-priv fn Gateway.show_moved(mut g: Gateway, socket: u64, key: Key, serial: u64, reply: Reply) needs { std.sys.Clock } {
-    let .Some(k) = g.socket_at(socket) else { return }
-    g.rouse(socket)
-    let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.key == key && sub.serial == serial }) else { return }
-    let now = elapsed_ms()
-    g.sockets[k].subs[j].reading = false
-    let answer = if g.sockets[k].subs[j].is_there || g.sockets[k].subs[j].is_lost { reply.clone() } else { reply.or_no_record() }
-    match answer {
-        .Seen { snapshot } => {
-            let was_there = g.sockets[k].subs[j].is_there
-            let is_there = snapshot.body != "null"
-            // One that is there for them again is new to them, though it has not moved since.
-            let is_new = (g.sockets[k].subs[j].sent is .Some(sent) && snapshot.position > sent) || (is_there && !was_there)
-            g.sockets[k].subs[j].is_there = is_there
-            g.sockets[k].subs[j].is_lost = if is_there { false } else { was_there || g.sockets[k].subs[j].is_lost }
-            // Temper holds no read of what is not there for its caller, so such an answer is no reason to ask at once.
-            if is_new || is_there {
-                g.sockets[k].subs[j].misses = 0
-                g.sockets[k].subs[j].read_ms = if is_new { now } else { now + HELD_MS }
-            } else {
-                g.sockets[k].subs[j].read_ms = now + wait_after(g.sockets[k].subs[j].misses)
-                g.sockets[k].subs[j].misses += 1
-            }
-            // What they were shown is there for them no more. They knew of it, so they are told that much, and
-            // nothing of what became of it.
-            if was_there && !is_there { g.say(socket, snapshot_text(target_of(key), snapshot, "gone", wall_ms())) }
-            if !is_new { return }
-            g.sockets[k].subs[j].sent = .Some(snapshot.position)
-            g.say(socket, snapshot_text(target_of(key), snapshot, "commit", wall_ms()))
-            if g.sockets[k].own == .Some(key.clone()) && g.config.rules.is_over(kind_of(key), snapshot.body) { g.hang_up(socket, RECORD_CLOSED) }
-        },
-        // Their policy lets them read it no more.
-        .Refused { status, body } if status < 500 => {
-            g.refuse(socket, .None, .Record(target_of(key)), status, body)
-            if g.socket_at(socket) is .Some(still) { g.unfollow(still, key) }
-        },
-        _ => {
-            g.sockets[k].subs[j].read_ms = now + wait_after(g.sockets[k].subs[j].misses)
-            g.sockets[k].subs[j].misses += 1
-        },
-    }
-}
-
-// ---- Following the records of a type
-
-/// Have Temper tell each socket that follows types of record of their changes, with the socket's own token, over one stream for all
-/// of them. It lists what that caller may read.
+/// Have Temper tell each socket of the changes of what it follows, with the socket's own token, over one stream for all
+/// of it. Temper says what that caller may read, and judges that at each change.
 priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
     let now = elapsed_ms()
     for at in g.up.clone() {
@@ -1294,6 +1217,7 @@ priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
         if !(g.sockets[k].opens_ms is .Some(due) && now >= due) { continue }
         g.stream_closes(k)
         let asks = ["set=${its.set}${if its.after is .Some(n) { "&after=$n" } else { "" }}" for its in g.sockets[k].sets]
+        for sub in g.sockets[k].subs { asks.push("set=${sub.key.record}&id=${sub.key.id}") }
         if asks.is_empty() { continue }
         let serial = g.new_number()
         g.sockets[k].stream = .Some(serial)
@@ -1302,6 +1226,17 @@ priv fn Gateway.watch_sets(mut g: Gateway) needs { std.sys.Clock } {
         let who: str = g.sockets[k].subject.clone()
         g.ask(.Pass { method: "GET", path, headers, body: [], is_held: true }, .Stream { socket: at, serial }, who)
     }
+}
+
+/// Have a socket's stream opened again, for all that it follows by now.
+fn Gateway.opens_soon(mut g: Gateway, k: u64) needs { std.sys.Clock } { g.sockets[k].opens_ms = .Some(elapsed_ms() + GATHER_MS) }
+
+/// The same after a try that was of no use, later the more there were in a row.
+priv fn Gateway.opens_later(mut g: Gateway, k: u64) needs { std.sys.Clock } {
+    // More may have been asked for by now, which is to come sooner.
+    let due = elapsed_ms() + wait_after(g.sockets[k].misses)
+    g.sockets[k].misses += 1
+    g.sockets[k].opens_ms = .Some(std.num.min(g.sockets[k].opens_ms ?? due, due))
 }
 
 /// Be done with the stream of a socket, and with any that it was to have.
@@ -1336,9 +1271,16 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, serial: u64, said: str
     if g.sockets[k].stream != .Some(serial) { return }
     let doc = std.json.Doc.parse(said) catch { std.json.Bad { .. } => return }
     let (.Some(status), .Some(body)) = (count_in(doc.root(), "status"), doc.root().get("body")) else { return }
-    g.sockets[k].misses = 0
     g.rouse(socket)
     let .Some(set) = text_in(doc.root(), "set") else { g.refuse(socket, .None, .Nothing, status, body.encode()); return }
+    if text_in(doc.root(), "id") is .Some(id) {
+        let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.key.record == set && sub.key.id == id }) else { return }
+        g.take_record(k, j, status, body.encode())
+        // Temper can't see it come where there is no automaton yet.
+        if status != 200 && is_final(status, body.encode()) { g.opens_later(k) } else { g.sockets[k].misses = 0 }
+        return
+    }
+    g.sockets[k].misses = 0
     let .Some(j) = g.sockets[k].sets.find_index({ s => s.set == set }) else { return }
     if status == 200 {
         let (.Some(after), .Some(rows)) = (count_in(body, "after"), body.get("rows")) else { return }
@@ -1369,41 +1311,21 @@ priv fn Gateway.stream_ended(mut g: Gateway, socket: u64, serial: u64, reply: Re
             g.refuse(socket, .None, .Set(its.set.clone()), status, refusal(body))
             if g.socket_at(socket).is_none() { return }
         }
-        return
+        for j in 0..g.sockets[k].subs.len() { g.take_record(k, j, status, refusal(body)) }
+    } else if reply is .Passed { status: 200, .. } {
+        g.sockets[k].misses = 0
+    } else {
+        for key in [sub.key.clone() for sub in g.sockets[k].subs if sub.sent.is_none()] { g.say_error(socket, .None, 502, UNREADABLE, .Record(target_of(key))) }
     }
-    // More may have been asked for by now, which is to come sooner.
-    let due = elapsed_ms() + wait_after(g.sockets[k].misses)
-    g.sockets[k].misses = if reply is .Passed { status: 200, .. } { 0 } else { g.sockets[k].misses + 1 }
-    g.sockets[k].opens_ms = .Some(std.num.min(g.sockets[k].opens_ms ?? due, due))
+    if g.sockets[k].sets.is_empty() && g.sockets[k].subs.is_empty() { return }
+    g.opens_later(k)
 }
 
-/// Send a record that has moved to everyone who follows it.
-priv fn Gateway.has_moved(mut g: Gateway, key: Key, serial: u64, s: Snapshot) needs { std.sys.Clock } {
+/// Take what the rules go by in a record that has moved.
+priv fn Gateway.has_moved(mut g: Gateway, key: Key, s: Snapshot) {
     g.observe(key, s)
-    let text = snapshot_text(target_of(key), s, "commit", wall_ms())
-    let is_over = g.config.rules.is_over(kind_of(key), s.body)
     let open = g.is_open(key, s)
     for seat in mut g.seats { if seat.key == key { seat.open = open } }
-    let over: Vec<u64> = []
-    let followers: Vec<u64> = if g.hub_of(serial) is .Some(h) { g.hubs[h].followers.clone() } else { [] }
-    for at in followers {
-        let .Some(k) = g.socket_at(at) else { continue }
-        g.rouse(at)
-        let .Some(j) = g.sockets[k].subs.find_index({ sub => sub.serial == serial }) else { continue }
-        let .Some(sent) = g.sockets[k].subs[j].sent else { continue }
-        // Whose own read found no record reads again, because Temper may have none for them still.
-        if !g.sockets[k].subs[j].is_there {
-            if s.position > sent { g.sockets[k].subs[j].again_ms = .Some(elapsed_ms()) }
-            continue
-        }
-        if s.position > sent {
-            g.sockets[k].subs[j].sent = .Some(s.position)
-            g.say(g.sockets[k].at, text)
-        }
-        // Whoever only looks on from another record stays.
-        if is_over && g.sockets[k].own == .Some(key.clone()) { over.push(g.sockets[k].at) }
-    }
-    for one in over { g.hang_up(one, RECORD_CLOSED) }
 }
 
 // ---- Moves

@@ -88,7 +88,6 @@ test "whoever finds no room is told so, and the room of one who has gone is the 
         // There is room for two pages, each with a request that Temper holds.
         let g = holding_gateway(FILES_KEPT + 4)?
         defer Gateway.close(move g)
-        // The gateway's reader may not read it, so each socket watches it by itself.
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
         defer HoldingTemper.close(move h)
         let orders = std.sync.Channel.unbounded<Order>()
@@ -119,7 +118,10 @@ test "whoever finds no room is told so, and the room of one who has gone is the 
 
 test "one person's open pages take no more than their share, and leave room for everybody else" {
     provide { std.sys.Host, std.os.Libc } {
-        let g = holding_gateway(100)?
+        // A page is a connection and the stream it has open at Temper, so that the share is used up while there is room.
+        let files = FILES_KEPT * 3
+        let share = files / SHARE
+        let g = holding_gateway(files)?
         defer Gateway.close(move g)
         let h = HoldingTemper.open(PlayedTemper { issuer: issuer()?, kept_from: ["temper-gateway"] })?
         defer HoldingTemper.close(move h)
@@ -129,18 +131,13 @@ test "one person's open pages take no more than their share, and leave room for 
         defer std.sync.Channel.release(move done)
         let pages = Vec.new_linear<std.os.Fd>()
         defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
-        // Each page has more than one request, so that the share is used up while there is room.
-        for _ in 0..3 {
-            pages.push_linear(played_socket(g, h.played, "vera", 600)?)
-            for id in 2..11 { played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"record\":\"Task\",\"id\":\"t$id\"}"))? }
-            let want = pages.len_linear() * 10
-            assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == want })?.is_some()
-        }
+        for _ in 0..share { pages.push_linear(played_socket(g, h.played, "vera", 600)?) }
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == share })?.is_some()
         let more = played_socket(g, h.played, "vera", 600)?
         defer std.sys.Net.close_quiet(move more)
         assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(more, "503") })?.is_some()
         pages.push_linear(played_socket(g, h.played, "ada", 600)?)
-        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == 31 })?.is_some()
+        assert holding_turns(mut g, mut h, orders, done, 5_000, { t => t.lines.len_linear() == share + 1 })?.is_some()
     }
 }
 
@@ -156,13 +153,13 @@ test "Temper may hold more requests than there are workers, and none of them kee
         defer std.sync.Channel.release(move done)
         let pages = Vec.new_linear<std.os.Fd>()
         defer Vec.drain_with(move pages) { move fd => std.sys.Net.close_quiet(move fd) }
-        // Each follows its record and one type.
-        let many = CALLS_MAX / 2 + 10
+        // Each follows its record and one type, on one stream.
+        let many = CALLS_MAX + 10
         for _ in 0..many {
             pages.push_linear(played_socket(g, h.played, "vera", 600)?)
             played_send(pages[pages.len_linear() - 1], text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Task\"}"))?
         }
-        assert holding_turns(mut g, mut h, orders, done, 20_000, { t => t.lines.len_linear() == many * 2 })?.is_some()
+        assert holding_turns(mut g, mut h, orders, done, 20_000, { t => t.lines.len_linear() == many })?.is_some()
         // The worker of the last one may have to come back yet.
         for _ in 0..50 { if g.workers() == 0 { break }; let _ = holding_turns(mut g, mut h, orders, done, 20, { _t => false })? }
         assert g.workers() == 0
@@ -170,7 +167,13 @@ test "Temper may hold more requests than there are workers, and none of them kee
         // All hear of a move, though that is all at once.
         h.played.position = 2
         h.answers = true
-        for page in pages.view_linear() { assert holding_turns(mut g, mut h, orders, done, 5_000, { _t => was_sent(page, "\"position\":2,") })?.is_some() }
+        let heard: Vec<bool> = [false for _ in 0..many]
+        let until = elapsed_ms() + 15_000
+        while heard.any({ h => !h }) && elapsed_ms() < until {
+            let _ = holding_turns(mut g, mut h, orders, done, 0, { _t => false })?
+            for i in 0..many { heard[i] = heard[i] || was_sent(pages[i], "\"position\":2,") }
+        }
+        assert heard.all({ h => h })
     }
 }
 

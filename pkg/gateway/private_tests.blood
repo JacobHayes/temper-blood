@@ -28,6 +28,10 @@ priv fn VeiledTemper.answer(t: VeiledTemper, errand: Errand) -> Reply needs { st
         .Look { .. } => if Status.read(veiled_status(false)) is .Some(status) { .Found { status } } else { .Lost { why: "no status" } },
         .Pass { path, headers, .. } => {
             let token: str = if headers.is_empty() { "" } else { headers[0].1["Bearer ".len()..headers[0].1.len()].clone() }
+            if path.contains("/$$events?") {
+                let (status, body): (u64, str) = if t.is_caller(token).is_some() { (200, "{\"event_seq\":${t.position}}") } else { (404, "{}") }
+                return .Passed { status: 200, kind: "text/event-stream", body: std.bytes.of_str("event: answer\ndata: {\"status\":$status,\"body\":$body,\"id\":\"e1\",\"set\":\"Entry\"}\n\n") }
+            }
             if path != "/status" { return .Passed { status: 404, kind: "application/json", body: std.bytes.of_str("{}") } }
             if !token.is_empty() && t.issuer.verify(token, wall_ms() / 1_000).is_none() { return .Passed { status: 401, kind: "application/json", body: std.bytes.of_str("{\"code\":\"bad_token\"}") } }
             .Passed { status: 200, kind: "application/json", body: veiled_status(t.is_caller(token).is_some()) }
