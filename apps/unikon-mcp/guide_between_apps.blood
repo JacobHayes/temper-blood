@@ -67,7 +67,7 @@ A timer, a message to another record and the answer to an effect are done as the
 ## Calls out of the server
 
 - An egress or a webhook reaches the public internet alone. An address of the server itself or of a private network (`localhost`, `10.x`, `192.168.x`, a name of the LAN) and a port of another protocol are refused, whatever name leads there, unless whoever runs the server listed it. The deploy's `advisories` say so where the address shows it. Tell the person which address the app needs; no change of the source gets around it.
-- The server makes many calls at once without one holding up another, but a tenant has a share of them (256 unless whoever runs the server says otherwise), and what is over it waits its turn.
+- A call gets 5 minutes at most, so a `deadline` over that is refused. The server makes many calls at once without one holding up another, but a tenant has a share of them (256 unless whoever runs the server says otherwise), and what is over it waits its turn.
 - A refused call makes the move that `refused` names. Give it `why: String` and `code: String` to keep the reason on the record: `address_not_allowed` is this one.
 - Another app's pages, records and hooks are not reached by calling the server. Send it a message instead.
 

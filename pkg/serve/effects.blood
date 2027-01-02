@@ -38,10 +38,13 @@ pub const MODULE_MS: u64 = 10_000
 /// How much longer than the work itself a claim lasts, for its answer to be stored.
 priv const CLAIM_MARGIN_MS: u64 = 2_000
 
+/// The longest that an egress may give a call, whatever its `deadline_ms` says.
+pub const CALL_MAX_MS: u64 = 300_000
+
 /// How long a claim on the automaton's calls lasts: as long as its slowest egress may take.
 priv fn call_hold_ms(app: temper_ir.AppIr) -> u64 {
     let slowest: u64 = 0
-    for e in app.egresses { slowest = std.num.max(slowest, e.deadline_ms) }
+    for e in app.egresses { slowest = std.num.max(slowest, std.num.min(e.deadline_ms, CALL_MAX_MS)) }
     slowest + CLAIM_MARGIN_MS
 }
 
@@ -147,7 +150,7 @@ priv fn find_egress(app: temper_ir.AppIr, name: str) -> Option<EgressTarget> {
         return .Some(EgressTarget {
             origin: Origin { scheme: e.scheme.clone(), host: e.host.clone(), port: e.port },
             path_prefix: e.path_prefix.clone(),
-            deadline_ms: e.deadline_ms,
+            deadline_ms: std.num.min(e.deadline_ms, CALL_MAX_MS),
             idempotent: e.idempotent,
             at_most_once: e.at_most_once,
             signer: e.signer.clone(),

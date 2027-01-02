@@ -105,6 +105,17 @@ test "a webhook to a private address is refused when it is named, and not sent o
     }
 }
 
+test "a call may take as long as the node lets any, and a version that wants longer is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let source = calls_near("hear.test", 443).replace("scheme: \"http\"", "scheme: \"https\"")
+        std.test.assert_eq("too long", a.admit("t1", source.replace("deadline_ms: 5000", "deadline_ms: ${CALL_MAX_MS + 1}")).status, 422)
+        std.test.assert_eq("as long as any", a.admit("t1", source.replace("deadline_ms: 5000", "deadline_ms: $CALL_MAX_MS")).status, 200)
+    }
+}
+
 test "the calls of a tenant with as many under way as it may wait in its outbox, and another's go" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()

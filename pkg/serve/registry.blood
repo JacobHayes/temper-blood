@@ -495,6 +495,7 @@ priv fn Engine.crossed(mut e: Engine, c: Candidate) -> Crossed needs { Outside }
     let crossed = Crossed { notes: out_of_bounds(next, e.edges.overrides, bounds) }
     if old is .Some(was) { crossed.notes.append_move(renamed_notes(was, next)) }
     let wrong: Vec<Issue> = []
+    for g in next.egresses { if g.deadline_ms > CALL_MAX_MS { wrong.push(Issue { code: "Deadline", message: "the egress `${g.name}` gives a call ${g.deadline_ms} ms, and $CALL_MAX_MS is the most" }) } }
     let seen: Vec<str> = []
     for i in next.imports {
         if seen.contains(i.app) { continue }
