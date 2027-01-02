@@ -7,10 +7,10 @@ priv struct BParser {
     priv level: u64 = 0,
 }
 
-priv fn blood_parse_file(src: str) -> BFileAst fails { ParseError } {
+priv fn blood_parse_file(src: str, edition: u64) -> BFileAst fails { ParseError } {
     let toks = blood_lex(src)?
     let p = BParser { toks }
-    bp_file(mut p)?
+    bp_file(mut p, edition)?
 }
 
 priv fn blood_parse_expr_str(src: str, pos: Pos) -> BExpr fails { ParseError } {
@@ -85,7 +85,7 @@ priv fn reserved_word(kind: BTokKind) -> Option<str> {
     })
 }
 
-priv fn bp_file(mut p: BParser) -> BFileAst fails { ParseError } {
+priv fn bp_file(mut p: BParser, edition: u64) -> BFileAst fails { ParseError } {
     let items: Vec<BItem> = []
     while !p.is_eof() {
         if p.eat(.Semi) { continue }
@@ -113,6 +113,7 @@ priv fn bp_file(mut p: BParser) -> BFileAst fails { ParseError } {
                 if v == "const" {
                     items.push(.Const(bp_const(mut p, attrs, false)?))
                 } else if v == "use" || v == "import" || v == "namespace" {
+                    if edition >= 4 { fail wrong(cur_pos, no_such_line(v)) }
                     for a in attrs { items.push(.StandaloneAttr(a.clone())) }
                     let _ = p.bump()
                     while !p.is_eof() && p.peek().kind != .Semi && !p.peek().newline_before {
@@ -127,6 +128,12 @@ priv fn bp_file(mut p: BParser) -> BFileAst fails { ParseError } {
         }
     }
     BFileAst { items }
+}
+
+/// An automaton is one source with nothing beside it.
+priv fn no_such_line(word: str) -> str {
+    if word == "namespace" { return "an app has no `namespace`: its source is all there is of it, and its name is in `@temper.automaton(name: \"...\")`. Take this line out" }
+    "an app's source can't take in other code with `$word`. To send a move to another app, write `@temper.import(alias: \"tally\", automaton: \"tally\", moves: [\"Tally.hear\"])` at the top, with that app's name and its moves. Take this line out"
 }
 
 priv fn bp_attrs(mut p: BParser) -> Vec<BAttr> fails { ParseError } {

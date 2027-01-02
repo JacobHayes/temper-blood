@@ -123,3 +123,11 @@ test "a version that was admitted before reads as it did then" {
     assert ruled_by(cedar("permit(principal, action == Note.edit, resource) when { is_mine };"), 2) == "nothing"
     assert parse_spec(on_edit("@temper.forbids(\"person\")"), 1, 2) is .Ok(_)
 }
+
+test "a line that would take in other code is refused where it stands, and an app that was deployed with one goes on" {
+    for word in ["use", "import", "namespace"] {
+        let source = "@temper.automaton(\"ruled\")\n$word other.app\n${notes_ruled("").replace("@temper.automaton(\"ruled\", roles: [\"guest\", \"owner\"])", "")}"
+        assert parse_spec(source, 1) is .Err(why) && why.line == 2
+        assert parse_spec(source, 1, 3) is .Ok(_)
+    }
+}

@@ -158,8 +158,6 @@ test "numbers and nesting past what fits are refused, not wrapped round" {
 
 test "parse_blood lowers temperB order syntax with where bounds, effects, Cedar, and assert_never" {
     let src = r##"
-    use temper;
-
     @temper.policy(name: "is_owner", when: "resource.owner == principal")
     @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
 
@@ -273,8 +271,6 @@ test "parse_blood lowers temperB order syntax with where bounds, effects, Cedar,
 
 test "parse_blood lowers statusless temperB counter syntax cleanly" {
     let src = r##"
-    use temper;
-
     @temper.policy(name: "is_owner", when: "resource.owner == principal")
     @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
 

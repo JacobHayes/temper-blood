@@ -94,8 +94,6 @@ test "a Blood spec has secrets, egresses, ingresses, modules and lists cleanly" 
 test "temperB-style order spec with where bounds, effects, and Cedar passes BFS and unbounded SMT" {
     provide { std.sys.Host } {
         let src = r##"
-        use temper;
-
         @temper.policy(name: "is_owner", when: "resource.owner == principal")
         @temper.policy(name: "is_admin", when: "principal.role == \"admin\"")
 
