@@ -136,6 +136,25 @@ test "an automaton that knows another by its old names still sends to it and hea
     }
 }
 
+test "what waits to be heard is heard by a listener that gives other names to what hears it meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        assert a.admit("t1", HALL).status == 200 && a.admit("t1", HALL_DESK).status == 200
+        assert make(mut a, at_hall("Booking"), "hold", "", "{}").status == 200 && make(mut a, front(), "open", "", "{}").status == 200
+        assert make(mut a, at_hall("Booking"), "extend", "", "{\"days\":7}").status == 200
+        assert has(look(mut a, at_hall("Booking")), ["\"pending_effects\":1"])
+        let next = HALL_DESK.replace("Front", "Lobby").replace("Lobby.hear", "Lobby.note").replace("moves [hear]", "moves [note]")
+        next = edited(next, "pub struct Lobby {", "@temper.was(\"Front\")\npub struct Lobby {")
+        next = edited(next, "    pub fn hear(", "    @temper.was(\"hear\")\n    pub fn note(")
+        assert a.evolve(t1("front"), 1, next, owner()).status == 200
+        pass(mut a, 2_000)
+        assert has(look(mut a, Place { app: t1("front"), record: "Lobby", id: "h" }), ["\"heard\":1", "\"who\":\"rita\""])
+        assert a.take_troubles().is_empty()
+    }
+}
+
 test "a name that is there already can't be taken over" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
         set_clock()
