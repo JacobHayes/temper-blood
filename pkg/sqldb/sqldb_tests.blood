@@ -598,6 +598,33 @@ test "a policy with a condition is asked about each record, over any number of t
     }
 }
 
+/// The moves that made each record and moved it last.
+priv fn moves_named(rows: Vec<RecordView>) -> str { std.text.join(["${r.id}:${r.first.move_name},${r.last.move_name}" for r in rows], " ") }
+
+test "a record says who made it and who moved it last, alone and among any number" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("temper-sqldb")?
+        defer std.r#test.TempDir.close(move dir)?
+        let s = SqliteAppStore.open(dir.path(), parsed(source("fixtures/notes.blood")?))?
+        defer s.close()
+        // Every third is moved a second time.
+        let all: Vec<str> = []
+        for i in 0i64..300 {
+            let id = "n${1_000 + i}"
+            let who = person(if i % 2 == 0 { "kim" } else { "lee" }, i, ["scribe"])
+            let _ = s.apply_move("Note", id, "write", [words_in("title", "t"), input("mark", .VInt(i))], who, .None)?
+            if i % 3 == 0 { let _ = s.apply_move("Note", id, "seal", [], who, .None)? }
+            all.push("$id:write,${if i % 3 == 0 { "seal" } else { "write" }}")
+        }
+        let kim = person("kim", 900, ["scribe"])
+        for top in [1u64, 2, 64, 300] { assert moves_named(s.list_records("Note", "", "id asc", top, .None, kim)?.rows) == std.text.join([a.clone() for a in all[0..top]], " ") }
+        for i in [0u64, 1, 299] { assert moves_named([s.read_record("Note", "n${1_000 + i}", kim)?]) == all[i] }
+        let (kims, lees) = (s.read_record("Note", "n1000", kim)?, s.read_record("Note", "n1003", kim)?)
+        assert kims.first.principal.contains("kim") && kims.last.principal.contains("kim")
+        assert lees.first.principal.contains("lee") && lees.last.principal.contains("lee")
+    }
+}
+
 test "steerflow's posts come in with their own times, and sort by two fields" {
     provide { std.sys.Host } {
         let .Some(app) = steerflow() else { return }

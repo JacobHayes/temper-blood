@@ -125,17 +125,17 @@ priv fn run_read<E>(here: Here, record: str, id: str, readers: Vec<temper_ir.Ctx
 /// Write on each of `rows` who made its record and who moved it last.
 priv fn name_movers<E>(here: Here, rec: temper_ir.RecordIr, mut rows: Vec<RecordView>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) fails { StoreError, E } {
     if rows.is_empty() { return }
-    let w = Writer { dialect: here.dialect }
-    w.push("SELECT e.\"record_id\", e.\"seq\", e.\"move_name\", e.\"principal\", e.\"cause\" FROM ${here.table(rec.name)} r JOIN ${here.table("__events")} e ON e.\"record_id\" = r.\"id\" AND (e.\"seq\" = 1 OR e.\"seq\" = r.\"event_seq\") WHERE e.\"record\" = ")
-    w.bind(.Text(rec.name.clone()))
-    w.push(" AND r.\"id\" IN (")
     let at = Map.new<str, u64>()
+    let events: Vec<Vec<SqlParam>> = []
     for i in 0..rows.len() {
-        if i > 0 { w.push(", ") }
-        w.bind(.Text(rows[i].id.clone()))
         at.insert(rows[i].id.clone(), i)
+        events.push([.Text(rec.name.clone()), .Text(rows[i].id.clone()), .Int(1)])
+        if rows[i].event_seq != 1 { events.push([.Text(rec.name.clone()), .Text(rows[i].id.clone()), .Int(rows[i].event_seq.to_i64())]) }
     }
-    w.push(")")
+    let w = Writer { dialect: here.dialect }
+    w.push("SELECT \"record_id\", \"seq\", \"move_name\", \"principal\", \"cause\" FROM ")
+    w.wanted(["record", "id", "seq"], events)
+    w.push(" JOIN ${here.table("__events")} ON \"record\" = \"wanted.record\" AND \"record_id\" = \"wanted.id\" AND \"seq\" = \"wanted.seq\"")
     for cells in ask(w.done())? {
         let .Some(i) = at.lookup(cell_text(cells, 0)?) else { continue }
         let who = Mover { move_name: cell_text(cells, 2)?, principal: cell_text(cells, 3)?, cause: cell_text(cells, 4)? }
@@ -175,14 +175,9 @@ pub struct FileSize { pub id: str, pub digest: str, pub bytes: i64 }
 priv fn run_sizes<E>(here: Here, record: str, ids: Vec<str>, ask: |SqlQuery| -> Vec<Vec<SqlParam>> from {} fails E) -> Vec<FileSize> fails { StoreError, E } {
     if ids.is_empty() { return [] }
     let w = Writer { dialect: here.dialect }
-    w.push("SELECT \"record_id\", \"digest\", CAST(LENGTH(\"body\") AS BIGINT) FROM ${here.table("__blobs")} WHERE \"record\" = ")
-    w.bind(.Text(record.clone()))
-    w.push(" AND \"record_id\" IN (")
-    for i in 0..ids.len() {
-        if i > 0 { w.push(", ") }
-        w.bind(.Text(ids[i].clone()))
-    }
-    w.push(")")
+    w.push("SELECT \"record_id\", \"digest\", CAST(LENGTH(\"body\") AS BIGINT) FROM ")
+    w.wanted(["record", "id"], [[.Text(record.clone()), .Text(id.clone())] for id in ids])
+    w.push(" JOIN ${here.table("__blobs")} ON \"record\" = \"wanted.record\" AND \"record_id\" = \"wanted.id\"")
     let sizes: Vec<FileSize> = []
     for cells in ask(w.done())? { sizes.push(FileSize { id: cell_text(cells, 0)?, digest: cell_text(cells, 1)?, bytes: cell_int(cells, 2)? }) }
     sizes

@@ -344,6 +344,8 @@ test "a real Postgres keeps schedules, files, notices and surfaces as a file doe
             let _ = s.apply_move("Note", "n1", "seal", [], kim, .None)?
             let page = s.list_records("Note", "mark ge 0", "mark desc,id asc", 1, .None, person("jo", 9_000, ["judge"]), [in_group("ann", "lefts")], 1)?
             assert (ids(page), page.count, page.next.is_some()) == ("n2", 3, true)
+            assert moves_named(s.list_records("Note", "", "id asc", 9, .None, kim)?.rows) == "n0:write,write n1:write,seal n2:write,write n3:write,write"
+            assert moves_named([s.read_record("Note", "n1", kim)?]) == "n1:write,seal"
         }
         {
             let conn = pg.connect(config)?

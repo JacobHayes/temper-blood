@@ -167,14 +167,11 @@ fn Here.numbered(here: Here, record: str, at: u64, newest: bool) -> SqlQuery {
 /// Those of the records `ids` that pass `visible`.
 fn Here.these(here: Here, rec: temper_ir.RecordIr, visible: temper_policy.RowTest, ids: Vec<str>) -> SqlQuery {
     let w = Writer { dialect: here.dialect }
-    w.push("SELECT ${column_list(stored_columns(rec), here.dialect)} FROM ${here.table(rec.name)} WHERE \"id\" IN (")
-    for i in 0..ids.len() {
-        if i > 0 { w.push(", ") }
-        w.bind(.Text(ids[i].clone()))
-    }
-    w.push(")")
+    w.push("SELECT ${column_list(stored_columns(rec), here.dialect)} FROM ")
+    w.wanted(["id"], [[.Text(id.clone())] for id in ids])
+    w.push(" JOIN ${here.table(rec.name)} ON \"id\" = \"wanted.id\"")
     if !(visible is .Yes) {
-        w.push(" AND ")
+        w.push(" WHERE ")
         write_filter(mut w, rec, filter_from(rec, visible))
     }
     w.done()

@@ -20,6 +20,26 @@ fn Writer.bind(mut w: Writer, move value: SqlParam) {
     w.sql.push_u64(w.params.len())
 }
 
+/// A table of `rows` to join to, whose columns are called `wanted.` and one of `names`. Join on all of the other table's
+/// key, or a prefix of it: the SQLite library here looks up each row of a join by what it joins on, and reads the whole
+/// table for `IN (...)`. It answers only what starts with `SELECT`, so this is no `WITH`.
+fn Writer.wanted(mut w: Writer, names: Vec<str>, rows: Vec<Vec<SqlParam>>) {
+    w.push("(SELECT ${std.text.join(["column${i + 1} AS \"wanted.${names[i]}\"" for i in 0..names.len()], ", ")} FROM (VALUES ")
+    for i in 0..rows.len() {
+        w.push(if i == 0 { "(" } else { ", (" })
+        for j in 0..rows[i].len() {
+            if j > 0 { w.push(", ") }
+            // Postgres takes a value for a text unless it is told.
+            let whole = rows[i][j] is .Int
+            if whole { w.push("CAST(") }
+            w.bind(rows[i][j].clone())
+            if whole { w.push(" AS BIGINT)") }
+        }
+        w.push(")")
+    }
+    w.push(") AS \"__values\") AS \"__wanted\"")
+}
+
 fn Writer.done(move w: Writer) -> SqlQuery {
     let Writer { sql, params, .. } = move w
     SqlQuery { sql, params }
