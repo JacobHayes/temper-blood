@@ -1,0 +1,404 @@
+/// Every way to write a rule, for every caller, with every kind of condition, about every kind of move and every way to
+/// read: what the node does is what `is_let` below works out from the rule alone.
+namespace temper_serve
+
+/// Who asks, and what a rule may call them.
+priv struct RuleCaller { priv headers: str, priv acts_for: str, priv words: Vec<str> }
+
+priv fn rule_callers() -> Vec<RuleCaller> { [
+    RuleCaller { headers: "X-Caller-Person: kim", acts_for: "kim", words: ["person"] },
+    RuleCaller { headers: "X-Caller-Person: lee\r\nX-Caller-Role: owner", acts_for: "lee", words: ["person", "role(\"owner\")"] },
+    RuleCaller { headers: "X-Caller-Person: kim\r\nX-Caller-Group: staff", acts_for: "kim", words: ["person", "group(\"staff\")"] },
+    RuleCaller { headers: "X-Caller-Person: kim\r\nX-Caller-Agent: a1\r\nX-Caller-Agent-Kind: helper", acts_for: "kim", words: ["agent", "agent_kind(\"helper\")"] },
+    RuleCaller { headers: "X-Caller-Person: lee\r\nX-Caller-Agent: a2\r\nX-Caller-Agent-Kind: other\r\nX-Caller-Role: owner", acts_for: "lee", words: ["agent", "agent_kind(\"other\")", "role(\"owner\")"] },
+    RuleCaller { headers: "X-Other: 1", acts_for: "", words: ["anonymous"] },
+] }
+
+priv fn rule_words() -> Vec<str> { ["person", "role(\"owner\")", "group(\"staff\")", "agent", "agent_kind(\"helper\")", "anonymous"] }
+
+/// A record of each type of the app: whose it is, a number that the conditions compare, and whose crew it follows.
+priv struct RuleRow { priv by: str, priv rank: i64, priv crew: str }
+
+priv fn rule_rows() -> Vec<RuleRow> { [RuleRow { by: "kim", rank: 3, crew: "lee" }, RuleRow { by: "lee", rank: 9, crew: "kim" }, RuleRow { by: "kim", rank: 0, crew: "" }] }
+
+@derive(Copy, Eq, Show)
+priv enum RuleIf { Always, Low, NotLow, Mine, Crewed, NotCrewed, LowAndMine, LowOrMine, LowOrCrewed, Tenths, NotTenths }
+
+priv const RULE_IFS: [RuleIf; 11] = [.Always, .Low, .NotLow, .Mine, .Crewed, .NotCrewed, .LowAndMine, .LowOrMine, .LowOrCrewed, .Tenths, .NotTenths]
+
+/// Whether a condition holds of a record for a caller, and `.None` where it can't be worked out.
+priv fn rule_holds(cond: RuleIf, row: RuleRow, caller: RuleCaller) -> Option<bool> {
+    let low = row.rank < 5
+    let mine = !caller.acts_for.is_empty() && row.by == caller.acts_for
+    let crewed = !caller.acts_for.is_empty() && row.crew == caller.acts_for
+    match cond {
+        .Always => .Some(true),
+        .Low => .Some(low),
+        .NotLow => .Some(!low),
+        .Mine => .Some(mine),
+        .Crewed => .Some(crewed),
+        .NotCrewed => .Some(!crewed),
+        .LowAndMine => .Some(low && mine),
+        .LowOrMine => .Some(low || mine),
+        .LowOrCrewed => .Some(low || crewed),
+        .Tenths => if row.rank == 0 { .None } else { .Some(10 / row.rank > 2) },
+        .NotTenths => if row.rank == 0 { .None } else { .Some(!(10 / row.rank > 2)) },
+    }
+}
+
+/// How a rule is written. `Fields` is a statement about one field, and about the moves as `Statement` is.
+@derive(Copy, Eq, Show)
+priv enum RuleForm { Statement, Fields, Attribute, Cedar }
+
+/// One rule, which a record type of its own has. Where it forbids, something else permits everybody everything.
+priv struct Ruled { priv form: RuleForm, priv forbids: bool, priv who: str, priv cond: RuleIf }
+
+/// The one thing that the kernel is compared with. A rule whose condition can't be worked out lets nobody whom it names,
+/// and `.None` is for somebody else whom such a one doesn't forbid: the kernel may or may not ask it about them.
+priv fn is_let(r: Ruled, row: RuleRow, caller: RuleCaller) -> Option<bool> {
+    let named = caller.words.contains(r.who)
+    match rule_holds(r.cond, row, caller) {
+        .Some(holds) => .Some(if r.forbids { !(named && holds) } else { named && holds }),
+        .None => if r.forbids && !named { .None } else { .Some(false) },
+    }
+}
+
+priv fn rule_predicate(cond: RuleIf) -> str {
+    match cond {
+        .Always => "",
+        .Low => "is_low",
+        .NotLow => "is_not_low",
+        .Mine => "is_mine",
+        .Crewed => "holds(self.crew, has)",
+        .NotCrewed => "is_not_crewed",
+        .LowAndMine => "is_low_and_mine",
+        .LowOrMine => "is_low_or_mine",
+        .LowOrCrewed => "is_low_or_crewed",
+        .Tenths => "is_tenths",
+        .NotTenths => "is_not_tenths",
+    }
+}
+
+/// The rule in the words of an attribute of a move.
+priv fn rule_term(r: Ruled) -> str {
+    match r.cond {
+        .Always => r.who.clone(),
+        .LowAndMine => "${r.who} && is_low && is_mine",
+        .LowOrMine => "${r.who} && is_low || ${r.who} && is_mine",
+        .NotCrewed => "${r.who} && !holds(self.crew, has)",
+        other => "${r.who} && ${rule_predicate(other)}",
+    }
+}
+
+/// The rule's conditions in Cedar's words.
+priv fn rule_cedar(r: Ruled) -> str {
+    let when = match r.cond {
+        .Always => "",
+        .Low => " && resource.rank < 5",
+        .NotLow => "} unless { is_low",
+        .Mine => "} when { is_mine",
+        .Crewed => " && holds(resource.crew, has)",
+        .NotCrewed => "} unless { holds(resource.crew, has)",
+        .LowAndMine => " && is_low && is_mine",
+        .LowOrMine => " && is_low || ${r.who} && is_mine",
+        .NotTenths => "} unless { is_tenths",
+        other => " && ${rule_predicate(other)}",
+    }
+    "when { ${r.who}$when }"
+}
+
+priv const RULED_MOVES: str = "add, put, edit"
+
+/// The record type `name`, which `r` is about, and the rules of it that stand on the automaton.
+priv fn ruled_record(name: str, r: Ruled) -> (str, str) {
+    let verb = if r.forbids { "forbid" } else { "permit" }
+    let above: Vec<str> = ["permit role(seeder) on $name moves [seed]"]
+    if r.forbids { for who in ["person", "agent", "anonymous"] { above.push("permit $who on $name moves [$RULED_MOVES]"); above.push("permit $who on $name read *") } }
+    let on_record = ""
+    let on_moves = ""
+    let cedar = ""
+    let when = if r.cond == .Always { "" } else { " when ${rule_predicate(r.cond)}" }
+    match r.form {
+        .Statement => { above.push("$verb ${r.who} on $name moves [$RULED_MOVES]$when"); above.push("$verb ${r.who} on $name read *$when") },
+        .Fields => { above.push("$verb ${r.who} on $name moves [$RULED_MOVES]$when"); above.push("$verb ${r.who} on $name read [rank]$when") },
+        .Attribute => {
+            on_moves = "@temper.$verb(${std.json.encode(rule_term(r))})"
+            // There is no such attribute that forbids a read.
+            if r.forbids { above.push("forbid ${r.who} on $name read *$when") } else { on_record = "@temper.permit_read(${std.json.encode(rule_term(r))})" }
+        },
+        .Cedar => for what in ["add", "put", "edit", "read"] { cedar = "$cedar@temper.cedar(${std.json.encode("$verb(principal, action == $name.$what, resource) ${rule_cedar(r)};")})\n" },
+    }
+    let rules = std.text.join(["@temper.policy_stmt(${std.json.encode(s)})\n" for s in above], "")
+    ("$rules$cedar", "
+pub enum ${name}State { Open }
+@derive(temper.Entity)
+@temper.initial_status(Open)
+$on_record
+pub struct $name {
+    pub state: ${name}State,
+    @temper.initial(None)
+    pub by: Option<User>,
+    @temper.initial(1)
+    pub rank: i64,
+    @temper.initial(None)
+    pub crew: Option<Id<Crew>>,
+    @temper.initial(\"\")
+    pub text: str,
+}
+@derive(temper.Transitions)
+impl $name {
+    @temper.predicate
+    pub fn is_low(self) -> bool { self.rank < 5 }
+    @temper.predicate
+    pub fn is_not_low(self) -> bool { !(self.rank < 5) }
+    @temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool { ctx.acting_for() != None && self.by == ctx.acting_for() }
+    @temper.predicate
+    pub fn is_not_crewed(self) -> bool { !holds(self.crew, has) }
+    @temper.predicate
+    pub fn is_low_and_mine(self, ctx: temper.Context) -> bool { self.rank < 5 && ctx.acting_for() != None && self.by == ctx.acting_for() }
+    @temper.predicate
+    pub fn is_low_or_mine(self, ctx: temper.Context) -> bool { self.rank < 5 || ctx.acting_for() != None && self.by == ctx.acting_for() }
+    @temper.predicate
+    pub fn is_low_or_crewed(self) -> bool { self.rank < 5 || holds(self.crew, has) }
+    @temper.predicate
+    pub fn is_tenths(self) -> bool { 10 / self.rank > 2 }
+    @temper.predicate
+    pub fn is_not_tenths(self) -> bool { !(10 / self.rank > 2) }
+    pub fn seed(by: User, rank: i64, crew: Option<Id<Crew>>) -> $name { $name { state: ${name}State.Open, by: Some(by), rank, crew, text: \"\" } }
+    $on_moves
+    pub fn add(by: User, rank: i64, crew: Option<Id<Crew>>) -> $name { $name { state: ${name}State.Open, by: Some(by), rank, crew, text: \"\" } }
+    @temper.action(opening: [\"Open\"])
+    $on_moves
+    pub fn put(mut self, by: User, rank: i64, crew: Option<Id<Crew>>) { self.by = Some(by); self.rank = rank; self.crew = crew }
+    @temper.action
+    $on_moves
+    pub fn edit(mut self, text: str) { self.text = text }
+}
+")
+}
+
+priv fn ruled_app(rules: Vec<Ruled>) -> str {
+    let above = "@temper.automaton(name: \"ruled\", roles: [\"owner\", \"seeder\"], groups: [\"staff\"], agent_kinds: [\"helper\"])
+@temper.policy_stmt(\"permit role(seeder) on Crew moves [start]\")
+"
+    let records = "
+pub enum CrewState { Open }
+@derive(temper.Entity)
+pub struct Crew { pub state: CrewState, pub who: User }
+@derive(temper.Transitions)
+impl Crew {
+    @temper.predicate
+    pub fn has(self, ctx: temper.Context) -> bool { ctx.acting_for() == Some(self.who) }
+    pub fn start(who: User) -> Crew { Crew { state: CrewState.Open, who } }
+}
+"
+    for i in 0..rules.len() {
+        let (more, record) = ruled_record("R$i", rules[i])
+        above = "$above$more"
+        records = "$records$record"
+    }
+    "$above$records"
+}
+
+priv fn ruled_body(row: RuleRow) -> str { "{\"by\":\"${row.by}\",\"rank\":${row.rank},\"crew\":${if row.crew.is_empty() { "null" } else { "\"${row.crew}\"" }}}" }
+
+/// Ask for everything that the rules are about, as each of the callers, and name what came out otherwise than `is_let` has it.
+priv fn compare_ruled(rules: Vec<Ruled>) needs { Outside, std.test.Asserts } fails { temper_sqldb.StoreError } {
+    let a = engine("a")?
+    defer Engine.close(move a)
+    let seeder = "X-Caller-Person: sam\r\nX-Caller-Role: owner,seeder"
+    let at = "/tenants/t1/automatons/ruled"
+    let source = ruled_app(rules)
+    let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", seeder, source))
+    if made.status != 200 { std.test.fail_msg("${made.body}\n$source"); return }
+    for who in ["kim", "lee"] { std.test.assert_eq("a crew", web(mut a, Gate {}, sent("POST $at/Crew/$who/start", seeder, "{\"who\":\"$who\"}")).status, 200) }
+    let rows = rule_rows()
+    let callers = rule_callers()
+    let wrong: Vec<str> = []
+    for i in 0..rules.len() {
+        let r = rules[i]
+        let told = "${r.form} ${if r.forbids { "forbid" } else { "permit" }} ${r.who} if ${r.cond}"
+        for k in 0..rows.len() { std.test.assert_eq("seeds", web(mut a, Gate {}, sent("POST $at/R$i/r$k/seed", seeder, ruled_body(rows[k]))).status, 200) }
+        for c in 0..callers.len() {
+            let caller = callers[c]
+            let list = web(mut a, Gate {}, sent("GET $at/R$i", caller.headers, "")).body
+            let events = web(mut a, Gate {}, sent("GET $at/tdata/$$events?set=R$i&after=0", caller.headers, "")).body
+            for k in 0..rows.len() {
+                let want = is_let(r, rows[k], caller)
+                let shown = "\"rank\":${rows[k].rank}"
+                let one = web(mut a, Gate {}, sent("GET $at/R$i/r$k", caller.headers, "")).body
+                let past = web(mut a, Gate {}, sent("GET $at/tdata/R$i('r$k')/$$history", caller.headers, "")).body
+                let found = web(mut a, Gate {}, sent("GET $at/R$i?$$filter=rank%20eq%20${rows[k].rank}", caller.headers, "")).body
+                for (path, got) in [("read", one.contains(shown)), ("list", list.contains(shown)), ("events", events.contains(shown)), ("past", past.contains(shown)), ("filter", found.contains("\"r$k\""))] {
+                    if want is .Some(w) && got != w { wrong.push("$told: caller $c, row $k, $path is $got") }
+                }
+                // A record that isn't there yet is found as the initial one, and a condition that follows a link is asked
+                // of what the move makes.
+                let opened = if r.cond is .Crewed | .NotCrewed | .LowOrCrewed { rows[k].clone() } else { RuleRow { by: "", rank: 1, crew: "" } }
+                for (path, body, lets) in [("r$k/edit", "{\"text\":\"x\"}", want), ("new-$c-$k/add", ruled_body(rows[k]), want), ("open-$c-$k/put", ruled_body(rows[k]), is_let(r, opened, caller))] {
+                    let status = web(mut a, Gate {}, sent("POST $at/R$i/$path", caller.headers, body)).status
+                    if lets is .Some(let_in) && status != (if let_in { 200u64 } else { 403 }) { wrong.push("$told: caller $c, row $k, $path is $status") }
+                }
+            }
+        }
+    }
+    if !wrong.is_empty() { std.test.fail_msg("${wrong.len()} came out wrong:\n${std.text.join(wrong, "\n")}") }
+}
+
+/// A sixth of the rules of one form, with every condition, and each of them for another caller by another `turn`.
+priv fn ruled_in(form: RuleForm, forbids: bool, turn: u64) -> Vec<Ruled> {
+    let words = rule_words()
+    [Ruled { form, forbids, who: words[(c + turn) % 6].clone(), cond: RULE_IFS[c] } for c in 0..RULE_IFS.len()]
+}
+
+test "each statement that permits lets whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Statement, false, turn))? } }
+}
+
+test "each statement that forbids keeps out whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Statement, true, turn))? } }
+}
+
+test "each statement about one field that permits lets whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Fields, false, turn))? } }
+}
+
+test "each statement about one field that forbids keeps out whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Fields, true, turn))? } }
+}
+
+test "each attribute that permits lets whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Attribute, false, turn))? } }
+}
+
+test "each attribute that forbids keeps out whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Attribute, true, turn))? } }
+}
+
+test "each Cedar rule that permits lets whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Cedar, false, turn))? } }
+}
+
+test "each Cedar rule that forbids keeps out whom it says, where it says" {
+    for turn in 0..6 { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_ruled(ruled_in(.Cedar, true, turn))? } }
+}
+
+// ---- Moves that no request makes
+
+priv const RULE_CRIER: str = "@temper.automaton(name: \"crier\")
+@temper.policy_stmt(\"permit person on Cry moves [call]\")
+@temper.policy_stmt(\"permit automaton on Cry read *\")
+pub enum CryState { Called }
+@derive(temper.Entity)
+pub struct Cry { pub state: CryState }
+@derive(temper.Transitions)
+impl Cry { pub fn call() -> Cry { Cry { state: CryState.Called } } }
+"
+
+/// What a rule may call those in whose name a timer, a message and another automaton's news make their moves. One that
+/// stands for two is let by a permit for either, and kept out by a `forbid` of either.
+priv fn rule_movers() -> Vec<(str, Vec<RuleCaller>)> {
+    let sam = RuleCaller { headers: "", acts_for: "sam", words: ["person", "role(seeder)"] }
+    let itself = RuleCaller { headers: "", acts_for: "", words: ["automaton", "automaton(*)", "automaton(moved)", "itself"] }
+    let crier = RuleCaller { headers: "", acts_for: "", words: ["automaton", "automaton(*)", "automaton(crier)"] }
+    [("rang", [sam.clone(), itself.clone()]), ("told", [sam, itself]), ("heard", [crier])]
+}
+
+priv fn moved_app(rules: Vec<Ruled>) -> str {
+    let above = "@temper.automaton(name: \"moved\", roles: [\"seeder\"])
+@temper.policy_stmt(\"permit role(seeder) on Bell moves [tell]\")
+"
+    let records = ""
+    let sends = ""
+    for i in 0..rules.len() {
+        let r = rules[i]
+        let when = if r.cond == .Always { "" } else { " when ${rule_predicate(r.cond)}" }
+        above = "$above@temper.policy_stmt(\"permit role(seeder) on M$i moves [seed]\")
+@temper.policy_stmt(\"permit person on M$i read *\")
+@temper.policy_stmt(\"${if r.forbids { "forbid" } else { "permit" }} ${r.who} on M$i moves [ring, be_told, hear]$when\")
+${if r.forbids { "@temper.policy_stmt(\"permit person on M$i moves [ring, be_told, hear]\")\n@temper.policy_stmt(\"permit automaton on M$i moves [ring, be_told, hear]\")\n" } else { "" }}@temper.subscribe(automaton: \"crier\", record: \"Cry\", moves: [\"call\"], to: \"M$i.hear\", id: \"r0\")
+@temper.subscribe(automaton: \"crier\", record: \"Cry\", moves: [\"call\"], to: \"M$i.hear\", id: \"r1\")
+"
+        for k in 0..2 { sends = "$sends        temper.send(M$i, temper.id(M$i, \"r$k\"), \"be_told\", {})\n" }
+        records = "$records
+pub enum M${i}State { Open }
+@derive(temper.Entity)
+@temper.timer(name: \"soon\", action: \"ring\")
+pub struct M$i { pub state: M${i}State, pub by: User, pub rank: i64, pub rang: i64, pub told: i64, pub heard: i64 }
+@derive(temper.Transitions)
+impl M$i {
+    @temper.predicate
+    pub fn is_low(self) -> bool { self.rank < 5 }
+    @temper.predicate
+    pub fn is_mine(self, ctx: temper.Context) -> bool { ctx.acting_for() == Some(self.by) }
+    @temper.predicate
+    pub fn is_tenths(self) -> bool { 10 / self.rank > 2 }
+    pub fn seed(by: User, rank: i64) -> M$i {
+        temper.arm_timer(\"soon\", seconds(2))
+        M$i { state: M${i}State.Open, by, rank, rang: 0, told: 0, heard: 0 }
+    }
+    @temper.action
+    pub fn ring(mut self) { self.rang = self.rang + 1 }
+    @temper.action
+    pub fn be_told(mut self) { self.told = self.told + 1 }
+    @temper.action
+    pub fn hear(mut self) { self.heard = self.heard + 1 }
+}
+"
+    }
+    "$above$records
+pub enum BellState { Rung }
+@derive(temper.Entity)
+pub struct Bell { pub state: BellState }
+@derive(temper.Transitions)
+impl Bell {
+    pub fn tell() -> Bell {
+$sends        Bell { state: BellState.Rung }
+    }
+}
+"
+}
+
+priv fn compare_moved(rules: Vec<Ruled>) needs { Outside, std.sys.Clock.TestControl, std.test.Asserts } fails { temper_sqldb.StoreError } {
+    let a = engine("a")?
+    defer Engine.close(move a)
+    let sam = "X-Caller-Person: sam\r\nX-Caller-Role: owner,seeder"
+    let source = moved_app(rules)
+    for one in [RULE_CRIER, source] {
+        let made = web(mut a, Gate {}, sent("POST /tenants/t1/automatons", sam, one))
+        if made.status != 200 { std.test.fail_msg("${made.body}\n$one"); return }
+    }
+    let at = "/tenants/t1/automatons/moved"
+    let rows = [RuleRow { by: "sam", rank: 9, crew: "" }, RuleRow { by: "lee", rank: 0, crew: "" }]
+    for i in 0..rules.len() { for k in 0..2 { std.test.assert_eq("seeds", web(mut a, Gate {}, sent("POST $at/M$i/r$k/seed", sam, "{\"by\":\"${rows[k].by}\",\"rank\":${rows[k].rank}}")).status, 200) } }
+    std.test.assert_eq("tells", web(mut a, Gate {}, sent("POST $at/Bell/b/tell", sam, "{}")).status, 200)
+    std.test.assert_eq("calls", web(mut a, Gate {}, sent("POST /tenants/t1/automatons/crier/Cry/c/call", sam, "{}")).status, 200)
+    pass(mut a, 5_000)
+    let wrong: Vec<str> = []
+    for i in 0..rules.len() {
+        let r = rules[i]
+        for k in 0..2 {
+            let shown = web(mut a, Gate {}, sent("GET $at/M$i/r$k", sam, "")).body
+            for (field, movers) in rule_movers() {
+                let answers = [is_let(r, rows[k], m) for m in movers]
+                // Nothing says what becomes of a move by somebody whom such a rule does not name.
+                if r.forbids && answers.any({ x => x.is_none() }) { continue }
+                let want = if r.forbids { answers.all({ x => x != .Some(false) }) } else { answers.any({ x => x == .Some(true) }) && !answers.any({ x => x.is_none() }) }
+                let got = shown.contains("\"$field\":1")
+                if got != want { wrong.push("${if r.forbids { "forbid" } else { "permit" }} ${r.who} if ${r.cond}, row $k: $field is $got") }
+            }
+        }
+    }
+    if !wrong.is_empty() { std.test.fail_msg("${wrong.len()} came out wrong:\n${std.text.join(wrong, "\n")}") }
+}
+
+/// One condition for each way to name a caller: no more may listen to one record type.
+priv fn moved_rules(forbids: bool, cond: RuleIf) -> Vec<Ruled> {
+    [Ruled { form: .Statement, forbids, who: who.clone(), cond } for who in ["person", "automaton", "automaton(*)", "automaton(moved)", "automaton(crier)", "itself", "hook"]]
+}
+
+test "a move that no request makes is for whom its rule says, be it the automaton, another one or whoever set it off" {
+    let conds: [RuleIf; 4] = [.Always, .Low, .Mine, .Tenths]
+    for cond in conds { for forbids in [false, true] { provide { std.sys.MemFs, std.sys.Clock.Test, Idle } { set_clock(); compare_moved(moved_rules(forbids, cond))? } } }
+}
