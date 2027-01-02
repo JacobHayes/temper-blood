@@ -14,6 +14,10 @@ pub linear struct Exchange {
     priv at: u64,
     /// The server takes no more of the request. It may refuse a long body and hang up before it has all of it, and its answer still counts.
     priv is_refused: bool,
+    /// The name being looked up, and what its addresses are judged by once they are known.
+    priv lookup: Option<Lookup>,
+    priv bounds: Bounds,
+    priv listed_if_plain: bool,
     /// The addresses to try yet, and when to go on to the next of them.
     priv to: Vec<std.sys.SocketAddr>,
     priv share_ns: u64,
@@ -53,16 +57,14 @@ pub fn roots_for(url: str) -> tls.TrustStore needs { std.sys.TlsRoots } fails { 
     if its.secure { system_roots(its.host)? } else { tls.TrustStore.new() }
 }
 
-/// Start on a request to the first of `to` that answers. The poller that `go_on` is given knows it by `token`.
-pub fn Exchange.start(req: HttpRequest, roots: tls.TrustStore, to: Vec<std.sys.SocketAddr>, token: u64) -> Exchange needs { std.sys.Clock, std.sys.Net } fails { HttpError } {
-    Exchange.open(req, parse_url(req.url)?, roots, to, deadline(std.sys.Clock.now(), req.timeout_ms), token)?
+/// Start on a request to the first address of `at` that answers. The poller that `go_on` is given knows it by `token`.
+pub fn Exchange.start(req: HttpRequest, roots: tls.TrustStore, at: Whereabouts, token: u64) -> Exchange needs { std.sys.Clock, std.sys.Net } fails { HttpError } {
+    Exchange.open(req, parse_url(req.url)?, roots, at, deadline(std.sys.Clock.now(), req.timeout_ms), token)?
 }
 
-fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, to: Vec<std.sys.SocketAddr>, until_ns: u64, token: u64) -> Exchange needs { std.sys.Net } fails { HttpError } {
+fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, at: Whereabouts, until_ns: u64, token: u64) -> Exchange needs { std.sys.Net } fails { HttpError } {
     let request = request_bytes(req, url)?
-    // One that is outside spoils them all: a name with a public address and a private one is no accident.
-    for a in to { if refusal(url.host, url.port, a.ip(), req.bounds) is .Some(reason) { fail .NotAllowed { host: url.host.clone(), reason } } }
-    if to.is_empty() { fail .Dns { host: url.host.clone(), reason: "it has no address" } }
+    let to: Vec<std.sys.SocketAddr> = if at is .Known { to: all } { judge(url, all, req.bounds, req.listed_if_plain)? } else { [] }
     Exchange {
         reply: Reply {
             host: url.host.clone(),
@@ -80,7 +82,10 @@ fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, to: Vec<std.
         request,
         at: 0,
         is_refused: false,
-        to: to.clone(),
+        lookup: if at is .Asked { question } { .Some(Lookup.new(question)) } else { .None },
+        bounds: req.bounds.clone(),
+        listed_if_plain: req.listed_if_plain,
+        to,
         share_ns: 0,
         until_ns,
         dialled: .None,
@@ -90,8 +95,20 @@ fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, to: Vec<std.
     }
 }
 
+/// The addresses that a request to `url` may be connected to. One that is outside spoils them all: a name with a public address
+/// and a private one is no accident.
+priv fn judge(url: Url, all: Vec<std.sys.SocketAddr>, bounds: Bounds, listed_if_plain: bool) -> Vec<std.sys.SocketAddr> needs { std.sys.Net } fails { HttpError } {
+    if all.is_empty() { fail .Dns { host: url.host.clone(), reason: "it has no address" } }
+    for a in all {
+        if refusal(url.host, url.port, a.ip(), bounds) is .Some(reason) { fail .NotAllowed { host: url.host.clone(), reason } }
+        if listed_if_plain && !url.secure && !is_listed(url, a.ip(), bounds) { fail .NotAllowed { host: url.host.clone(), reason: "the address has to start with https://, unless whoever runs the server lists it" } }
+    }
+    all.clone()
+}
+
 pub fn Exchange.close(move x: Exchange) needs { std.sys.Net } {
-    let Exchange { dialled, line, .. } = move x
+    let Exchange { lookup, dialled, line, .. } = move x
+    if move lookup is .Some(asked) { Lookup.close(move asked) }
     // Closing a socket takes it out of its poller too.
     if move dialled is .Some(fd) { std.sys.Net.close_quiet(move fd) }
     if move line is .Some(open) { Line.close(move open) }
@@ -137,7 +154,7 @@ pub fn Exchange.rest(mut x: Exchange, mut poller: std.sys.Poller) needs { std.sy
 }
 
 /// When to go on with it whatever the poller says, on `std.sys.Clock.now`.
-pub fn Exchange.due_ns(x: Exchange) -> u64 { if x.dialled.is_some() { x.share_ns } else { x.until_ns } }
+pub fn Exchange.due_ns(x: Exchange) -> u64 { if x.lookup is .Some(l) { std.num.min(l.until_ns, x.until_ns) } else if x.dialled.is_some() { x.share_ns } else { x.until_ns } }
 
 /// Whether the server may have all of the request.
 priv fn Exchange.is_sent(x: Exchange) -> bool {
@@ -153,7 +170,12 @@ fn Exchange.cut(x: Exchange, reason: str) -> HttpError { .Cut { host: x.url.host
 /// Go on as far as that takes no waiting. `is_ready` says that the poller had its token. After an error there is no more to
 /// come, and it is only to be closed.
 pub fn Exchange.go_on(mut x: Exchange, mut poller: std.sys.Poller, is_ready: bool) -> Went needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
-    if x.line.is_none() && !x.connect(mut poller, is_ready)? { return .Waits }
+    let looks = x.lookup.is_some()
+    if looks && !x.look_up(mut poller)? {
+        if std.sys.Clock.now() >= x.until_ns { fail .Timeout { host: x.url.host.clone(), sent: false } }
+        return .Waits
+    }
+    if x.line.is_none() && !x.connect(mut poller, is_ready && !looks)? { return .Waits }
     let went = x.talk()?
     if went is .Whole { return .Whole }
     if std.sys.Clock.now() >= x.until_ns { fail .Timeout { host: x.url.host.clone(), sent: x.is_sent() } }
@@ -188,6 +210,21 @@ priv fn point(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, token: std.sys.
 }
 
 // ---- Connecting
+
+/// Go on with looking up the name, and judge every address that it has once they are known. False while that is under way.
+priv fn Exchange.look_up(mut x: Exchange, mut poller: std.sys.Poller) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+    let token = x.token
+    let .Some(l) = x.lookup.take() else { return true }
+    let found = try Lookup.go_on(mut l, mut poller, token)
+    if found is .Ok(.None) {
+        if std.mem.replace(mut x.lookup, .Some(l)) is .Some(old) { Lookup.close(move old) }
+        return false
+    }
+    Lookup.close(move l)
+    let all = found? ?? []
+    x.to = judge(x.url, [std.sys.SocketAddr.from_ip(ip, x.url.port) for ip in all], x.bounds, x.listed_if_plain)?
+    true
+}
 
 /// Connect to the first address that answers. Each gets an even share of the time that is left, so one that is silent does
 /// not use up the others'. False while that is under way.

@@ -1,0 +1,178 @@
+/// Names looked up over real sockets, at a name server of this machine that answers well, late, badly and not at all.
+namespace temper_remote
+
+/// What the test's name server says of `name`. One that is not here does not exist.
+priv fn zone(name: str, kind: u64, is_long: bool) -> (u8, Vec<str>) {
+    let is_a = kind == TYPE_A
+    if name.ends_with(".many.test") || name == "good.test" || name == "found.lan.test" { return (0, if is_a { ["127.0.0.1"] } else { [] }) }
+    match name {
+        "both.test" => (0, if is_a { ["1.1.1.1"] } else { ["fd00::1"] }),
+        // One kind of address can't be had, and the other is there.
+        "half.test" => if is_a { (0, ["127.0.0.1"]) } else { (2, []) },
+        "broken.test" => (2, []),
+        "empty.test" => (0, []),
+        "long.test" => if !is_a { (0, []) } else if is_long { (0, ["127.0.0.1"]) } else { (TOO_LONG, []) },
+        _ => (3, []),
+    }
+}
+
+priv const TOO_LONG: u8 = 200
+
+/// The name that a question is about, and its kind.
+priv fn asked_of(said: [u8]) -> (str, u64) {
+    let labels: Vec<str> = []
+    let at = QUESTION_AT
+    while said[at] != 0 { labels.push(std.text.from_utf8_lossy(said[at + 1..at + 1 + said[at].to_u64()])); at += said[at].to_u64() + 1 }
+    (std.text.join(labels, "."), said[at + 2].to_u64())
+}
+
+priv fn told_of(said: [u8]) -> Vec<u8> {
+    let (name, kind) = asked_of(said)
+    let (code, all) = zone(name, kind, said[11] == 1)
+    let out: Vec<u8> = [said[0], said[1], if code == TOO_LONG { 0x83 } else { 0x81 }, 0x80 | if code == TOO_LONG { 0 } else { code }, 0, 1, 0, all.len().to_u8(), 0, 0, 0, 0]
+    out.push_bytes(said[QUESTION_AT..question_end(said)])
+    for text in all {
+        // The name again, by where it stands.
+        out.push_bytes([0xc0, 12, 0, kind.to_u8(), 0, 1, 0, 0, 0, 9, 0])
+        match (try std.sys.IpAddr.parse(text)) {
+            .Ok(.V4(ip)) => { out.push(4); for b in ip.octets() { out.push(b) } },
+            .Ok(.V6(ip)) => { out.push(16); for b in ip.octets() { out.push(b) } },
+            .Err(_) => {},
+        }
+    }
+    out
+}
+
+/// Answer questions until nobody has asked for long, or one for `end.test` comes. Nothing is said before `hold` of them have come, and
+/// then each gets a wrong answer first: another's number, which is no answer to it.
+priv fn keep_names(fd: std.os.Fd, hold: u64) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let held: Vec<(std.sys.SocketAddr, Vec<u8>)> = []
+    let asked: u64 = 0
+    let poller = std.sys.Poll.open() catch { _ => return 0 }
+    defer close_poller(mut poller)
+    loop {
+        if !(wait_for(mut poller, fd.borrow(), std.sys.Interest.of(.Readable), deadline(std.sys.Clock.now(), 10_000)) ?? false) { return asked }
+        let got = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(fd, mut got, 2_000) catch { _ => return asked }
+        if asked_of(got.view_of()).0 == "end.test" { return asked }
+        asked += 1
+        held.push((info.addr, std.slice.to_vec(got.view_of())))
+        if asked < hold { continue }
+        for (who, question) in move std.mem.replace(mut held, []) {
+            let answer = told_of(question.view_of())
+            let wrong = answer.clone()
+            wrong[0] = wrong[0] ^ 0xff
+            for one in [wrong, answer] { let _ = (try std.sys.Net.send_to(fd, who, one)).is_ok() }
+        }
+    }
+}
+
+/// What came of looking up each of `names` and asking who is there, all at once on this one thread, and how many were waiting for the
+/// name server together.
+priv fn look_all(names: Vec<Question>, port: u16, bounds: Bounds, timeout_ms: u64) -> (Vec<str>, u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, HttpError } {
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    let all = Vec.new_linear<Exchange>()
+    defer Vec.drain_with(move all) { move x => Exchange.close(move x) }
+    let came: Vec<Option<str>> = []
+    for i in 0..names.len() {
+        let call = HttpRequest { bounds: bounds.clone(), timeout_ms, ..request("GET", "http://${names[i].names[0]}:$port/") }
+        all.push_linear(Exchange.start(call, tls.TrustStore.new(), .Asked { question: names[i].clone() }, i)?)
+        came.push(.None)
+    }
+    let most: u64 = 0
+    let ready: Vec<u64> = []
+    while came.any({ c => c.is_none() }) {
+        for i in 0..came.len() {
+            if came[i].is_some() { continue }
+            loop {
+                match (try all[i].go_on(mut poller, ready.contains(i))) {
+                    .Ok(.Waits) => {},
+                    .Ok(.More) => { ready = []; continue },
+                    .Ok(.Whole) => { came[i] = .Some("${all[i].take_answer().status}") },
+                    .Err(.Dns { reason, .. }) => { came[i] = .Some(reason) },
+                    .Err(.NotAllowed { .. }) => { came[i] = .Some("NotAllowed") },
+                    .Err(e) => { came[i] = .Some("$e") },
+                }
+                break
+            }
+        }
+        let looks: u64 = 0
+        for x in all.view_linear() { if x.lookup.is_some() { looks += 1 } }
+        most = std.num.max(most, looks)
+        let events: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(10_000_000))?
+        ready = [e.token.raw for e in events]
+    }
+    ([c.clone() ?? "" for c in came], most)
+}
+
+priv fn local_udp() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } { std.sys.bind_udp(std.sys.SocketAddr.localhost(0))? }
+
+/// Look these up at a name server that holds its answers back until it has heard `hold` questions, and after one that nobody is at.
+priv fn look_at(names: Vec<Vec<str>>, hold: u64, bounds: Bounds, gone: bool = false) -> (Vec<str>, u64) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, HttpError } {
+    let web = listen()?
+    defer std.sys.Net.close_quiet(move web)
+    let port = std.sys.Net.local_port(web)?
+    let server = local_udp()?
+    defer std.sys.Net.close_quiet(move server)
+    let at = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
+    let servers: Vec<std.sys.SocketAddr> = [at]
+    if gone {
+        let fd = local_udp()?
+        defer std.sys.Net.close_quiet(move fd)
+        servers = [std.sys.SocketAddr.localhost(std.sys.Net.local_port(fd)?), at]
+    }
+    let asks = [Question { names: n.clone(), servers: servers.clone(), wait_ms: 3_000 } for n in names]
+    let came = scope {
+        let keeper = fork { keep_names(server, hold) }
+        let visited = fork { act_out(web, [Act.Answer { pieces: ["HTTP/1.1 204 No Content\r\n\r\n"] } for n in names if n[0] != "both.test" && (n[0] is "good.test" | "half.test" | "long.test" || n.len() > 1)]) }
+        let came: Option<(Vec<str>, u64)> = try look_all(asks, port, bounds, 8_000)
+        if move (try std.sys.dial_udp(at)) is .Ok(fd) { let _ = (try std.sys.Net.send(fd, question_bytes("end.test", TYPE_A, [0, 0], false))).is_ok(); std.sys.Net.close_quiet(move fd) }
+        let _ = std.tasks.Task.join_ok(move keeper)
+        let _ = std.tasks.Task.join_ok(move visited)
+        came
+    }
+    came ?? ([], 0)
+}
+
+test "any number of names are looked up at once on one thread, and each address is judged" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        // The server says nothing before all of them have asked.
+        let many: Vec<Vec<str>> = [["n$i.many.test"] for i in 0..200]
+        let (came, most) = look_at(many, 400, .Public { but: [] })?
+        std.test.assert_eq("waiting at once", most, 200)
+        for one in came { std.test.assert_eq("a name that leads to this machine", one, "NotAllowed") }
+    }
+}
+
+test "a name is connected to where its name server says, after one that is gone, and a private address among its own spoils it" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let bounds = Bounds.public_for(read_list("127.0.0.1").all, "oak")
+        let (came, _) = look_at([["good.test"], ["found", "found.lan.test"], ["half.test"], ["long.test"], ["both.test"], ["none.test"], ["empty.test"], ["broken.test"]], 0, bounds, true)?
+        assert came == ["204", "204", "204", "204", "NotAllowed", "there is no such host", "there is no such host", "the name server failed"]
+    }
+}
+
+test "a name server that says nothing takes no longer than the request may" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let silent = local_udp()?
+        defer std.sys.Net.close_quiet(move silent)
+        let at = std.sys.SocketAddr.localhost(std.sys.Net.local_port(silent)?)
+        let start = std.sys.Clock.now()
+        let (came, _) = look_all([Question { names: ["good.test"], servers: [at] }, Question { names: ["good.test"], servers: [at], wait_ms: 20 }], 9, .Anywhere, 200)?
+        assert came[1] == "the name server did not answer" && came[0] == "${HttpError.Timeout { host: "good.test", sent: false }}"
+        assert std.sys.Clock.now() - start < 3_000_000_000
+    }
+}
+
+test "this machine's files say whom to ask, and the system is asked where they can't" {
+    let resolv = "# mine\nnameserver 10.0.0.2\nnameserver fd00::53\nsearch lan.test .\noptions edns0 timeout:2 attempts:3\n"
+    let .Some(q) = question_for("a.test", resolv, "hosts: files mdns4_minimal [NOTFOUND=return] dns\n") else { std.test.fail_msg("there is nobody to ask"); return }
+    assert q.names == ["a.test", "a.test.lan.test"] && q.servers.len() == 2 && q.servers[1].port() == 53 && q.wait_ms == 2_000 && q.tries == 3
+    for (host, more, nsswitch) in [("printer", "", ""), ("printer.local", "", ""), ("a.test", "options ndots:5\n", ""), ("a.test", "", "hosts: files ldap dns\n")] {
+        std.test.assert_eq("$host $more $nsswitch", question_for(host, "$resolv$more", nsswitch).is_none(), true)
+    }
+    assert question_for("a.test", "search lan\n", "").is_none()
+    assert hosts_lines("127.0.0.1 localhost\n10.0.0.9\tnas.test  Files.Test # ours\n::9 files.test\n", "files.test").len() == 2
+}

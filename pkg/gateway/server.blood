@@ -789,7 +789,7 @@ priv fn Gateway.hold(mut g: Gateway, n: u64, to: Vec<std.sys.SocketAddr>) needs 
     let .Some(request) = request_of(g.config.temper, errand) else { return }
     let begun = try {
         if g.roots.is_none() { g.roots = .Some(temper_remote.roots_for(g.config.temper)?) }
-        temper_remote.Exchange.start(request, g.roots ?? tls.TrustStore.new(), to, n)?
+        temper_remote.Exchange.start(request, g.roots ?? tls.TrustStore.new(), .Known { to: to.clone() }, n)?
     }
     match move begun {
         .Ok(exchange) => {

@@ -88,8 +88,10 @@ pub fn judged(url: str, bounds: Bounds) -> Vec<(str, bool)> needs { std.sys.Dns,
     let all = addresses(to)?
     if all.is_empty() { fail .Dns { host: to.host.clone(), reason: "it has no address" } }
     for a in all { if refusal(to.host, to.port, a.ip(), bounds) is .Some(reason) { fail .NotAllowed { host: to.host.clone(), reason } } }
-    [(a.ip().text(), bounds is .Public { but } && lists(but, to.host, to.port, .Some(plain(words_of(a.ip()))))) for a in all]
+    [(a.ip().text(), is_listed(to, a.ip(), bounds)) for a in all]
 }
+
+priv fn is_listed(to: Url, ip: std.sys.IpAddr, bounds: Bounds) -> bool { bounds is .Public { but } && lists(but, to.host, to.port, .Some(plain(words_of(ip)))) }
 
 /// Why no request may ever go to `url` within `bounds`, for one that says so by itself: with an IP address, `localhost` or
 /// its port. A host's name is not looked up, so `.None` is no promise.

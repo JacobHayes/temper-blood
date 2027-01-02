@@ -69,6 +69,8 @@ priv fn Engine.send_once(mut e: Engine, app: temper_sqldb.Address, caller: Calle
         timeout_ms: SEND_MS,
         max_response_bytes: SENT_MAX,
         bounds,
+        // It has keys and what people said in it.
+        listed_if_plain: true,
     }))
 }
 
@@ -138,15 +140,6 @@ priv fn form_spelled(text: str) -> str {
 priv fn text_of(bytes: Vec<u8>) -> str { std.Vec.to_str(bytes) ?? "" }
 
 // ---- The answer
-
-/// What goes there has keys and what people said in it, so it goes in the open only to what is listed.
-priv fn may_be_plain(request: temper_remote.HttpRequest) -> Result<(), temper_remote.HttpError> needs { std.sys.Dns, std.sys.Net } {
-    try {
-        if std.text.ascii_lower_str(request.url).starts_with("http://") && temper_remote.judged(request.url, request.bounds)?.any({ at => !at.1 }) {
-            fail temper_remote.HttpError.NotAllowed { host: "", reason: "the address has to start with https://, unless whoever runs the server lists it" }
-        }
-    }
-}
 
 /// Why there is no answer, for whoever asked.
 priv fn not_sent(why: temper_remote.HttpError) -> Answer {

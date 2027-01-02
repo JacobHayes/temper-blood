@@ -1,7 +1,7 @@
 /// The requests that a node has under way to others: the calls of egresses, notices to webhooks, and requests that are sent
 /// for somebody who reads the answer as it comes.
 ///
-/// A worker signs a request and looks up where it goes. From then on it waits in the node's own loop, at the cost of a
+/// A worker signs a request. From then on it waits in the node's own loop, for the address of its server too, at the cost of a
 /// connection and no thread, so a model that writes for minutes holds up nobody. Whoever reads an answer slower than it comes
 /// slows down the server that sends it, and not this node's memory.
 namespace temper_serve
@@ -20,7 +20,7 @@ pub struct Ready {
     errand: Errand,
     priv request: temper_remote.HttpRequest,
     priv roots: tls.TrustStore,
-    priv to: Vec<std.sys.SocketAddr>,
+    priv at: temper_remote.Whereabouts,
     priv until_ms: u64,
 }
 
@@ -43,11 +43,11 @@ priv const READS: u64 = 16
 
 // ---- The worker's side
 
-/// Look up where `request` goes.
+/// Find out whom to trust for `request`, and where to look for its server.
 priv fn made_ready(errand: Errand, request: temper_remote.HttpRequest, until_ms: u64) -> Finished needs { Abroad } {
-    let found = try { (temper_remote.roots_for(request.url)?, temper_remote.addresses_of(request.url)?) }
+    let found = try { (temper_remote.roots_for(request.url)?, temper_remote.whereabouts_of(request.url)?) }
     match found {
-        .Ok((roots, to)) => .Ready { ready: Ready { errand: errand.clone(), request: request.clone(), roots: roots.clone(), to: to.clone(), until_ms } },
+        .Ok((roots, at)) => .Ready { ready: Ready { errand: errand.clone(), request: request.clone(), roots: roots.clone(), at: at.clone(), until_ms } },
         .Err(why) => errand.came_to(.Err(why.clone()), false),
     }
 }
@@ -73,7 +73,7 @@ fn Server.dial(mut s: Server, ready: Ready) needs { Outside } {
     let token = s.next_token
     s.next_token += 1
     let request = temper_remote.HttpRequest { timeout_ms: left_ms(ready.until_ms), ..ready.request.clone() }
-    match move (try temper_remote.Exchange.start(request, ready.roots, ready.to, token)) {
+    match move (try temper_remote.Exchange.start(request, ready.roots, ready.at, token)) {
         .Ok(exchange) => {
             s.line_at.insert(token, s.lines.len_linear())
             s.lines.push_linear(OpenLine { token, errand: ready.errand.clone(), exchange })

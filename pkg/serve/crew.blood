@@ -16,12 +16,12 @@ priv const ASKERS: u64 = 16
 /// Judging an automaton can take seconds of a whole processor. One tenant has two at most, so that its large one does not hold up
 /// its small one, nor both of them another tenant's.
 priv const BUILDERS: u64 = 3
-/// These sign requests and look up where they go.
+/// These sign requests, and look up where they go if only the system can tell.
 priv const OPENERS: u64 = 16
 
 /// What a worker is asked to do. It may hold keys, so it has no `Show`.
 pub enum Job {
-    /// Have a request ready to be sent: signed, if its egress wants that, and with the addresses it goes to.
+    /// Have a request ready to be sent: signed, if its egress wants that, and with where to look for its server.
     Call { call: Outbound },
     Run { run: ModuleRun },
     /// Check a request that the connection waiting on `id` has brought.
@@ -99,7 +99,7 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
         },
         .Judge { id, proposal, prover } => .Judged { id, judged: judge(runner, proposal, prover) },
         .Tell { telling } => made_ready(.Tell { telling: telling.clone() }, telling.request(), order.until_ms),
-        .Send { id, request, .. } => match may_be_plain(request) { .Ok(()) => made_ready(.Send { id }, request, order.until_ms), .Err(why) => Errand.Send { id }.came_to(.Err(why.clone()), false) },
+        .Send { id, request, .. } => made_ready(.Send { id }, request, order.until_ms),
     }
 }
 

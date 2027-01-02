@@ -1,0 +1,262 @@
+/// Finds the addresses of a host's name for somebody who has a poller and other things to do meanwhile. The name servers that
+/// this machine is told to ask are asked from here, over UDP, so a slow one costs a socket and no thread.
+///
+/// The system looks a name up at its own pace, and its caller waits. It is asked only for what it alone may know: a name without
+/// a dot, one under `.local`, and every name on a machine that is set up in a way this does not know, or is no Linux.
+namespace temper_remote
+
+/// Where a request can go: to one of these addresses, or wherever the name servers say.
+@derive(Eq, Show)
+pub enum Whereabouts { Known { to: Vec<std.sys.SocketAddr> }, Asked { question: Question } }
+
+/// What to ask name servers, and how patiently.
+@derive(Eq, Show)
+pub struct Question {
+    /// The name, and the longer ones to try after it where there is no such name.
+    pub names: Vec<str>,
+    pub servers: Vec<std.sys.SocketAddr>,
+    /// How long each server has for its answer, and how often each is asked.
+    pub wait_ms: u64 = 5_000,
+    pub tries: u64 = 2,
+}
+
+/// Where to look for the server of this address. Only a name that the system has to be asked for takes any waiting.
+pub fn whereabouts_of(url: str) -> Whereabouts needs { std.sys.Dns, std.sys.Fs } fails { HttpError } {
+    let to = parse_url(url)?
+    if std.os.linux() && to.host != "localhost" && (try std.sys.IpAddr.parse(to.host)).is_err() {
+        let own = hosts_lines(text_at("/etc/hosts"), to.host)
+        if !own.is_empty() { return .Known { to: [std.sys.SocketAddr.from_ip(ip, to.port) for ip in own] } }
+        if question_for(to.host, text_at("/etc/resolv.conf"), text_at("/etc/nsswitch.conf")) is .Some(question) { return .Asked { question } }
+    }
+    .Known { to: addresses(to)? }
+}
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+priv fn words_in(line: str) -> Vec<str> { [w.clone() for w in line.split("#")[0].split(";")[0].replace("\t", " ").split(" ") if !w.is_empty()] }
+
+/// The addresses that a hosts file has for `host`.
+priv fn hosts_lines(text: str, host: str) -> Vec<std.sys.IpAddr> {
+    let out: Vec<std.sys.IpAddr> = []
+    for line in text.lines() {
+        let words = words_in(line)
+        if words.len() < 2 || !words.slice(1, words.len()).any({ w => std.text.eq_ignore_ascii_case(w, host) }) { continue }
+        if (try std.sys.IpAddr.parse(words[0])) is .Ok(ip) { out.push(ip) }
+    }
+    out
+}
+
+/// What to ask for `host` by these files, or `.None` if only the system can tell.
+priv fn question_for(host: str, resolv: str, nsswitch: str) -> Option<Question> {
+    if !host.contains(".") || host.ends_with(".local") { return .None }
+    for line in nsswitch.lines() {
+        let words = words_in(line)
+        // The others here answer for names of this machine and under `.local`, or ask the same servers.
+        if !words.is_empty() && words[0] == "hosts:" && !words.slice(1, words.len()).all({ w => w is "files" | "dns" | "resolve" | "myhostname" | "mymachines" || w.starts_with("mdns") || w.starts_with("[") || w.ends_with("]") }) { return .None }
+    }
+    let q = Question { names: [host.clone()], servers: [] }
+    let under: Vec<str> = []
+    for line in resolv.lines() {
+        let words = words_in(line)
+        if words.len() < 2 { continue }
+        match words[0] {
+            "nameserver" if q.servers.len() < 3 => if (try std.sys.IpAddr.parse(words[1])) is .Ok(ip) { q.servers.push(std.sys.SocketAddr.from_ip(ip, 53)) },
+            "search" | "domain" => { under = words.slice(1, words.len()) },
+            "options" => for w in words {
+                let said = (try std.num.parse_u64(w.split(":")[w.split(":").len() - 1])).ok() ?? 0
+                if w == "use-vc" || w.starts_with("ndots:") && said > 1 { return .None }
+                if w.starts_with("timeout:") { q.wait_ms = std.num.clamp(said, 1, 30) * 1_000 }
+                if w.starts_with("attempts:") { q.tries = std.num.clamp(said, 1, 5) }
+            },
+            _ => {},
+        }
+    }
+    if q.servers.is_empty() { return .None }
+    for name in under { if name != "." && host.len() + name.len() < NAME_MAX { q.names.push("$host.$name") } }
+    .Some(q)
+}
+
+/// The longest name there is, in bytes.
+priv const NAME_MAX: u64 = 253
+
+/// How much an answer may have over UDP if the question says nothing of it, and how much one is asked for that had no room in that.
+priv const ANSWER_MAX: u64 = 1_232
+
+priv const TYPE_A: u64 = 1
+priv const TYPE_AAAA: u64 = 28
+
+/// A question under way. The two kinds of address are asked for at once, each under a number of its own.
+priv linear struct Lookup {
+    priv question: Question,
+    /// Which of the names it is at, and how many times a server was asked for it.
+    priv name: u64,
+    priv asked: u64,
+    /// The socket that the server answers on, and until when it may.
+    priv fd: Option<std.os.Fd>,
+    priv until_ns: u64,
+    /// The questions that have no answer yet, as they were sent.
+    priv open: Vec<Vec<u8>>,
+    /// Whether the server is told that there is room for a longer answer.
+    priv is_long: bool,
+    /// Whether an answer was none.
+    priv has_failed: bool,
+    priv found: Vec<std.sys.IpAddr>,
+}
+
+fn Lookup.new(question: Question) -> Lookup {
+    Lookup { question: question.clone(), name: 0, asked: 0, fd: .None, until_ns: 0, open: [], is_long: false, has_failed: false, found: [] }
+}
+
+fn Lookup.close(move l: Lookup) needs { std.sys.Net } {
+    let Lookup { fd, .. } = move l
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+/// Go on as far as that takes no waiting, and give back every address of the name once they are known. IPv4 ones come first,
+/// since a machine whose IPv6 leads nowhere may not notice until a connection hangs.
+fn Lookup.go_on(mut l: Lookup, mut poller: std.sys.Poller, token: u64) -> Option<Vec<std.sys.IpAddr>> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+    if l.fd.is_some() {
+        l.hear()
+        if !l.open.is_empty() && std.sys.Clock.now() < l.until_ns { return .None }
+        if !l.found.is_empty() {
+            let all = [ip for ip in l.found if ip is .V4(_)]
+            for ip in l.found { if ip is .V6(_) { all.push(ip) } }
+            return .Some(all)
+        }
+        if l.open.is_empty() && !l.has_failed {
+            // There is no address by this name.
+            l.name += 1
+            l.asked = 0
+        }
+    }
+    let host = l.question.names[0].clone()
+    loop {
+        if l.name >= l.question.names.len() { fail .Dns { host, reason: "there is no such host" } }
+        if l.asked >= l.question.servers.len() * l.question.tries { fail .Dns { host, reason: if l.has_failed { "the name server failed" } else { "the name server did not answer" } } }
+        if l.ask(mut poller, token) { return .None }
+        l.has_failed = true
+    }
+}
+
+/// Ask the next server for both kinds of address. False if it can't be reached.
+priv fn Lookup.ask(mut l: Lookup, mut poller: std.sys.Poller, token: u64) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let server = l.question.servers[l.asked % l.question.servers.len()]
+    l.asked += 1
+    l.open = []
+    l.found = []
+    l.has_failed = false
+    let numbers = std.sys.Random.bytes(2) catch { _ => return false }
+    // A socket of its own hears that server alone, and nobody can tell at which port.
+    let fd = std.sys.dial_udp(server) catch { std.sys.IoError { .. } => return false }
+    for (kind, last) in [(TYPE_A, 0u8), (TYPE_AAAA, 1u8)] { l.open.push(question_bytes(l.question.names[l.name], kind, [numbers[0], (numbers[1] & 0xfe) | last], l.is_long)) }
+    let sent = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        for one in l.open { std.sys.Net.send(fd, one)? }
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))?
+    }
+    if std.mem.replace(mut l.fd, .Some(fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+    l.until_ns = deadline(std.sys.Clock.now(), l.question.wait_ms)
+    sent.is_ok()
+}
+
+/// How many datagrams to take in at once, so that nobody who sends many holds up everybody else.
+priv const DATAGRAMS: u64 = 16
+
+/// Take in what the server has said.
+priv fn Lookup.hear(mut l: Lookup) needs { std.sys.Net } {
+    for _ in 0..DATAGRAMS {
+        let got = std.bytes.Bytes.new()
+        let n = match l.fd {
+            .Some(fd) => std.sys.Net.recv_upto(fd, mut got, 65_535) catch { e => {
+                // Nobody listens there, so the next one is asked.
+                if !(e.kind is .WouldBlock) { l.open = []; l.has_failed = true }
+                return
+            } },
+            .None => return,
+        }
+        let .Some(at) = l.open.find_index({ one => answers(got.view_of(), one) }) else { continue }
+        let (bits, code) = (got.view_of()[2], got.view_of()[3] & 0x0f)
+        // Bit 2 says that there was more to say than had room.
+        if bits & 0x02 != 0 && !l.is_long {
+            l.is_long = true
+            l.asked -= 1
+            l.open = []
+            l.found = []
+            l.has_failed = true
+            return
+        }
+        let _ = l.open.try_remove(at)
+        // 3 is for a name that does not exist.
+        if !(code is 0 | 3) { l.has_failed = true; continue }
+        for ip in addresses_told(got.view_of()) { l.found.push(ip) }
+        if l.open.is_empty() { return }
+    }
+}
+
+// ---- What goes over the wire, as RFC 1035 has it
+
+/// Where the question starts, after twelve bytes that say what this is.
+priv const QUESTION_AT: u64 = 12
+
+priv fn question_bytes(name: str, kind: u64, number: [u8; 2], is_long: bool) -> Vec<u8> {
+    // One question, for a server that asks others until it knows.
+    let out: Vec<u8> = [number[0], number[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, if is_long { 1 } else { 0 }]
+    for label in name.split(".") {
+        if label.is_empty() { continue }
+        out.push(label.len().to_u8())
+        out.push_bytes(std.bytes.of_str(label))
+    }
+    out.push_bytes([0, 0, kind.to_u8(), 0, 1])
+    // RFC 6891: how long an answer may be.
+    if is_long { out.push_bytes([0, 0, 41, (ANSWER_MAX >> 8).to_u8(), (ANSWER_MAX & 0xff).to_u8(), 0, 0, 0, 0, 0, 0]) }
+    out
+}
+
+/// Where the question that starts here ends.
+priv fn question_end(said: [u8]) -> u64 { (name_end(said, QUESTION_AT) ?? said.len()) + 4 }
+
+/// Whether this is the answer to what was `asked`: of the same number and to the same question.
+priv fn answers(said: [u8], asked: Vec<u8>) -> bool {
+    let end = question_end(asked.view_of())
+    if said.len() < end || said[0] != asked[0] || said[1] != asked[1] || said[2] & 0x80 == 0 || said[4] != 0 || said[5] != 1 { return false }
+    for i in QUESTION_AT..end { if small(said[i]) != small(asked[i]) { return false } }
+    true
+}
+
+priv fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// Where the name that starts at `at` ends, or `.None` if it goes on past the end.
+priv fn name_end(said: [u8], at: u64) -> Option<u64> {
+    let i = at
+    while i < said.len() {
+        let length = said[i].to_u64()
+        if length == 0 { return .Some(i + 1) }
+        // The rest of it stands elsewhere.
+        if length >= 0xc0 { return .Some(i + 2) }
+        i += length + 1
+    }
+    .None
+}
+
+/// Every address in an answer, those of the names that the name stands for too.
+priv fn addresses_told(said: [u8]) -> Vec<std.sys.IpAddr> {
+    let out: Vec<std.sys.IpAddr> = []
+    let at = question_end(said)
+    for _ in 0..said[6].to_u64() << 8 | said[7].to_u64() {
+        let .Some(from) = name_end(said, at) else { return out }
+        // Its type, its class, how long it holds, and its length.
+        if from + 10 > said.len() { return out }
+        let (kind, class) = (said[from].to_u64() << 8 | said[from + 1].to_u64(), said[from + 2].to_u64() << 8 | said[from + 3].to_u64())
+        let (start, length) = (from + 10, said[from + 8].to_u64() << 8 | said[from + 9].to_u64())
+        at = start + length
+        if at > said.len() { return out }
+        if class != 1 { continue }
+        if kind == TYPE_A && length == 4 { out.push(.V4(std.sys.Ipv4Addr.from_octets([said[start], said[start + 1], said[start + 2], said[start + 3]]))) }
+        if kind == TYPE_AAAA && length == 16 {
+            let bytes: [u8; 16] = [0; 16]
+            for i in 0..16 { bytes[i] = said[start + i] }
+            out.push(.V6(std.sys.Ipv6Addr.from_octets(bytes)))
+        }
+    }
+    out
+}

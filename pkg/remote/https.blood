@@ -20,13 +20,15 @@ pub struct HttpRequest {
     pub url: str,
     pub headers: Vec<Header>,
     pub body: Vec<u8>,
-    /// How long everything may take, from the first connection to the last byte. The system looks up a
-    /// host's name at its own pace, which nothing can cut short.
+    /// How long everything may take, from the first connection to the last byte. Where the system looks up a
+    /// host's name, it does so at its own pace, which nothing can cut short.
     pub timeout_ms: u64,
     /// The longest body to take.
     pub max_response_bytes: u64,
     /// Where it may go. Whoever takes addresses from others says `.Public`.
     pub bounds: Bounds,
+    /// Whether `http://` is for addresses alone that its bounds list, for one with something in it that nobody on the way may read.
+    pub listed_if_plain: bool = false,
 }
 
 @derive(Eq)
@@ -84,7 +86,7 @@ pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResp
 /// Send a request and read its answer.
 priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller) -> HttpResponse needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let until = deadline(std.sys.Clock.now(), req.timeout_ms)
-    let x = Exchange.open(req, url, roots, addresses(url)?, until, 1)?
+    let x = Exchange.open(req, url, roots, Whereabouts.Known { to: addresses(url)? }, until, 1)?
     defer Exchange.close(move x)
     let is_ready = false
     loop {
