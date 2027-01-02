@@ -98,7 +98,7 @@ priv fn hang_up_on(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
     if elapsed_ms() - from < 5_000 { "ended" } else { "went on" }
 }
 
-/// The connection that the server's worker makes to the service.
+/// The connection that the server makes to the service.
 priv fn answer_call(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd) -> std.os.Fd needs { Outside } fails { std.sys.IoError } {
     let service = loop {
         s.turn(jobs, done, 1)?
@@ -126,7 +126,7 @@ test "a request is sent with a key that its sender never has, where the key may 
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let ended = scope {
             let crew = fork { do_jobs(jobs, done, bell, temper_modules.RunnerConfig.Disabled) }
             let heard = try dial_server(mut server, jobs, done, listener, list)
@@ -147,6 +147,118 @@ test "a request is sent with a key that its sender never has, where the key may 
         assert has(heard[11], ["4\r\nhalf\r\n"]) && !heard[12].contains("0\r\n\r\n")
         assert heard[13] == "ended"
         for i in 0..heard.len() { assert i == 6 || i == 9 || !heard[i].contains("5521") }
-        assert server.backlog.is_empty() && server.stops.len() == 0
+        assert server.backlog.is_empty() && server.lines.is_empty_linear()
+    }
+}
+
+/// What becomes of many requests at once, and of one whose reader is slow.
+@derive(Show)
+priv struct Crowd { began: u64 = 0, over: str = "", other: str = "", after: str = "", kept: u64 = 0, waits: bool = false, whole: u64 = 0 }
+
+priv const CROWD: u64 = 40
+priv const CROWD_ANSWER: str = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+/// Ask as `tenant` to have a request sent, and wait until the service has it. The first is who asked, the second the service's end.
+priv fn crowd_in(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd, text: str) -> (std.os.Fd, std.os.Fd) needs { Outside } fails { std.sys.IoError } {
+    let client = dial_in(s)?
+    errdefer std.sys.Net.close_quiet(move client)
+    send_text(client, text)?
+    let service = answer_call(mut s, jobs, done, listener)?
+    (client, service)
+}
+
+priv fn crowd_heard(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, listener: std.os.Fd) -> Crowd needs { Outside } fails { std.sys.IoError } {
+    let said = Crowd {}
+    let ask = "{\"url\":\"http://127.0.0.1:${std.sys.Net.local_port(listener)?}/v1/ask\",\"headers\":{}}"
+    for tenant in ["t1", "t2"] { let _ = dial_once(mut s, jobs, done, sent("POST /tenants/$tenant/apps", OWNER, DIALER), "}\n")? }
+    let mine = dialed(DIALS, ask, "{}")
+    let clients = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move clients) { move fd => std.sys.Net.close_quiet(move fd) }
+    let services = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move services) { move fd => std.sys.Net.close_quiet(move fd) }
+    for i in 0..CROWD {
+        let (client, service) = crowd_in(mut s, jobs, done, listener, mine)?
+        clients.push_linear(client)
+        services.push_linear(service)
+        // None of them ends, and each has begun.
+        send_text(services[i], "${CROWD_ANSWER}2\r\nhi\r\n")?
+        if hear(mut s, jobs, done, clients[i], "hi\r\n")?.contains("hi\r\n") { said.began += 1 }
+    }
+    said.over = dial_once(mut s, jobs, done, mine, "}\n")?
+    let (client, service) = crowd_in(mut s, jobs, done, listener, mine.replace("/tenants/t1/", "/tenants/t2/"))?
+    {
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move service)
+        send_text(service, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?
+        said.other = hear(mut s, jobs, done, client, "0\r\n\r\n")?
+    }
+    // Whoever hangs up makes room for the next.
+    if clients.try_remove(0) is .Some(gone) { std.sys.Net.close_quiet(move gone) }
+    for _ in 0..40 { s.turn(jobs, done, 1)? }
+    let (client, service) = crowd_in(mut s, jobs, done, listener, mine)?
+    defer std.sys.Net.close_quiet(move client)
+    defer std.sys.Net.close_quiet(move service)
+    said.after = hear(mut s, jobs, done, service, "{}")?
+    // It answers with more than its reader takes now.
+    let piece = "10000\r\n${Vec.filled<u8>(65_536, 122).to_str() ?? ""}\r\n"
+    send_text(service, CROWD_ANSWER)?
+    let all = std.bytes.Bytes.new()
+    for _ in 0..256 { all.push_str(piece) }
+    all.push_str("0\r\n\r\n")
+    let at: u64 = 0
+    let quiet: u64 = 0
+    while at < all.len() && quiet < 50 {
+        let n = std.sys.Net.send_from(service, all, at) catch { e => { if would_block(e) { 0u64 } else { fail e } } }
+        at += n
+        if n == 0 { quiet += 1 } else { quiet = 0 }
+        s.turn(jobs, done, 1)?
+        for c in s.conns.view_linear() { said.kept = std.num.max(said.kept, c.sending.len() - c.sent) }
+    }
+    said.waits = at < all.len()
+    // Then it reads on, and nothing is missing.
+    let got = std.bytes.Bytes.new()
+    for _ in 0..20_000 {
+        if at < all.len() { at += std.sys.Net.send_from(service, all, at) catch { e => { if would_block(e) { 0u64 } else { fail e } } } }
+        s.turn(jobs, done, 0)?
+        let _ = std.sys.Net.recv_upto(client, mut got, 1_048_576) catch { e => { if would_block(e) { 0u64 } else { fail e } } }
+        if got.len() > 5 && got.view_of()[got.len() - 5..got.len()] == b"0\r\n\r\n" { break }
+    }
+    for b in got.view_of() { if b == 122 { said.whole += 1 } }
+    said
+}
+
+test "many requests are under way at once, up to a tenant's share, and a slow reader slows down only who answers it" {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-crowd")?
+        defer std.r#test.TempDir.close(move dir)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let list = "${dir.path()}/allow"
+        std.sys.write_text(list, "127.0.0.1\n")?
+        let engine = Engine.open("a", .Files { dir: dir.join("sql")? }, Edges { outbound_allow: list.clone(), places: Places { all: 2 * CROWD, each: CROWD }, ..sealed_edges() })?
+        let server = Server.open(move engine, 0)?
+        defer Server.close(move server)
+        let bell = server.bell()?
+        defer std.sys.Waker.release(move bell)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let ended = scope {
+            let crew = fork { do_jobs(jobs, done, bell, temper_modules.RunnerConfig.Disabled) }
+            let heard = try crowd_heard(mut server, jobs, done, listener)
+            jobs.close()
+            std.tasks.Task.join_ok(move crew)
+            heard
+        }
+        let said = ended?
+        std.test.assert_eq("under way at once", said.began, CROWD)
+        assert has(said.over, ["HTTP/1.1 503 ", "\"code\":\"no_room\"", "Retry-After: "]) && !said.over.contains(SENT_HEADER)
+        assert has(said.other, ["HTTP/1.1 200 ", "ok"])
+        assert has(said.after, ["POST /v1/ask "])
+        // What it keeps for the reader is a part of the whole.
+        std.test.assert_eq("came", said.whole, 256 * 65_536)
+        assert said.waits && said.kept < 2 * BACKLOG_MAX
     }
 }

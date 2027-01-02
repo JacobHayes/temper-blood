@@ -666,7 +666,7 @@ test "over real sockets, clients are answered and egresses are called" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         // A poll every fifth of a second, so the test does not take long.
         let source = watchloop()?.replace("seconds(5)", "millis(200)")
         let ended = scope {

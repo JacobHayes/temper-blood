@@ -57,7 +57,7 @@ test "an automaton shows the last page its owner put there" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
@@ -114,7 +114,7 @@ test "an automaton shows several pages, each under a name, beside the one it sho
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?

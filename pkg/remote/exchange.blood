@@ -74,7 +74,6 @@ fn Exchange.open(req: HttpRequest, url: Url, roots: tls.TrustStore, to: Vec<std.
             status: 0,
             headers: [],
             body: std.bytes.Bytes.new(),
-            taken: 0,
         },
         url: url.clone(),
         roots: roots.clone(),
@@ -114,11 +113,28 @@ pub fn Exchange.take_answer(mut x: Exchange) -> HttpResponse {
 /// The status of the answer, once that has come.
 pub fn Exchange.status(x: Exchange) -> Option<u64> { if x.reply.status == 0 || x.reply.part is .Head { .None } else { .Some(x.reply.status) } }
 
+/// The headers of the answer, once its status has come.
+pub fn Exchange.headers(x: Exchange) -> Vec<Header> { x.reply.headers.clone() }
+
 /// What has come of the answer's body since the last call, for an answer that goes on. It counts towards the limit no more.
 pub fn Exchange.take_body(mut x: Exchange) -> Vec<u8> { std.mem.replace(mut x.reply.body, std.bytes.Bytes.new()).into_vec() }
 
 /// Give it `ms` from now, as for an answer that goes on for as long as it says something.
 pub fn Exchange.extend(mut x: Exchange, ms: u64) needs { std.sys.Clock } { x.until_ns = deadline(std.sys.Clock.now(), ms) }
+
+/// Hear nothing of it until the next `go_on`, for an answer that comes faster than it is wanted. The server waits meanwhile, once
+/// what the system keeps for the connection is full.
+pub fn Exchange.rest(mut x: Exchange, mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    if x.watched.is_none() { return }
+    // What the poller says of it all the same is only a turn for nothing.
+    let _ = match x.line {
+        .None => return,
+        .Some(.Plain { fd }) => try std.sys.Poll.deregister_fd(mut poller, fd.borrow()),
+        .Some(.Shaking { hs }) => try std.sys.Poll.deregister_fd(mut poller, hs.borrow_fd()),
+        .Some(.Secure { stream }) => try std.sys.Poll.deregister_fd(mut poller, stream.borrow_fd()),
+    }.is_ok()
+    x.watched = .None
+}
 
 /// When to go on with it whatever the poller says, on `std.sys.Clock.now`.
 pub fn Exchange.due_ns(x: Exchange) -> u64 { if x.dialled.is_some() { x.share_ns } else { x.until_ns } }
@@ -226,7 +242,9 @@ priv fn Exchange.begin(mut x: Exchange, move fd: std.os.Fd) needs { std.sys.Cloc
         std.sys.Net.close_quiet(move fd)
         fail .Tls { host: x.url.host.clone(), reason: "the system gave no random bytes", sent: false }
     } }
-    let config = tls.ClientConfig { server_name: x.url.name.clone(), roots: x.roots.clone(), alpn: ["http/1.1"] }
+    // There is no other connection after this one that would need them.
+    let roots = std.mem.replace(mut x.roots, tls.TrustStore.new())
+    let config = tls.ClientConfig { server_name: x.url.name.clone(), roots, alpn: ["http/1.1"] }
     x.keep(.Shaking { hs: tls.io.Handshake.client_manual(move config, move fd, tls.array32(seed), std.sys.Clock.wall()) })
 }
 
@@ -276,6 +294,7 @@ priv fn Exchange.talk(mut x: Exchange) -> Went needs { std.sys.Net } fails { Htt
                 let (started, taken) = stream.write(x.request)
                 x.keep(.Secure { stream: started })
                 if taken is .Failed(error) { fail .Tls { host, reason: "$error", sent: false } }
+                x.has_left()
                 return .More
             },
             .Err(e) => fail .Tls { host, reason: "$e", sent: false },
@@ -312,7 +331,14 @@ priv fn Exchange.talk_plain(mut x: Exchange, fd: std.os.Fd) -> Result<u64, std.s
             break
         } }
     }
+    if x.at == x.request.len() { x.has_left() }
     try std.sys.Net.recv_upto(fd, mut x.reply.got, READ)
+}
+
+/// The request has left, and may have been long. The answer may be long in coming.
+priv fn Exchange.has_left(mut x: Exchange) {
+    x.request = std.bytes.Bytes.new()
+    x.at = 0
 }
 
 /// Close it after the whole answer, when it no longer matters if the server hears the goodbye.

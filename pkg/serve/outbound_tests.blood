@@ -99,5 +99,67 @@ test "a webhook to a private address is refused when it is named, and not sent o
         next_tellings(mut a)
     }
     assert told.len() == 1
-    provide { std.sys.Host, temper_sealing.MlKem } { assert has(tell_address(told[0], 5_000) ?? "", ["127.0.0.1", "public"]) }
+    provide { std.sys.Host, temper_sealing.MlKem } {
+        let why = untold(try temper_remote.send_http(temper_remote.HttpRequest { timeout_ms: 5_000, ..told[0].request() })) ?? ""
+        assert has(why, ["127.0.0.1", "public"])
+    }
+}
+
+test "the calls of a tenant with as many under way as it may wait in its outbox, and another's go" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Idle } {
+        set_clock()
+        let a = engine("a")?
+        defer Engine.close(move a)
+        let source = calls_near("hear.test", 443).replace("scheme: \"http\"", "scheme: \"https\"")
+        for tenant in ["elm", "oak"] { assert a.admit(tenant, source).status == 200 }
+        for (tenant, id) in [("elm", "one"), ("elm", "two"), ("elm", "three"), ("oak", "one")] {
+            assert web(mut a, Gate {}, sent("POST /tenants/$tenant/apps/caller/Ask/$id/ask", OWNER, "{\"path\":\"/\"}")).status == 200
+        }
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let backlog = Backlog.new(Places { all: 8, each: 2 })
+        let went = taken_by(mut a, mut backlog)
+        std.test.assert_eq("elm's at first", went.filter({ c => c.app.tenant == "elm" }).len(), 2)
+        std.test.assert_eq("oak's", went.filter({ c => c.app.tenant == "oak" }).len(), 1)
+        assert backlog.hand_out(jobs).is_empty() && taken_by(mut a, mut backlog).is_empty()
+        // One is over, and the third goes.
+        let .Some(first) = went.find({ c => c.app.tenant == "elm" }) else { return }
+        assert done.send(ended(first, .Failed, "{}", .None)).is_ok()
+        assert backlog.collect(done).len() == 1
+        std.test.assert_eq("elm's third", taken_by(mut a, mut backlog).len(), 1)
+    }
+}
+
+/// The calls that the node has room for now, which are under way from then on.
+priv fn taken_by(mut a: Engine, mut backlog: Backlog) -> Vec<Outbound> needs { Outside, std.sys.Clock.TestControl } {
+    let all: Vec<Outbound> = []
+    for _ in 0..80 {
+        std.sys.Clock.Test.advance(std.time.millis(TICK_MS.to_i64()))
+        a.tick(backlog.room())
+        for call in a.take_calls() { backlog.add(.Call { call: call.clone() }, 1_000_000); all.push(call.clone()) }
+    }
+    all
+}
+
+test "one tenant's jobs never have every worker of a kind" {
+    provide { std.sys.Clock.Test } {
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let backlog = Backlog.new(Places { all: 100, each: 50 })
+        let request = temper_remote.HttpRequest { method: "GET", url: "https://hear.test/", headers: [], body: [], timeout_ms: 0, max_response_bytes: 1, bounds: PUBLIC_ONLY }
+        for id in 0..40 { backlog.add(.Send { id, tenant: "elm", request: request.clone() }, 1_000) }
+        backlog.add(.Send { id: 40, tenant: "oak", request: request.clone() }, 1_000)
+        assert backlog.hand_out(jobs).is_empty()
+        let whose: Vec<str> = []
+        let orders: Vec<Order> = []
+        let _ = jobs.drain(mut orders)
+        for order in orders { if order.job is .Send { tenant, .. } { whose.push(tenant.clone()) } }
+        assert whose.contains("oak") && whose.contains("elm") && whose.len() < 40
+        // Those that no worker had in time are given up, and have no place any more.
+        std.sys.Clock.Test.advance(std.time.millis(2_000))
+        let late = backlog.hand_out(jobs).len()
+        std.test.assert_eq("places", backlog.room().calls("elm"), 50 - (40 - late))
+    }
 }

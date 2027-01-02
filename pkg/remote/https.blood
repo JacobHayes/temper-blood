@@ -78,43 +78,17 @@ pub fn send_http_with_roots(req: HttpRequest, roots: tls.TrustStore) -> HttpResp
     let url = parse_url(req.url)?
     let poller = std.sys.Poll.open() catch { e => fail .Cut { host: url.host.clone(), reason: e.kind.message(), sent: false } }
     defer close_poller(mut poller)
-    converse_with(req, url, roots, mut poller, { mut _r => () })?
+    converse_with(req, url, roots, mut poller)?
 }
 
-/// What has come of an answer: how it starts, once, and then its body as it comes.
-@derive(Eq)
-pub enum HttpPart { Head { status: u64, headers: Vec<Header> }, Body { bytes: Vec<u8> } }
-
-/// The token that a waker of the poller of `stream_http` has.
-pub const STOPPED: u64 = 2
-
-/// Send a request, and give `tell` its answer in parts as they come. An error may follow some of them. Whoever holds the
-/// waker of `poller` that has the token `STOPPED` ends it early, with an error.
-pub fn stream_http(req: HttpRequest, mut poller: std.sys.Poller, tell: |HttpPart| -> () from { tell }) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { HttpError } {
-    let url = parse_url(req.url)?
-    let roots = if url.secure { system_roots(url.host)? } else { tls.TrustStore.new() }
-    let told = false
-    let _ = converse_with(req, url, roots, mut poller, { mut r =>
-        if !(r.part is .Head) {
-            if !told { told = true; tell(.Head { status: r.status, headers: r.headers.clone() }) }
-            if r.body.len() > 0 {
-                r.taken += r.body.len()
-                tell(.Body { bytes: std.mem.replace(mut r.body, std.bytes.Bytes.new()).into_vec() })
-            }
-        }
-    })?
-}
-
-/// Send a request and read its answer. `heard` is called with it whenever more has come.
-priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller, heard: |mut Reply| -> () from { heard }) -> HttpResponse needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
+/// Send a request and read its answer.
+priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut poller: std.sys.Poller) -> HttpResponse needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } fails { HttpError } {
     let until = deadline(std.sys.Clock.now(), req.timeout_ms)
     let x = Exchange.open(req, url, roots, addresses(url)?, until, 1)?
     defer Exchange.close(move x)
     let is_ready = false
     loop {
-        let went = x.go_on(mut poller, is_ready)?
-        heard(mut x.reply)
-        match went {
+        match x.go_on(mut poller, is_ready)? {
             .Whole => return x.take_answer(),
             .More => continue,
             .Waits => {},
@@ -124,7 +98,6 @@ priv fn converse_with(req: HttpRequest, url: Url, roots: tls.TrustStore, mut pol
         is_ready = false
         if now >= x.due_ns() { continue }
         let _ = std.sys.Poll.wait(mut poller, mut events, .Some(x.due_ns() - now)) catch { e => fail x.cut(e.kind.message()) }
-        if events.any({ e => e.token.raw == STOPPED }) { fail x.cut(std.sys.io(.Other { code: std.os.ECANCELED }, "").kind.message()) }
         is_ready = !events.is_empty()
     }
 }
@@ -267,8 +240,6 @@ struct Reply {
     priv status: u64,
     priv headers: Vec<Header>,
     priv body: std.bytes.Bytes,
-    /// How much of the body was handed on already and is in `body` no more.
-    priv taken: u64,
 }
 
 /// Read what has come. True once the answer is whole. `ended` says that no more will come.
@@ -301,7 +272,7 @@ priv fn Reply.step(mut r: Reply) -> bool fails { HttpError } {
         .ChunkSize => {
             let .Some(line) = r.line()? else { return false }
             let size = chunk_size(line) ?? { fail r.bad("a chunk has no size") }
-            if size > r.limit - r.taken - r.body.len() { fail r.too_large(std.u64.saturating_add(r.taken + r.body.len(), size)) }
+            if size > r.limit - r.body.len() { fail r.too_large(std.u64.saturating_add(r.body.len(), size)) }
             r.part = if size == 0 { .Trailer } else { .Chunk { left: size } }
             true
         }
@@ -333,7 +304,7 @@ priv fn Reply.too_large(r: Reply, bytes: u64) -> HttpError { .TooLarge { host: r
 /// Move up to `most` bytes to the body, and say how many there were.
 priv fn Reply.keep(mut r: Reply, most: u64) -> u64 fails { HttpError } {
     let n = std.num.min(most, r.got.len() - r.at)
-    if n > r.limit - r.taken - r.body.len() { fail r.too_large(r.taken + r.body.len() + n) }
+    if n > r.limit - r.body.len() { fail r.too_large(r.body.len() + n) }
     r.body.push_bytes(r.got.view_range(r.at, r.at + n))
     r.at += n
     n

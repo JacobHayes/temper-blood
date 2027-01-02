@@ -230,7 +230,7 @@ test "whoever watches by a list is let go of once they are off it, on a stream a
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let rita = listed_as("rita", "owner, keeper")
         // Deployed by the node itself: nobody takes the job of proving a version here.
         for source in [fixture("roster")?, listed_open(LISTED_WATCHED)?] { assert server.engine.admit("t1", source).status == 200 }

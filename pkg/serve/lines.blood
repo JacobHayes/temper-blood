@@ -1,0 +1,180 @@
+/// The requests that a node has under way to others: the calls of egresses, notices to webhooks, and requests that are sent
+/// for somebody who reads the answer as it comes.
+///
+/// A worker signs a request and looks up where it goes. From then on it waits in the node's own loop, at the cost of a
+/// connection and no thread, so a model that writes for minutes holds up nobody. Whoever reads an answer slower than it comes
+/// slows down the server that sends it, and not this node's memory.
+namespace temper_serve
+
+/// What a request is for.
+pub enum Errand {
+    /// An egress's answer to an effect. `request` is the call's as it was signed.
+    Call { call: Outbound, request: temper_modules.WireRequest },
+    Tell { telling: Telling },
+    /// The connection that waits on `id`.
+    Send { id: u64 },
+}
+
+/// A request that only has to be sent, and where its server is. It may hold keys, so it has no `Show`.
+pub struct Ready {
+    errand: Errand,
+    priv request: temper_remote.HttpRequest,
+    priv roots: tls.TrustStore,
+    priv to: Vec<std.sys.SocketAddr>,
+    priv until_ms: u64,
+}
+
+/// A request under way, which the poller knows by `token`.
+priv linear struct OpenLine {
+    token: u64,
+    errand: Errand,
+    exchange: temper_remote.Exchange,
+    /// Whether whoever asked was told how the answer starts.
+    has_begun: bool = false,
+    /// Whether there may be more to read at once, and whether it waits for whoever reads the answer.
+    has_more: bool = false,
+    rests: bool = false,
+}
+
+fn OpenLine.close(move l: OpenLine) needs { std.sys.Net } { let OpenLine { exchange, .. } = move l; temper_remote.Exchange.close(move exchange) }
+
+/// How often one request is read from before the others have their turn.
+priv const READS: u64 = 16
+
+// ---- The worker's side
+
+/// Look up where `request` goes.
+priv fn made_ready(errand: Errand, request: temper_remote.HttpRequest, until_ms: u64) -> Finished needs { Abroad } {
+    let found = try { (temper_remote.roots_for(request.url)?, temper_remote.addresses_of(request.url)?) }
+    match found {
+        .Ok((roots, to)) => .Ready { ready: Ready { errand: errand.clone(), request: request.clone(), roots: roots.clone(), to: to.clone(), until_ms } },
+        .Err(why) => errand.came_to(.Err(why.clone()), false),
+    }
+}
+
+fn Errand.name(e: Errand) -> str {
+    match e { .Call { call, .. } => effect_name(call.app, call.effect), .Tell { telling } => notice_name(telling), .Send { id } => send_name(id) }
+}
+
+/// What came of it, for whoever it was for. With `has_begun` they had some of the answer already.
+fn Errand.came_to(e: Errand, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>, has_begun: bool) -> Finished {
+    match e {
+        .Call { call, request } => call_came_to(call, request, came),
+        .Tell { telling } => .Told { telling: telling.clone(), why: untold(came) },
+        .Send { id } => .Sent { id, end: match came { .Ok(_) => .Ok(true), .Err(_) if has_begun => .Ok(false), .Err(why) => .Err(not_sent(why)) } },
+    }
+}
+
+// ---- The loop's side
+
+/// Send a request that is ready, unless whoever asked is gone.
+fn Server.dial(mut s: Server, ready: Ready) needs { Outside } {
+    if ready.errand is .Send { id } && s.waits_for(id).is_none() { s.backlog.free(send_name(id)); return }
+    let token = s.next_token
+    s.next_token += 1
+    let request = temper_remote.HttpRequest { timeout_ms: left_ms(ready.until_ms), ..ready.request.clone() }
+    match move (try temper_remote.Exchange.start(request, ready.roots, ready.to, token)) {
+        .Ok(exchange) => {
+            s.line_at.insert(token, s.lines.len_linear())
+            s.lines.push_linear(OpenLine { token, errand: ready.errand.clone(), exchange })
+            s.go_on(token, false)
+        },
+        .Err(why) => s.came_to(ready.errand, .Err(why), false),
+    }
+}
+
+/// Go on with the request of this token as far as that takes no waiting. `is_ready` says that the poller named it.
+fn Server.go_on(mut s: Server, token: u64, is_ready: bool) needs { Outside } {
+    let .Some(at) = s.line_at.get_cloned(token) else { return }
+    s.lines[at].has_more = false
+    s.lines[at].rests = false
+    for turn in 0..READS {
+        let went = try s.lines[at].exchange.go_on(mut s.poller, is_ready && turn == 0)
+        let is_behind = s.pass_on(at)
+        match went {
+            .Err(why) => return s.hang_up_on(at, .Err(why.clone())),
+            .Ok(.Whole) => { let answer = s.lines[at].exchange.take_answer(); return s.hang_up_on(at, .Ok(answer)) },
+            .Ok(.Waits) if !is_behind => return,
+            .Ok(_) => {},
+        }
+        if is_behind {
+            s.lines[at].exchange.rest(mut s.poller)
+            s.lines[at].rests = true
+            return
+        }
+    }
+    s.lines[at].has_more = true
+}
+
+/// Go on with those that the poller has nothing to say of: there is more to read, there is room for it again, or time is up.
+fn Server.tend_lines(mut s: Server) needs { Outside } {
+    let now = std.sys.Clock.now()
+    let due: Vec<u64> = []
+    for line in s.lines.view_linear() {
+        if line.has_more || now >= line.exchange.due_ns() || line.rests && !s.is_behind(line.errand) { due.push(line.token) }
+    }
+    for token in due { s.go_on(token, false) }
+}
+
+/// The connection that waits for the answer to the request `id`.
+fn Server.waits_for(s: Server, id: u64) -> Option<u64> { s.conns.find_index({ c => c.waiting is .Some(.Sending { id: its }) && its == id }) }
+
+/// Whether whoever reads the answer has as much to read yet as this node keeps for them.
+priv fn Server.is_behind(s: Server, errand: Errand) -> bool {
+    errand is .Send { id } && s.waits_for(id) is .Some(i) && s.conns[i].sending.len() - s.conns[i].sent > BACKLOG_MAX
+}
+
+/// Give what has come of an answer to whoever reads it as it comes, and say whether they are behind.
+priv fn Server.pass_on(mut s: Server, at: u64) -> bool {
+    let .Send { id } = s.lines[at].errand else { return false }
+    let .Some(i) = s.waits_for(id) else { return false }
+    let .Some(status) = s.lines[at].exchange.status() else { return false }
+    if !s.lines[at].has_begun {
+        s.lines[at].has_begun = true
+        s.conns[i].sending.push_bytes(head_of(status, s.lines[at].exchange.headers()))
+    }
+    let more = s.lines[at].exchange.take_body()
+    if !more.is_empty() { s.conns[i].sending.push_bytes(chunk_of(more)) }
+    s.conns[i].sending.len() - s.conns[i].sent > BACKLOG_MAX
+}
+
+/// The request at `at` has ended.
+priv fn Server.hang_up_on(mut s: Server, at: u64, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>) needs { Outside } {
+    let .Some(line) = s.take_line(at) else { return }
+    let errand = line.errand.clone()
+    let has_begun = line.has_begun
+    OpenLine.close(move line)
+    s.came_to(errand, came, has_begun)
+}
+
+priv fn Server.came_to(mut s: Server, errand: Errand, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>, has_begun: bool) needs { Outside } {
+    s.backlog.free(errand.name())
+    s.finish(errand.came_to(came, has_begun))
+}
+
+priv fn Server.take_line(mut s: Server, at: u64) -> Option<OpenLine> {
+    // The last one takes its place.
+    let last = s.lines.len_linear() - 1
+    let _ = s.line_at.remove(s.lines[at].token)
+    if at != last { s.lines.swap(at, last); s.line_at.insert(s.lines[at].token, at) }
+    s.lines.try_remove(last)
+}
+
+/// Whoever asked for the request `id` is gone, so it is given up.
+fn Server.stop_sending(mut s: Server, id: u64) needs { std.sys.Net } {
+    s.backlog.drop_send(id)
+    let .Some(at) = s.lines.view_linear().find_index({ line => line.errand is .Send { id: its } && its == id }) else { return }
+    if s.take_line(at) is .Some(line) { OpenLine.close(move line) }
+    s.backlog.free(send_name(id))
+}
+
+/// The answer to the request `id` has come to its end.
+fn Server.end_sending(mut s: Server, id: u64, end: Result<bool, Answer>) {
+    let .Some(i) = s.waits_for(id) else { return }
+    s.conns[i].waiting = .None
+    match end {
+        .Err(answer) => s.reply(i, answer, false),
+        // An answer that broke off ends without its last chunk, so nobody takes it for a whole one.
+        .Ok(whole) => { if whole { s.conns[i].sending.push_str("0\r\n\r\n") }; s.conns[i].last = true },
+    }
+}

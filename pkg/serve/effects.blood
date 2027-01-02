@@ -104,6 +104,8 @@ pub struct Edges {
     pub all_private: bool = false,
     /// Which automatons people who are not signed in may reach, if not every policy says so for itself.
     pub public_apps: Option<PublicRule> = .None,
+    /// How many requests this node has under way to others at once.
+    pub places: Places = Places {},
     /// The commit that this node was built from, as whoever built it says.
     pub commit: str = "",
 }

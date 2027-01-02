@@ -686,7 +686,7 @@ test "a stream tells each watcher the moves they may hear of, from this node and
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let other = Engine.open("b", .Files { dir: dir.join("sql")? }, Edges.none())?
         defer Engine.close(move other)
         assert server.engine.admit("t1", INBOX).status == 200
@@ -740,7 +740,7 @@ test "a stream ends with the token it came with, and one that nobody reads is cu
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         assert server.engine.admit("t1", INBOX).status == 200
         let jwt = token(HS256, "{\"sub\":\"kim\",\"exp\":${wall_ms() / 1_000 + 2}}", "k")
         let client = open_stream(mut server, jobs, done, "Authorization: Bearer $jwt")?

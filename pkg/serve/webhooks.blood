@@ -171,10 +171,9 @@ priv fn Engine.not_told(mut e: Engine, its: temper_admit.AdmittedApp, t: Telling
     e.stores.told(t.app, its, n, .Some((now + wait).to_i64()))?
 }
 
-/// Send a notice, and say what kept its address from taking it.
-fn tell_address(t: Telling, time_ms: u64) -> Option<str> needs { Abroad } {
-    if time_ms == 0 { return .Some("there was no time left to send it") }
-    let answer = temper_remote.send_http(temper_remote.HttpRequest {
+/// The request that tells the address. Whoever sends it says how long it may take.
+fn Telling.request(t: Telling) -> temper_remote.HttpRequest {
+    temper_remote.HttpRequest {
         method: "POST",
         url: t.notice.hook.url.clone(),
         headers: [
@@ -183,9 +182,17 @@ fn tell_address(t: Telling, time_ms: u64) -> Option<str> needs { Abroad } {
             temper_remote.Header { name: "X-Temper-Event-Id", value: t.event_id.clone() },
         ],
         body: std.bytes.of_str(t.body),
-        timeout_ms: time_ms,
+        timeout_ms: 0,
         max_response_bytes: BODY_MAX,
         bounds: t.bounds.clone(),
-    }) catch { temper_remote.HttpError.NotAllowed { reason, .. } => return .Some(reason.clone()), e => return .Some("it could not be asked: $e") }
-    if answer.status >= 200 && answer.status < 300 { .None } else { .Some("it answered ${answer.status}") }
+    }
+}
+
+/// What kept the address from taking it, if anything did.
+fn untold(came: Result<temper_remote.HttpResponse, temper_remote.HttpError>) -> Option<str> {
+    match came {
+        .Ok(answer) => if answer.status >= 200 && answer.status < 300 { .None } else { .Some("it answered ${answer.status}") },
+        .Err(.NotAllowed { reason, .. }) => .Some(reason.clone()),
+        .Err(e) => .Some("it could not be asked: $e"),
+    }
 }

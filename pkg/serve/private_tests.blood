@@ -158,7 +158,7 @@ test "a private automaton's pages, stream and socket are for its callers, and a 
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let hidden = veiled_source(VEILED, true)?
         let rita = Caller { person: .Some("rita"), roles: ["owner"] }
         assert server.engine.admit("t1", hidden).status == 200

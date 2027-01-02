@@ -12,6 +12,7 @@ pub const SENT_HEADER: str = "x-temper-sent"
 
 /// How long a request may take, with its answer, and how long that may be.
 pub const SEND_MS: u64 = 900_000
+/// The longest answer that says how long it is.
 priv const SENT_MAX: u64 = 268_435_456
 
 /// `{{<key>}}` in a header stands for that key, and with `fill_body` in the body too. `tenant` is for an automaton of `system`,
@@ -32,8 +33,8 @@ priv fn send_in(r: Request, app: temper_sqldb.Address, caller: Caller) -> Result
 
 priv fn bad_send(why: str) -> Answer { coded(400, "bad_send", "`$SEND_HEADER`: $why", SEND_HEADER) }
 
-/// The request as it goes out, if this caller may have it sent.
-pub fn Engine.send(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<temper_remote.HttpRequest, Answer> needs { Outside } {
+/// The request as it goes out and the tenant that it is for, if this caller may have it sent.
+pub fn Engine.send(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<(str, temper_remote.HttpRequest), Answer> needs { Outside } {
     for _ in 0..TURNS {
         return e.send_once(app, caller, sending) catch {
             Turned { answer } => .Err(answer),
@@ -44,7 +45,7 @@ pub fn Engine.send(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sen
     .Err(Answer.retry("the automaton ${app.name} is being changed"))
 }
 
-priv fn Engine.send_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<temper_remote.HttpRequest, Answer> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
+priv fn Engine.send_once(mut e: Engine, app: temper_sqldb.Address, caller: Caller, sending: Sending) -> Result<(str, temper_remote.HttpRequest), Answer> needs { Outside } fails { temper_sqldb.StoreError, Turned } {
     let i = e.load(app)?
     let now = e.now()
     let ctx = e.granted(i, caller, now)?.ctx(now, "")
@@ -58,15 +59,17 @@ priv fn Engine.send_once(mut e: Engine, app: temper_sqldb.Address, caller: Calle
     let keys = e.keys_of(app, its)?
     let filled = try fill_request(ask, sending.body, keys)
     let (headers, body) = match filled { .Ok(both) => both.clone(), .Err(Unfilled { why }) => return .Err(coded(422, "no_such_key", why, SEND_HEADER)) }
-    .Ok(temper_remote.HttpRequest {
+    let tenant: str = if ask.tenant.is_empty() { app.tenant.clone() } else { ask.tenant.clone() }
+    let bounds = e.bounds_for(tenant)
+    .Ok((tenant, temper_remote.HttpRequest {
         method: ask.method.clone(),
         url: ask.url.clone(),
         headers,
         body,
         timeout_ms: SEND_MS,
         max_response_bytes: SENT_MAX,
-        bounds: e.bounds_for(if ask.tenant.is_empty() { app.tenant.clone() } else { ask.tenant.clone() }),
-    })
+        bounds,
+    }))
 }
 
 @derive(Eq, Show)
@@ -134,33 +137,25 @@ priv fn form_spelled(text: str) -> str {
 
 priv fn text_of(bytes: Vec<u8>) -> str { std.Vec.to_str(bytes) ?? "" }
 
-// ---- The worker's side
+// ---- The answer
 
-/// Send the request and give `tell` what the connection `id` is to be sent of the answer. True once all of it was.
-priv fn send_on(id: u64, request: temper_remote.HttpRequest, tell: |move Finished| -> () from { tell }) -> Result<bool, Answer> needs { Abroad } {
-    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return .Err(Answer.retry("this node can't wait for another request now")) }
-    defer close_poller(mut poller)
-    let stop = poller.waker(std.sys.Token { raw: temper_remote.STOPPED }) catch { std.sys.IoError { .. } => return .Err(Answer.retry("this node can't wait for another request now")) }
-    tell(.Sending { id, stop })
-    let has_begun = false
-    let end = try {
-        // What goes there has keys and what people said in it.
+/// What goes there has keys and what people said in it, so it goes in the open only to what is listed.
+priv fn may_be_plain(request: temper_remote.HttpRequest) -> Result<(), temper_remote.HttpError> needs { std.sys.Dns, std.sys.Net } {
+    try {
         if std.text.ascii_lower_str(request.url).starts_with("http://") && temper_remote.judged(request.url, request.bounds)?.any({ at => !at.1 }) {
             fail temper_remote.HttpError.NotAllowed { host: "", reason: "the address has to start with https://, unless whoever runs the server lists it" }
         }
-        temper_remote.stream_http(request, mut poller, { part =>
-            match part {
-                .Head { status, headers } => { has_begun = true; tell(.Part { id, bytes: head_of(status, headers) }) },
-                .Body { bytes } => tell(.Part { id, bytes: chunk_of(bytes) }),
-            }
-        })?
     }
-    match end {
-        .Ok(()) => .Ok(true),
-        .Err(_) if has_begun => .Ok(false),
-        .Err(temper_remote.HttpError.NotAllowed { reason, .. }) => .Err(coded(403, "address_not_allowed", reason, SEND_HEADER)),
-        .Err(why) => .Err(coded(502, "not_reached", "$why", SEND_HEADER)),
-    }
+}
+
+/// Why there is no answer, for whoever asked.
+priv fn not_sent(why: temper_remote.HttpError) -> Answer {
+    if why is .NotAllowed { reason, .. } { coded(403, "address_not_allowed", reason, SEND_HEADER) } else { coded(502, "not_reached", "$why", SEND_HEADER) }
+}
+
+/// What whoever finds no room is told, before anything is sent.
+priv fn no_room_for(tenant: str) -> Answer {
+    Answer { headers: [("Retry-After", "5")], ..coded(503, "no_room", "this node has as many requests to others under way as it may have at once, in all or for `$tenant`") }
 }
 
 /// How the answer starts for whoever asked: as it came, without what is about the connection it came on.
@@ -180,57 +175,4 @@ priv fn chunk_of(bytes: Vec<u8>) -> Vec<u8> {
     out.push_bytes(bytes)
     out.push_str("\r\n")
     out.into_vec()
-}
-
-// ---- The loop's side
-
-/// Close what the workers put what they have done in.
-pub fn hang_up(move done: std.sync.Channel<Finished>) {
-    std.sync.Channel.close_drain(move done) { move one => Finished.drop(move one) }
-}
-
-fn Finished.drop(move f: Finished) {
-    match move f {
-        .Sending { stop, .. } => std.sys.Waker.release(move stop),
-        .Settled { .. } | .Verified { .. } | .Told { .. } | .Judged { .. } | .Part { .. } | .Sent { .. } | .Heard { .. } | .Listening | .Deaf { .. } => (),
-    }
-}
-
-/// Tell the loop. The channel has room for any number, and one that is closed has nobody left to tell.
-priv fn put(done: std.sync.Channel<Finished>, move one: Finished) {
-    match move done.send(move one) { .Ok(_) => (), .Err(.Closed { item }) => Finished.drop(move item), .Err(.Full { item }) => Finished.drop(move item) }
-}
-
-/// What ends the sending of the request `id`.
-priv struct Stop { priv id: u64, priv by: std.sys.Waker }
-
-fn Stop.release(move s: Stop) { let Stop { by, .. } = move s; std.sys.Waker.release(move by) }
-
-fn Server.waits_for(s: Server, id: u64) -> Option<u64> { s.conns.find_index({ c => c.waiting is .Some(.Sending { id: its }) && its == id }) }
-
-/// A worker has begun on it. Whoever asked may be gone already.
-fn Server.sends(mut s: Server, id: u64, move stop: std.sys.Waker) {
-    if s.waits_for(id).is_none() { stop.wake() }
-    s.stops.push(Stop { id, by: stop })
-}
-
-/// Whoever asked is gone.
-fn Server.stop_sending(mut s: Server, id: u64) {
-    s.backlog.drop_send(id)
-    if s.stops.find_index({ one => one.id == id }) is .Some(i) { s.stops[i].by.wake() }
-}
-
-fn Server.pass_on(mut s: Server, id: u64, bytes: Vec<u8>) {
-    if s.waits_for(id) is .Some(i) { s.conns[i].sending.push_bytes(bytes) }
-}
-
-fn Server.end_sending(mut s: Server, id: u64, end: Result<bool, Answer>) {
-    if s.stops.find_index({ one => one.id == id }) is .Some(at) { if s.stops.try_remove(at) is .Some(one) { Stop.release(move one) } }
-    let .Some(i) = s.waits_for(id) else { return }
-    s.conns[i].waiting = .None
-    match end {
-        .Err(answer) => s.reply(i, answer, false),
-        // An answer that broke off ends without its last chunk, so nobody takes it for a whole one.
-        .Ok(whole) => { if whole { s.conns[i].sending.push_str("0\r\n\r\n") }; s.conns[i].last = true },
-    }
 }

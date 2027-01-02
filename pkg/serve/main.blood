@@ -28,6 +28,7 @@ temper-blood: runs automatons written in Blood
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
                      [--outbound-allow <file>] [--all-private]
+                     [--requests-max <n>] [--tenant-requests-max <n>]
                      [--public-apps system/<name>/<Record>.<field>[,system/<name>/<Record>/<id>.<field>]]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
@@ -99,6 +100,11 @@ temper-blood: runs automatons written in Blood
       file of what they may reach besides, a line each: a host's name, an IP address or a range such as 10.0.0.0/8, with
       :<port> after it or for any port, and after a space the tenant it is for, or none for all. It is read at each call.
       What --egress-override says is whoever runs the node's own word, and goes anywhere.
+
+      --requests-max says how many requests to others this node has under way at once, or 1024: what its automatons ask of
+      egresses, what webhooks are told, and what it sends with a key of theirs. --tenant-requests-max is how many of them
+      one tenant may have, or 256, and never more than half of them all. Each takes a connection, so a node that may open
+      few files has fewer: a third of those at most, which it says.
 
       With --all-private every automaton is private, whatever its source says: for a caller that its policy has no permit
       for there is none of its name, and nobody reads its page without a token. One for the public permits `anonymous`.
@@ -197,6 +203,14 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
                 // What the server takes is an `int`, and 0 is for ever there.
                 if (number ?? 0) == 0 || (number ?? 0) > 2_147_483_647 { fail BadArgs { why: "--pg-timeout-ms should be a number of milliseconds from 1" } }
                 s.pg_timeout_ms = number ?? 0
+            },
+            "--requests-max" => {
+                if (number ?? 0) < 2 { fail BadArgs { why: "--requests-max should be a number from 2" } }
+                s.edges.places.all = number ?? 0
+            },
+            "--tenant-requests-max" => {
+                if (number ?? 0) == 0 { fail BadArgs { why: "--tenant-requests-max should be a number from 1" } }
+                s.edges.places.each = number ?? 0
             },
             "--port" => {
                 if (number ?? 65_536) > 65_535 { fail BadArgs { why: "--port should be a number up to 65535" } }
@@ -478,7 +492,7 @@ priv const RUNNER: str = "tools/wasm_runner.mjs"
 
 /// Run a node until the process is killed. There is nothing to do on the way out: what was acknowledged is
 /// stored, and no other node waits for anything of this one's.
-priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+priv fn serve(move s: Serve) -> u8 needs { Abroad, std.os.Libc, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     let runner = s.runner() catch { BadArgs { why } => return complain(why) }
     let path: Option<str> = if s.vault_file.is_some() { s.vault_file.clone() } else { std.sys.Env.var_non_empty("TEMPER_VAULT_FILE") }
     let from_file: Vec<(str, str)> = []
@@ -522,6 +536,10 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
         let text = std.sys.Fs.read_text(edges.outbound_allow) catch { std.sys.IoError { .. } | std.Malformed { .. } => return complain("cannot read ${edges.outbound_allow} as text") }
         for why in temper_remote.read_list(text).wrong { return complain("${edges.outbound_allow}: $why") }
     }
+    let files = std.os.nofile_soft_limit()
+    let places = edges.places.within(files)
+    if places.all < edges.places.all { std.sys.Stdio.eprintln("temper-blood: this node may open $files files, so it has ${places.all} requests to others under way at most") }
+    edges.places = places
     edges.wasm_dir = wasm_dir
     edges.compiler = compiler
     edges.prover = prover
@@ -549,7 +567,7 @@ priv fn serve(move s: Serve) -> u8 needs { Abroad, std.sys.Env, std.sys.Stdio, s
     let jobs = std.sync.Channel.unbounded<Order>()
     defer std.sync.Channel.release(move jobs)
     let done = std.sync.Channel.unbounded<Finished>()
-    defer hang_up(move done)
+    defer std.sync.Channel.release(move done)
     std.sys.Stdio.eprintln("temper-blood: node $node serves http://${bind.text()}:$bound from $place")
     scope {
         let crew = fork { do_jobs(jobs, done, bell, runner) }
@@ -595,7 +613,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
         },
         "serve" => {
             let s = read_flags(args.slice(1, args.len())) catch { BadArgs { why } => return complain(why) }
-            provide { std.tasks.PoolTasks, temper_sealing.MlKem } { serve(move s) }
+            provide { std.tasks.PoolTasks, temper_sealing.MlKem, std.os.Libc } { serve(move s) }
         },
         "build-modules" => build_modules(args.slice(1, args.len())),
         "outbound" => outbound_to(args.slice(1, args.len())),

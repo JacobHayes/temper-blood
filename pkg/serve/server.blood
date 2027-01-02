@@ -617,7 +617,7 @@ priv enum Wait {
     Standing { app: temper_sqldb.Address, after: str, until_ms: u64, keep_alive: bool },
     /// The automatons that are there for its caller to be others than those they know of, or the time to be up.
     Status { ask: StatusAsk, caller: Caller, until_ms: u64, keep_alive: bool },
-    /// The answer to a request that a worker sends for it. The connection ends with that.
+    /// The answer to a request that is sent for it. The connection ends with that.
     Sending { id: u64 },
     /// A worker to judge what it would deploy.
     Deploy { id: u64, until_ms: u64, keep_alive: bool },
@@ -654,7 +654,7 @@ priv const HEARING_MS: u64 = 1_000
 priv const PING_MS: u64 = 15_000
 /// The same for a stream of changes, of which there is one for each page that somebody has open.
 priv const STREAM_PING_MS: u64 = 30_000
-priv const BACKLOG_MAX: u64 = 1_048_576
+const BACKLOG_MAX: u64 = 1_048_576
 
 priv linear struct Conn {
     fd: std.os.Fd,
@@ -687,8 +687,9 @@ pub linear struct Server {
     priv backlog: Backlog,
     priv next_token: u64,
     priv gate: Gate,
-    /// What stops a worker that sends the request `id`.
-    priv stops: Vec<Stop> = [],
+    /// The requests that are under way to others, and where each is by its token.
+    priv lines: Vec<OpenLine>,
+    priv line_at: Map<u64, u64> = Map.new(),
     /// The number of the last request that was handed to a worker.
     priv last_id: u64,
     /// When to look for the moves of other nodes next, for watchers and for waiting reads.
@@ -718,13 +719,14 @@ pub fn Server.open_bound(
     std.sys.Net.set_nonblocking(listener, true)?
     let poller = std.sys.Poll.open()?
     errdefer close_poller(mut poller)
+    let places = engine.edges.places
     std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    Server { engine, listener, poller, conns: Vec.new_linear<Conn>(), backlog: Backlog.new(), next_token: BELL + 1, gate, last_id: 0, look_ms: 0, peek_ms: 0 }
+    Server { engine, listener, poller, conns: Vec.new_linear<Conn>(), lines: Vec.new_linear<OpenLine>(), backlog: Backlog.new(places), next_token: BELL + 1, gate, last_id: 0, look_ms: 0, peek_ms: 0 }
 }
 
 pub fn Server.close(move s: Server) needs { Outside } {
-    let Server { engine, listener, poller, conns, stops, .. } = move s
-    Vec.drain_with(move stops) { move one => Stop.release(move one) }
+    let Server { engine, listener, poller, conns, lines, .. } = move s
+    Vec.drain_with(move lines) { move line => OpenLine.close(move line) }
     Vec.drain_with(move conns) { move c => Conn.close(move c) }
     close_poller(mut poller)
     std.sys.Net.close_quiet(move listener)
@@ -756,7 +758,7 @@ pub fn Server.take_troubles(mut s: Server) -> Vec<str> { s.engine.take_troubles(
 /// what they have done in `done`.
 pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, wait_ms: u64) needs { Outside } fails { std.sys.IoError } {
     let events: Vec<std.sys.PollEvent> = []
-    let patience = if s.engine.has_work() { 0 } else { wait_ms * 1_000_000 }
+    let patience = if s.engine.has_work() || s.lines.view_linear().any({ line => line.has_more }) { 0 } else { wait_ms * 1_000_000 }
     let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(patience))?
     for event in events {
         if event.token.raw == LISTENER {
@@ -764,13 +766,14 @@ pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
         } else if s.conns.find_index({ c => c.token == event.token.raw }) is .Some(i) {
             s.conns[i].receive()
             s.answer_requests(i)
-        }
+        } else { s.go_on(event.token.raw, true) }
     }
     // Those who asked get their answers before the node turns to work that nobody waits for.
     for i in 0..s.conns.len_linear() { s.conns[i].send() }
     s.engine.tick(s.backlog.room())
     s.bring_back(done)
     s.reach_out(jobs)
+    s.tend_lines()
     let moved = s.engine.take_moved()
     let relisted = s.engine.take_relisted()
     s.read_again(moved, relisted)
@@ -927,10 +930,11 @@ priv fn Server.start_on(mut s: Server, i: u64, call: Call, keep_alive: bool, unt
         .Grants { app, caller, work } => s.engine.grants(app, caller, work),
         .Vault { app, caller, work } => s.engine.vault(app, caller, work),
         .Send { app, caller, sending } => match s.engine.send(app, caller, sending) {
-            .Ok(request) => {
+            .Ok((tenant, request)) => {
+                if s.backlog.room().calls(tenant) == 0 { return s.reply(i, no_room_for(tenant), keep_alive) }
                 s.last_id += 1
                 s.conns[i].waiting = .Some(.Sending { id: s.last_id })
-                s.backlog.add(.Send { id: s.last_id, request: request.clone() }, SEND_MS)
+                s.backlog.add(.Send { id: s.last_id, tenant: tenant.clone(), request: request.clone() }, SEND_MS)
                 return
             },
             .Err(answer) => answer.clone(),
@@ -1389,10 +1393,9 @@ priv fn Server.bring_back(mut s: Server, done: std.sync.Channel<Finished>) needs
     Vec.drain_with(move s.backlog.collect(done)) { move one => s.finish(move one) }
 }
 
-priv fn Server.finish(mut s: Server, move done: Finished) needs { Outside } {
+fn Server.finish(mut s: Server, move done: Finished) needs { Outside } {
     match move done {
-        .Sending { id, stop } => s.sends(id, stop),
-        .Part { id, bytes } => s.pass_on(id, bytes),
+        .Ready { ready } => s.dial(ready),
         .Sent { id, end } => s.end_sending(id, end),
         .Settled { app, effect, outcome, answer, trouble } => {
             if trouble is .Some(why) { s.engine.report(why) }

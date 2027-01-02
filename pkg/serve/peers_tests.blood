@@ -207,7 +207,7 @@ test "a node answers others while a worker judges a large automaton" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let got = scope {
             let crew = fork { do_jobs(jobs, done, bell, .Disabled) }
             let got = try {
@@ -279,7 +279,7 @@ test "a move on one node wakes who waits for it on another at once" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         let got = scope {
             let ear = fork { hear_peers(peers, done, bell) }
             let got = try {

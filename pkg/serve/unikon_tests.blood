@@ -105,7 +105,7 @@ test "a read waits for the position it names, and nobody waits for it" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         // The timer would move the parcels while these wait for somebody else's moves.
         assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let waits = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
@@ -155,7 +155,7 @@ test "a read hears of what another node does to its record" {
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)
@@ -197,7 +197,7 @@ test "a read that waits for nothing is answered when its time is up, or its toke
         let jobs = std.sync.Channel.unbounded<Order>()
         defer std.sync.Channel.release(move jobs)
         let done = std.sync.Channel.unbounded<Finished>()
-        defer hang_up(move done)
+        defer std.sync.Channel.release(move done)
         assert server.engine.admit("t1", INBOX.replace("seconds(1)", "seconds(600)")).status == 200
         let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(server.port()?), .None)?
         defer std.sys.Net.close_quiet(move client)

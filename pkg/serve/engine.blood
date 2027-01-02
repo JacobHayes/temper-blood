@@ -804,7 +804,7 @@ pub fn Engine.tick(mut e: Engine, room: Room) needs { Outside } {
     if !e.unsettled.is_empty() && now >= e.settle_ms { e.settle_all() }
     e.find_automatons(now)
     if now >= e.sync_ms { e.sync_listening() }
-    let left = room
+    let left = room.clone()
     let until = elapsed_ms() + TICK_WORK_MS
     for _ in 0..e.loaded.len() {
         e.at = if e.at + 1 < e.loaded.len() { e.at + 1 } else { 0 }
@@ -868,23 +868,27 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
             if e.stores.carry_out(app, its, temper_sqldb.Effect { stands, ..x.clone() }, e.now().to_i64())? is .Some(w) { e.note(app, w.notes) }
         }
     }
-    if agenda.kinds.contains(.CallEgress) && room.calls > 0 {
-        for x in e.stores.claim(app, its, [.CallEgress], room.calls, now.to_i64(), call_hold_ms(its.app))? {
-            room.calls -= 1
+    if agenda.kinds.contains(.CallEgress) && room.calls(app.tenant) > 0 {
+        for x in e.stores.claim(app, its, [.CallEgress], std.num.min(room.calls(app.tenant), BATCH), now.to_i64(), call_hold_ms(its.app))? {
+            room.take_call(app.tenant)
             let keys = e.keys_of(app, its)?
             e.call_out(app, its.app, x, keys)
         }
     }
-    if agenda.kinds.contains(.RunModule) && room.runs > 0 {
-        for x in e.stores.claim(app, its, [.RunModule], room.runs, now.to_i64(), run_hold_ms(its.app))? {
-            room.runs -= 1
+    if agenda.kinds.contains(.RunModule) && room.runs(app.tenant) > 0 {
+        for x in e.stores.claim(app, its, [.RunModule], room.runs(app.tenant), now.to_i64(), run_hold_ms(its.app))? {
+            room.take_run(app.tenant)
             let calls = find_module(its.app, x.target) is .Some(m) && m.form is .Calling(_)
             let keys = if calls { e.keys_of(app, its)? } else { Map.new() }
             e.run_module(app, its.app, x, keys)
         }
     }
     if agenda.notice_ms is .Some(due) {
-        if due > now.to_i64() { next = std.num.min(next, due.to_u64()) } else if e.claim_notices(app, its)? { did = true }
+        if due > now.to_i64() { next = std.num.min(next, due.to_u64()) } else if room.calls(app.tenant) > 0 {
+            let had = e.tellings.len()
+            if e.claim_notices(app, its)? { did = true }
+            for _ in had..e.tellings.len() { room.take_call(app.tenant) }
+        }
     }
     let .Some(at) = e.place_of(app) else { return }
     // `settle` may have asked for another look meanwhile.

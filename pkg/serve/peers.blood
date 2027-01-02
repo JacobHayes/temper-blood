@@ -27,7 +27,7 @@ pub fn hear_peers(peers: Option<Peers>, done: std.sync.Channel<Finished>, bell: 
     while !done.is_closed() {
         let ended = try listen_once(p, done, bell)
         if ended is .Err(why) {
-            put(done, .Deaf { why: std.text.show(why) })
+            let _ = done.send(.Deaf { why: std.text.show(why) }).is_ok()
             bell.wake()
             std.sys.Clock.sleep(std.time.millis(REST_MS.to_i64()))
         }
@@ -39,14 +39,14 @@ priv fn listen_once(p: Peers, done: std.sync.Channel<Finished>, bell: std.sys.Wa
     let conn = pg.connect_with_roots(p.config, p.roots.clone()) catch { why => fail temper_sqldb.StoreError.Postgres(why) }
     let ear = temper_sqldb.PgListener.open(move conn, p.timeout_ms)?
     defer ear.close()
-    put(done, .Listening)
+    let _ = done.send(.Listening).is_ok()
     bell.wake()
     let heard_ms = elapsed_ms()
     while !done.is_closed() {
         let words = ear.hear(EAR_MS)?
         if !words.is_empty() {
             heard_ms = elapsed_ms()
-            put(done, .Heard { words })
+            let _ = done.send(.Heard { words }).is_ok()
             bell.wake()
         } else if elapsed_ms() >= heard_ms + HUSH_MS {
             ear.check()?

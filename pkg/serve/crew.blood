@@ -1,4 +1,5 @@
-/// The workers that wait for the world outside, so that the loop in `server.blood` never does.
+/// The workers that do what would hold up the loop in `server.blood`: modules, judging, and what comes before a request can
+/// leave. The request itself waits for its answer in the loop, without a worker (`lines.blood`).
 ///
 /// The loop hands a worker one job at a time, and the worker's answer wakes the loop. Only the loop
 /// touches the engine. A worker writes no record, so one that hangs costs the node a worker and nothing else. Jobs
@@ -8,21 +9,19 @@
 /// holds one.
 namespace temper_serve
 
-/// How many egress requests, how many modules, and how many notices to webhooks one node has under way
-/// at most. Each has its own share of the workers, so that slow egresses never keep a request from being checked. A module
-/// that calls egresses waits for them as a caller does, and has a share apart from other modules.
-priv const CALLERS: u64 = 16
+/// How many jobs of a kind there are workers for. Each kind has its own, so that what is slow in one never keeps a request
+/// from being checked. A module that calls egresses waits for them as a caller does, and has workers apart from other modules.
 priv const RUNNERS: u64 = 4
 priv const ASKERS: u64 = 16
-priv const TELLERS: u64 = 4
-/// Judging an automaton can take seconds of a whole processor. There are two, so that a large one does not hold up a
-/// small one.
-priv const BUILDERS: u64 = 2
-/// Requests that somebody waits for the answer to, which can take minutes to come.
-priv const SENDERS: u64 = 16
+/// Judging an automaton can take seconds of a whole processor. One tenant has two at most, so that its large one does not hold up
+/// its small one, nor both of them another tenant's.
+priv const BUILDERS: u64 = 3
+/// These sign requests and look up where they go.
+priv const OPENERS: u64 = 16
 
 /// What a worker is asked to do. It may hold keys, so it has no `Show`.
 pub enum Job {
+    /// Have a request ready to be sent: signed, if its egress wants that, and with the addresses it goes to.
     Call { call: Outbound },
     Run { run: ModuleRun },
     /// Check a request that the connection waiting on `id` has brought.
@@ -30,8 +29,8 @@ pub enum Job {
     Tell { telling: Telling },
     /// Judge what the connection waiting on `id` would deploy, with `prover` if there is one.
     Judge { id: u64, proposal: Proposal, prover: Option<temper_admit.Prover> },
-    /// Send a request, whose answer goes to the connection waiting on `id` as it comes.
-    Send { id: u64, request: temper_remote.HttpRequest },
+    /// The same of a request whose answer goes to the connection waiting on `id` as it comes. It counts as one of `tenant`.
+    Send { id: u64, tenant: str, request: temper_remote.HttpRequest },
 }
 
 /// A job, and when its time is up by the clock that only goes forward.
@@ -44,11 +43,9 @@ pub enum Finished {
     /// What came of a notice, for `Engine.told`.
     Told { telling: Telling, why: Option<str> },
     Judged { id: u64, judged: Result<Candidate, Answer> },
-    /// A worker has begun to send for `id`, and `stop` ends that.
-    Sending { id: u64, stop: std.sys.Waker },
-    /// More for the connection waiting on `id`.
-    Part { id: u64, bytes: Vec<u8> },
-    /// The answer has ended, or it broke off once some of it had come (false), or there was none and why.
+    /// A request that can be sent now.
+    Ready { ready: Ready },
+    /// The answer for the connection waiting on `id` has ended, or it broke off once some of it had come (false), or there was none and why.
     Sent { id: u64, end: Result<bool, Answer> },
     /// What other nodes did, that they are heard from now on, and that they are not any more. These come from `hear_peers`.
     Heard { words: Vec<temper_sqldb.Word> },
@@ -64,7 +61,7 @@ pub bundle Abroad = { Outside, std.sys.Process, std.sys.TlsRoots }
 pub fn do_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, bell: std.sys.Waker, runner: temper_modules.RunnerConfig) needs { Abroad, std.tasks.Tasks } {
     scope {
         let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..CALLERS + RUNNERS + ASKERS + TELLERS + BUILDERS + SENDERS { hands.push_linear(fork { take_jobs(jobs, done, bell, runner) }) }
+        for _ in 0..RUNNERS + ASKERS + BUILDERS + OPENERS { hands.push_linear(fork { take_jobs(jobs, done, bell, runner) }) }
         Vec.drain_with(move hands) { move hand => std.tasks.Task.join_ok(move hand) }
     }
 }
@@ -72,13 +69,8 @@ pub fn do_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, 
 priv fn take_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, bell: std.sys.Waker, runner: temper_modules.RunnerConfig) needs { Abroad, std.tasks.Tasks } {
     loop {
         let order = jobs.recv() catch { std.sync.ChannelClosed => return }
-        if order.job is .Send { id, request } {
-            let end = send_on(id, request, { move part => put(done, move part); bell.wake() })
-            put(done, .Sent { id, end })
-            bell.wake()
-            continue
-        }
-        put(done, carry_out(runner, order))
+        // It has room for any number, and it is open until every worker has gone.
+        let _ = done.send(carry_out(runner, order)).is_ok()
         bell.wake()
     }
 }
@@ -86,7 +78,7 @@ priv fn take_jobs(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished
 /// Do one job, in the time it has left.
 priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished needs { Abroad, std.tasks.Tasks } {
     match order.job {
-        .Call { call } => make_call(runner, call, order.until_ms),
+        .Call { call } => ready_call(runner, call, order.until_ms),
         .Run { run } => {
             let took = built(runner, run.decl) catch { e => return run_failed(run, e.message()) }
             let until_ms = order.until_ms + took
@@ -106,9 +98,8 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
             .Verified { id, check: check.clone(), verdict }
         },
         .Judge { id, proposal, prover } => .Judged { id, judged: judge(runner, proposal, prover) },
-        .Tell { telling } => .Told { telling: telling.clone(), why: tell_address(telling, left_ms(order.until_ms)) },
-        // `take_jobs` does these, whose answers come in parts.
-        .Send { id, .. } => .Sent { id, end: .Ok(false) },
+        .Tell { telling } => made_ready(.Tell { telling: telling.clone() }, telling.request(), order.until_ms),
+        .Send { id, request, .. } => match may_be_plain(request) { .Ok(()) => made_ready(.Send { id }, request, order.until_ms), .Err(why) => Errand.Send { id }.came_to(.Err(why.clone()), false) },
     }
 }
 
@@ -193,33 +184,45 @@ priv fn signed_request(runner: temper_modules.RunnerConfig, call: Outbound, end_
     (temper_modules.WireRequest { method: signed.method, path: signed.path, headers: signed.headers, body: signed.body, body_base64: signed.body_base64 }, until_ms)
 }
 
-/// Send the request of a call that is signed already.
+/// Send the request of a call that is signed already, and wait for its answer.
 priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_ms: u64) -> temper_remote.HttpResponse needs { Abroad } fails { temper_remote.HttpError } {
-    let time = left_ms(until_ms)
-    if time == 0 { fail .Timeout { host: call.site.clone(), sent: false } }
+    let wire = on_the_wire(call, request)?
+    wire.timeout_ms = left_ms(until_ms)
+    temper_remote.send_http(wire)?
+}
+
+/// The request of a call that is signed already, as it is sent. Whoever sends it says how long it may take.
+priv fn on_the_wire(call: Outbound, request: temper_modules.WireRequest) -> temper_remote.HttpRequest fails { temper_remote.HttpError } {
     let .Some(body) = temper_modules.body_bytes(request.body, request.body_base64) else { fail .InvalidRequest { reason: "its body does not read back" } }
-    temper_remote.send_http(temper_remote.HttpRequest {
+    temper_remote.HttpRequest {
         method: request.method.clone(),
         url: "${call.site}${request.path}",
         // The host is the egress's and the connection is this server's, whatever a module says of them.
         headers: [temper_remote.Header { name: h.name.clone(), value: h.value.clone() } for h in request.headers if !is_header(h.name, "Host") && !is_header(h.name, "Connection")],
         body,
-        timeout_ms: time,
+        timeout_ms: 0,
         max_response_bytes: BODY_MAX,
         bounds: call.bounds.clone(),
-    })?
+    }
 }
 
 /// Maximum UTF-8 bytes of a scrubbed non-2xx error body preview passed to `failed` moves.
 priv const ERROR_BODY_MAX: u64 = 1_024
 
-/// Have the request signed if its egress wants that, send it, and say what came of it.
-priv fn make_call(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
+/// Have the request of a call signed if its egress wants that.
+priv fn ready_call(runner: temper_modules.RunnerConfig, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
     let (request, until_ms) = signed_request(runner, call, end_ms) catch { Unsigned { outcome, why } => return ended(call, outcome, "{}", .Some(why)) }
-    let answer = send_through(call, request, until_ms) catch {
+    let wire = on_the_wire(call, request) catch { e => return call_came_to(call, request, .Err(e)) }
+    made_ready(.Call { call: call.clone(), request }, wire, until_ms)
+}
+
+/// What came of a call.
+priv fn call_came_to(call: Outbound, request: temper_modules.WireRequest, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>) -> Finished {
+    let answer = match came {
+        .Ok(its) => its.clone(),
         // The move that hears of it is told why, as of a message that another automaton refused.
-        temper_remote.HttpError.NotAllowed { reason, .. } => return ended(call, .Refused, why_json(reason, "address_not_allowed"), .Some(reason.clone())),
-        e => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")),
+        .Err(.NotAllowed { reason, .. }) => return ended(call, .Refused, why_json(reason, "address_not_allowed"), .Some(reason.clone())),
+        .Err(e) => return ended(call, if e.may_have_happened() { .Unknown } else { .Failed }, "{}", .Some("$e")),
     }
     // Any other status is the egress's word that it did not do what was asked.
     if answer.status < 200 || answer.status >= 300 {
@@ -431,108 +434,162 @@ priv fn eval_json_steps(node: std.json.DocNode, steps: Vec<JsonPathStep>, at: u6
 
 // ---- Waiting for a worker
 
-/// The jobs of one loop: those that wait for a worker, and those that a worker has.
-pub struct Backlog { priv waiting: Vec<Order>, priv busy: Vec<Tag> }
+/// How many requests this node may have under way to others, and how many of those one tenant may: what its automatons ask
+/// of egresses, what their webhooks are told, and what is sent for them. Each takes a connection and some memory, and no worker.
+@derive(Copy, Eq, Show)
+pub struct Places { pub all: u64 = 1_024, pub each: u64 = 256 }
 
-/// Which job a worker has.
+/// What a node that may open `files` can have of them. The other files are for who asks it, and for its records.
+pub fn Places.within(p: Places, files: u64) -> Places {
+    let all = std.num.max(std.num.min(p.all, files / 3), 2)
+    // One tenant alone never takes them all.
+    Places { all, each: std.num.min(p.each, all / 2) }
+}
+
+/// The jobs of one loop: those that wait for a worker, those that a worker has, and the requests that are under way.
+pub struct Backlog {
+    priv waiting: Vec<Order>,
+    priv busy: Vec<Tag>,
+    priv places: Places,
+    /// The tenant of each request that has a place, by the request's name. It has that from when it is asked for until its end.
+    priv away: Map<str, str>,
+    /// How many of those each tenant has.
+    priv held: Map<str, u64>,
+}
+
+/// The one name of a job, the workers that do it, and the tenant that it is for.
 @derive(Eq)
-priv enum Tag { Effect { name: str, share: Share }, Knocked { id: u64 }, Notice { name: str }, Deploy { id: u64 }, Sending { id: u64 } }
+priv struct Tag { name: str, share: Share, tenant: str }
 
 /// The workers that do one kind of job.
 @derive(Copy, Eq)
-priv enum Share { Callers, Runners, Askers, Tellers, Builders, Senders }
+priv enum Share { Runners, Askers, Builders, Openers }
+
+/// The names of jobs that are no effect's. An effect's starts with a tenant and a slash.
+priv fn knock_name(id: u64) -> str { "knock $id" }
+priv fn deploy_name(id: u64) -> str { "deploy $id" }
+priv fn send_name(id: u64) -> str { "send $id" }
+priv fn notice_name(t: Telling) -> str { "notice ${t.name()}" }
 
 priv fn Job.tag(j: Job) -> Tag {
     match j {
-        .Call { call } => .Effect { name: effect_name(call.app, call.effect), share: .Callers },
-        .Run { run } => .Effect { name: effect_name(run.app, run.effect), share: if run.decl.form is .Calling(_) { .Askers } else { .Runners } },
-        .Verify { id, .. } => .Knocked { id },
-        .Tell { telling } => .Notice { name: telling.name() },
-        .Judge { id, .. } => .Deploy { id },
-        .Send { id, .. } => .Sending { id },
+        .Call { call } => Tag { name: effect_name(call.app, call.effect), share: .Openers, tenant: call.app.tenant.clone() },
+        .Run { run } => Tag { name: effect_name(run.app, run.effect), share: if run.decl.form is .Calling(_) { .Askers } else { .Runners }, tenant: run.app.tenant.clone() },
+        .Verify { id, check } => Tag { name: knock_name(id), share: .Runners, tenant: check.app.tenant.clone() },
+        .Tell { telling } => Tag { name: notice_name(telling), share: .Openers, tenant: telling.app.tenant.clone() },
+        .Judge { id, proposal, .. } => Tag { name: deploy_name(id), share: .Builders, tenant: proposal.tenant.clone() },
+        .Send { id, tenant, .. } => Tag { name: send_name(id), share: .Openers, tenant: tenant.clone() },
     }
 }
 
-/// The job that this is the end of, if it is one's.
-priv fn Finished.ends(f: Finished) -> Option<Tag> {
+/// The name of the job that this is the end of, if it is one's.
+priv fn Finished.ends(f: Finished) -> Option<str> {
     match f {
-        .Settled { app, effect, .. } => .Some(.Effect { name: effect_name(app, effect), share: .Callers }),
-        .Verified { id, .. } => .Some(.Knocked { id }),
-        .Told { telling, .. } => .Some(.Notice { name: telling.name() }),
-        .Judged { id, .. } => .Some(.Deploy { id }),
-        .Sent { id, .. } => .Some(.Sending { id }),
+        .Settled { app, effect, .. } => .Some(effect_name(app, effect)),
+        .Verified { id, .. } => .Some(knock_name(id)),
+        .Told { telling, .. } => .Some(notice_name(telling)),
+        .Judged { id, .. } => .Some(deploy_name(id)),
+        .Sent { id, .. } => .Some(send_name(id)),
         _ => .None,
     }
 }
 
-/// Whether both are of the same job. An effect's name says which it is, whatever workers do it.
-priv fn Tag.same_job(t: Tag, other: Tag) -> bool { match (t, other) { (.Effect { name, .. }, .Effect { name: its, .. }) => name == its, _ => t == other } }
+priv fn Share.size(s: Share) -> u64 { match s { .Runners => RUNNERS, .Askers => ASKERS, .Builders => BUILDERS, .Openers => OPENERS } }
 
-priv fn Tag.share(t: Tag) -> Share {
-    match t {
-        .Effect { share, .. } => share,
-        .Notice { .. } => .Tellers,
-        .Deploy { .. } => .Builders,
-        .Sending { .. } => .Senders,
-        .Knocked { .. } => .Runners,
-    }
+/// How many of them one tenant may have at once. There is always one left for another's.
+priv fn Share.each(s: Share) -> u64 { match s { .Runners => RUNNERS - 1, .Askers => ASKERS / 2, .Builders => BUILDERS - 1, .Openers => OPENERS / 2 } }
+
+/// How many more jobs of `tenant` there is a worker for.
+priv fn Share.free(s: Share, taken: Vec<(Share, str)>, tenant: str) -> u64 {
+    let all: u64 = 0
+    let its: u64 = 0
+    for (share, whose) in taken { if share == s { all += 1; if whose == tenant { its += 1 } } }
+    std.num.min(std.u64.saturating_sub(s.size(), all), std.u64.saturating_sub(s.each(), its))
 }
 
-priv fn Share.size(s: Share) -> u64 { match s { .Callers => CALLERS, .Runners => RUNNERS, .Askers => ASKERS, .Tellers => TELLERS, .Builders => BUILDERS, .Senders => SENDERS } }
+pub fn Backlog.new(places: Places) -> Backlog { Backlog { waiting: [], busy: [], places, away: Map.new<str, str>(), held: Map.new<str, u64>() } }
 
-pub fn Backlog.new() -> Backlog { Backlog { waiting: [], busy: [] } }
-
-pub fn Backlog.is_empty(b: Backlog) -> bool { b.waiting.is_empty() && b.busy.is_empty() }
+pub fn Backlog.is_empty(b: Backlog) -> bool { b.waiting.is_empty() && b.busy.is_empty() && b.away.len() == 0 && b.held.len() == 0 }
 
 /// Add a job that may take `ms` from now, its wait for a worker included. An effect that is sent again
 /// while it is still under way is not done twice.
 pub fn Backlog.add(mut b: Backlog, move job: Job, ms: u64) needs { std.sys.Clock } {
     let tag = job.tag()
-    if b.busy.contains(tag) || b.waiting.any({ o => o.job.tag() == tag }) { return }
+    if b.away.contains(tag.name) || b.busy.any({ t => t.name == tag.name }) || b.waiting.any({ o => o.job.tag().name == tag.name }) { return }
+    if job is .Call { .. } | .Tell { .. } | .Send { .. } {
+        b.held.insert(tag.tenant.clone(), (b.held.get_cloned(tag.tenant) ?? 0) + 1)
+        b.away.insert(tag.name.clone(), tag.tenant.clone())
+    }
     b.waiting.push(Order { job, until_ms: std.u64.saturating_add(elapsed_ms(), ms) })
 }
 
-/// How many more calls and modules there is a worker for.
-@derive(Copy, Eq, Show)
-pub struct Room { pub calls: u64, pub runs: u64 }
+/// How much more work there is room for.
+pub struct Room { priv places: Places, priv away: u64, priv held: Map<str, u64>, priv taken: Vec<(Share, str)> }
 
-pub fn Room.all() -> Room { Room { calls: CALLERS, runs: RUNNERS } }
+/// The room there is where nothing is under way.
+pub fn Room.all() -> Room { Backlog.new(Places {}).room() }
 
 pub fn Backlog.room(b: Backlog) -> Room {
-    // Which kind of module an effect wants is not known before it is claimed, and then there has to be a worker for it.
-    Room { calls: b.free(.Callers), runs: std.num.min(b.free(.Runners), b.free(.Askers)) }
+    let taken: Vec<(Share, str)> = [(t.share, t.tenant.clone()) for t in b.busy]
+    for o in b.waiting { let tag = o.job.tag(); taken.push((tag.share, tag.tenant)) }
+    Room { places: b.places, away: b.away.len(), held: b.held.clone(), taken }
 }
 
-priv fn Backlog.free(b: Backlog, share: Share) -> u64 {
-    let taken = b.busy.filter({ t => t.share() == share }).len() + b.waiting.filter({ o => o.job.tag().share() == share }).len()
-    std.u64.saturating_sub(share.size(), taken)
+/// How many more requests may go out for this tenant.
+fn Room.calls(r: Room, tenant: str) -> u64 {
+    std.num.min(std.u64.saturating_sub(r.places.all, r.away), std.u64.saturating_sub(r.places.each, r.held.get_cloned(tenant) ?? 0))
 }
 
-/// Drop the jobs of an automaton that is retired. Those that a worker has go on, and nobody hears their end.
+/// How many more modules may run for it. Which kind an effect wants is not known before it is claimed, and then there has to be a worker for it.
+fn Room.runs(r: Room, tenant: str) -> u64 { std.num.min(Share.Runners.free(r.taken, tenant), Share.Askers.free(r.taken, tenant)) }
+
+fn Room.take_call(mut r: Room, tenant: str) {
+    r.away += 1
+    r.held.insert(tenant.clone(), (r.held.get_cloned(tenant) ?? 0) + 1)
+}
+
+fn Room.take_run(mut r: Room, tenant: str) {
+    r.taken.push((.Runners, tenant.clone()))
+    r.taken.push((.Askers, tenant.clone()))
+}
+
+/// Drop the jobs of an automaton that is retired. Those that a worker has go on, and so do requests under way. Nobody hears their end.
 pub fn Backlog.drop_app(mut b: Backlog, app: temper_sqldb.Address) {
-    b.waiting.retain { o => match o.job {
-        .Call { call } => call.app != app,
-        .Run { run } => run.app != app,
+    b.drop_if { job => match job {
+        .Call { call } => call.app == app,
+        .Run { run } => run.app == app,
+        .Tell { telling } => telling.app == app,
         // Its connection still waits to hear that the automaton is gone.
-        .Verify { .. } => true,
-        .Tell { telling } => telling.app != app,
-        .Judge { .. } => true,
-        .Send { .. } => true,
+        .Verify { .. } | .Judge { .. } | .Send { .. } => false,
     } }
 }
 
 /// Drop the request `id` if no worker has it yet.
-pub fn Backlog.drop_send(mut b: Backlog, id: u64) { b.waiting.retain { o => !(o.job is .Send { id: its, .. } && its == id) } }
+pub fn Backlog.drop_send(mut b: Backlog, id: u64) { b.drop_if { job => job is .Send { id: its, .. } && its == id } }
 
-/// Give a job to each worker that is free, first come first served, and hand back the jobs whose time ran out.
+priv fn Backlog.drop_if(mut b: Backlog, is_it: |Job| -> bool from { is_it }) {
+    for order in move std.mem.replace(mut b.waiting, []) { if is_it(order.job) { b.free(order.job.tag().name) } else { b.waiting.push(order) } }
+}
+
+/// The request of this name has ended, and its place is free.
+fn Backlog.free(mut b: Backlog, name: str) {
+    let .Some(tenant) = b.away.remove(name) else { return }
+    let left = (b.held.get_cloned(tenant) ?? 1) - 1
+    if left == 0 { let _ = b.held.remove(tenant) } else { b.held.insert(tenant, left) }
+}
+
+/// Give a job to each worker that is free, first come first served as far as its tenant may have one, and hand back the jobs
+/// whose time ran out.
 pub fn Backlog.hand_out(mut b: Backlog, jobs: std.sync.Channel<Order>) -> Vec<Order> needs { std.sys.Clock } {
+    if b.waiting.is_empty() { return [] }
     let now = elapsed_ms()
     let late: Vec<Order> = []
+    let taken: Vec<(Share, str)> = [(t.share, t.tenant.clone()) for t in b.busy]
     for order in move std.mem.replace(mut b.waiting, []) {
         let tag = order.job.tag()
-        let share = tag.share()
-        if now >= order.until_ms { late.push(order); continue }
-        if b.busy.filter({ t => t.share() == share }).len() >= share.size() { b.waiting.push(order); continue }
+        if now >= order.until_ms { b.free(tag.name); late.push(order); continue }
+        if tag.share.free(taken, tag.tenant) == 0 { b.waiting.push(order); continue }
+        taken.push((tag.share, tag.tenant.clone()))
         b.busy.push(tag)
         // It has room for any number, and it is open for as long as the loop runs.
         let _ = jobs.send(order).is_ok()
@@ -542,8 +599,17 @@ pub fn Backlog.hand_out(mut b: Backlog, jobs: std.sync.Channel<Order>) -> Vec<Or
 
 /// What the workers have finished.
 pub fn Backlog.collect(mut b: Backlog, finished: std.sync.Channel<Finished>) -> Vec<Finished> {
-    let all = Vec.new_linear<Finished>()
+    let all: Vec<Finished> = []
     let _ = finished.drain(mut all)
-    for i in 0..all.len_linear() { if all[i].ends() is .Some(tag) { b.busy.retain { t => !t.same_job(tag) } } }
+    for one in all {
+        // A request that is ready keeps its place.
+        if one is .Ready { ready } {
+            let its = ready.errand.name()
+            b.busy.retain { t => t.name != its }
+        } else if one.ends() is .Some(its) {
+            b.busy.retain { t => t.name != its }
+            b.free(its)
+        }
+    }
     all
 }

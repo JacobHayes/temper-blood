@@ -3,6 +3,8 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "temper_serve.main"
+    // `std.os.nofile_soft_limit` alone: how many connections it may have.
+    ffi: Ffi {}
     deps: [
         Dep { name: "temper_ir", caps: [] }
         Dep { name: "temper_parse", caps: [] }
