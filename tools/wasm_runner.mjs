@@ -223,6 +223,9 @@ function reachThroughMain(asked) {
 
 // ---- Threads
 
+/// How many threads to keep for the next modules.
+const IDLE_MAX = 16
+
 /// Threads for modules to run on. A module that never ends holds up only its own caller, and is stopped
 /// when that caller hangs up.
 class Threads {
@@ -257,7 +260,9 @@ class Threads {
           return
         }
         settle()
-        this.#idle.push(thread)
+        // Each has some 13 MB, and many may have run at once.
+        if (this.#idle.length < IDLE_MAX) this.#idle.push(thread)
+        else thread.terminate()
         if (answer) resolve(answer)
         else reject(failed())
       }

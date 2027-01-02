@@ -1,5 +1,5 @@
-/// The requests that a node has under way to others: the calls of egresses, notices to webhooks, and requests that are sent
-/// for somebody who reads the answer as it comes.
+/// The requests that a node has under way to others: the calls of egresses and of modules, notices to webhooks, requests that are
+/// sent for somebody who reads the answer as it comes, and what runners are asked of modules that call destinations.
 ///
 /// A worker signs a request. From then on it waits in the node's own loop, for the address of its server too, at the cost of a
 /// connection and no thread, so a model that writes for minutes holds up nobody. Whoever reads an answer slower than it comes
@@ -13,6 +13,10 @@ pub enum Errand {
     Tell { telling: Telling },
     /// The connection that waits on `id`.
     Send { id: u64 },
+    /// A runner's answer with what a module that calls destinations came to. It had `limit_ms`.
+    Run { run: ModuleRun, limit_ms: u64 },
+    /// The call `id` of a module, to `to`.
+    Ask { id: u64, to: str, call: Outbound, request: temper_modules.WireRequest },
 }
 
 /// A request that only has to be sent, and where its server is. It may hold keys, so it has no `Show`.
@@ -53,7 +57,7 @@ priv fn made_ready(errand: Errand, request: temper_remote.HttpRequest, until_ms:
 }
 
 fn Errand.name(e: Errand) -> str {
-    match e { .Call { call, .. } => effect_name(call.app, call.effect), .Tell { telling } => notice_name(telling), .Send { id } => send_name(id) }
+    match e { .Call { call, .. } => effect_name(call.app, call.effect), .Tell { telling } => notice_name(telling), .Send { id } => send_name(id), .Run { run, .. } => effect_name(run.app, run.effect), .Ask { id, .. } => ask_name(id) }
 }
 
 /// What came of it, for whoever it was for. With `has_begun` they had some of the answer already.
@@ -61,6 +65,8 @@ fn Errand.came_to(e: Errand, came: Result<temper_remote.HttpResponse, temper_rem
     match e {
         .Call { call, request } => call_came_to(call, request, came),
         .Tell { telling } => .Told { telling: telling.clone(), why: untold(came) },
+        .Run { run, limit_ms } => posted_came_to(run, limit_ms, came),
+        .Ask { id, to, call, request } => .Replied { id, reply: reply_of(to, call, request, came) },
         .Send { id } => .Sent { id, end: match came { .Ok(_) => .Ok(true), .Err(_) if has_begun => .Ok(false), .Err(why) => .Err(not_sent(why)) } },
     }
 }
@@ -69,7 +75,17 @@ fn Errand.came_to(e: Errand, came: Result<temper_remote.HttpResponse, temper_rem
 
 /// Send a request that is ready, unless whoever asked is gone.
 fn Server.dial(mut s: Server, ready: Ready) needs { Outside } {
-    if ready.errand is .Send { id } && s.waits_for(id).is_none() { s.backlog.free(send_name(id)); return }
+    let is_wanted = match ready.errand {
+        .Send { id } => s.waits_for(id).is_some(),
+        .Ask { id, .. } => s.callings.any({ c => c.call == .Some(id) }),
+        .Run { run, .. } => {
+            let name = effect_name(run.app, run.effect)
+            if s.callings.find_index({ c => c.name() == name }) is .Some(k) { s.callings[k].is_posted = true }
+            true
+        },
+        _ => true,
+    }
+    if !is_wanted { s.backlog.free(ready.errand.name()); return }
     let token = s.next_token
     s.next_token += 1
     let request = temper_remote.HttpRequest { timeout_ms: left_ms(ready.until_ms), ..ready.request.clone() }
@@ -163,9 +179,15 @@ priv fn Server.take_line(mut s: Server, at: u64) -> Option<OpenLine> {
 /// Whoever asked for the request `id` is gone, so it is given up.
 fn Server.stop_sending(mut s: Server, id: u64) needs { std.sys.Net } {
     s.backlog.drop_send(id)
-    let .Some(at) = s.lines.view_linear().find_index({ line => line.errand is .Send { id: its } && its == id }) else { return }
-    if s.take_line(at) is .Some(line) { OpenLine.close(move line) }
-    s.backlog.free(send_name(id))
+    s.give_up({ errand => errand is .Send { id: its } && its == id })
+}
+
+/// Hang up on the request that this is true of, if it is under way.
+fn Server.give_up(mut s: Server, is_it: |Errand| -> bool from { is_it }) needs { std.sys.Net } {
+    let .Some(at) = s.lines.view_linear().find_index({ line => is_it(line.errand) }) else { return }
+    let .Some(line) = s.take_line(at) else { return }
+    s.backlog.free(line.errand.name())
+    OpenLine.close(move line)
 }
 
 /// The answer to the request `id` has come to its end.

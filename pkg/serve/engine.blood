@@ -503,6 +503,9 @@ fn Engine.has_moved(mut e: Engine, i: u64) {
     if !e.moved.contains(app) { e.moved.push(app) }
 }
 
+/// There may be room now for work of the automaton that waits.
+fn Engine.look_soon(mut e: Engine, app: temper_sqldb.Address) { if e.place_of(app) is .Some(i) { e.loaded[i].look_ms = 0 } }
+
 /// A record of `lister` moved, so whoever watches an automaton that takes its callers' roles from one may hold another now.
 priv fn Engine.relist(mut e: Engine, lister: temper_sqldb.Address) {
     for l in e.listing { if l.lister == lister && l.app != lister && !e.relisted.contains(l.app) { e.relisted.push(l.app.clone()) } }
@@ -883,7 +886,11 @@ priv fn Engine.work_of(mut e: Engine, i: u64, mut room: Room) needs { Outside } 
         }
     }
     if agenda.kinds.contains(.RunModule) && room.runs(app.tenant) > 0 {
-        for x in e.stores.claim(app, its, [.RunModule], room.runs(app.tenant), now.to_i64(), run_hold_ms(its.app))? {
+        let most = room.runs(app.tenant)
+        let taken = e.stores.claim(app, its, [.RunModule], most, now.to_i64(), run_hold_ms(its.app))?
+        // There may be more of them, and room once these are known to be of one kind.
+        if taken.len() == most { next = now }
+        for x in taken {
             room.take_run(app.tenant)
             let calls = find_module(its.app, x.target) is .Some(m) && m.form is .Calling(_)
             let keys = if calls { e.keys_of(app, its)? } else { Map.new() }

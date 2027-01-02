@@ -24,9 +24,11 @@ priv const PEEK_MS: u64 = 25
 /// How long a connection may stay open with nothing to do.
 priv const QUIET_MS: u64 = 30_000
 
-/// The tokens of the listener and of the workers' bell. Connections count up from the next one.
+/// The tokens of the listeners and of the workers' bell. Connections count up from the next one.
 priv const LISTENER: u64 = 0
 priv const BELL: u64 = 1
+/// Where modules ask for their calls.
+priv const MODULES: u64 = 2
 
 /// A page for people: what this node runs, and one record or proof sheet at a time.
 priv const INDEX_HTML: str = """
@@ -619,6 +621,8 @@ priv enum Wait {
     Status { ask: StatusAsk, caller: Caller, until_ms: u64, keep_alive: bool },
     /// The answer to a request that is sent for it. The connection ends with that.
     Sending { id: u64 },
+    /// What comes of the call `id`, which a module makes on it.
+    Called { id: u64 },
     /// A worker to judge what it would deploy.
     Deploy { id: u64, until_ms: u64, keep_alive: bool },
 }
@@ -676,6 +680,8 @@ priv linear struct Conn {
     /// Whether the poller also watches for room to write.
     watches_room: bool,
     broken: bool,
+    /// Whether it came in where modules ask for their calls, and is no client's.
+    is_module: bool,
 }
 
 pub linear struct Server {
@@ -690,6 +696,9 @@ pub linear struct Server {
     /// The requests that are under way to others, and where each is by its token.
     priv lines: Vec<OpenLine>,
     priv line_at: Map<u64, u64> = Map.new(),
+    /// Where modules ask for their calls, and the runs of those that may.
+    priv modules_at: Option<std.os.Fd>,
+    priv callings: Vec<Calling> = [],
     /// The number of the last request that was handed to a worker.
     priv last_id: u64,
     /// When to look for the moves of other nodes next, for watchers and for waiting reads.
@@ -721,11 +730,12 @@ pub fn Server.open_bound(
     errdefer close_poller(mut poller)
     let places = engine.edges.places
     std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    Server { engine, listener, poller, conns: Vec.new_linear<Conn>(), lines: Vec.new_linear<OpenLine>(), backlog: Backlog.new(places), next_token: BELL + 1, gate, last_id: 0, look_ms: 0, peek_ms: 0 }
+    Server { engine, listener, poller, conns: Vec.new_linear<Conn>(), lines: Vec.new_linear<OpenLine>(), backlog: Backlog.new(places), next_token: MODULES + 1, modules_at: .None, gate, last_id: 0, look_ms: 0, peek_ms: 0 }
 }
 
 pub fn Server.close(move s: Server) needs { Outside } {
-    let Server { engine, listener, poller, conns, lines, .. } = move s
+    let Server { engine, listener, poller, conns, lines, modules_at, .. } = move s
+    if move modules_at is .Some(fd) { std.sys.Net.close_quiet(move fd) }
     Vec.drain_with(move lines) { move line => OpenLine.close(move line) }
     Vec.drain_with(move conns) { move c => Conn.close(move c) }
     close_poller(mut poller)
@@ -762,7 +772,9 @@ pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
     let _ = std.sys.Poll.wait(mut s.poller, mut events, .Some(patience))?
     for event in events {
         if event.token.raw == LISTENER {
-            s.accept()
+            s.accept(false)
+        } else if event.token.raw == MODULES {
+            s.accept(true)
         } else if s.conns.find_index({ c => c.token == event.token.raw }) is .Some(i) {
             s.conns[i].receive()
             s.answer_requests(i)
@@ -791,10 +803,13 @@ pub fn Server.turn(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.
 }
 
 /// Take every connection that is waiting to be let in.
-priv fn Server.accept(mut s: Server) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+priv fn Server.accept(mut s: Server, is_module: bool) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     loop {
         // Whatever goes wrong with one connection, the next turn asks again.
-        let fd = std.sys.Net.accept_nonblocking(s.listener) catch { std.sys.IoError { .. } => return }
+        let fd = match s.modules_at {
+            .Some(listener) if is_module => std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return },
+            _ => std.sys.Net.accept_nonblocking(s.listener) catch { std.sys.IoError { .. } => return },
+        }
         let token = s.next_token
         s.next_token += 1
         let watched = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
@@ -814,6 +829,7 @@ priv fn Server.accept(mut s: Server) needs { std.sys.Clock, std.sys.Net, std.sys
             last: false,
             watches_room: false,
             broken: !watched,
+            is_module,
         })
     }
 }
@@ -841,13 +857,13 @@ priv fn Server.answer_requests(mut s: Server, i: u64) needs { Outside } {
     // A watcher's connection takes no more requests.
     if s.conns[i].watcher.is_some() { s.conns[i].hear_watcher(); return }
     while s.conns[i].waiting.is_none() && s.conns[i].watcher.is_none() && !s.conns[i].last && !s.conns[i].broken {
-        match parse_request(s.conns[i].received.view_of()) {
+        match parse_request(s.conns[i].received.view_of(), if s.conns[i].is_module { .Some(FILE_MAX) } else { .None }) {
             .Partial => return,
             .Bad { answer } => s.reply(i, answer, false),
             .Whole { request, used } => {
                 let query = query_of(s.conns[i].received.view_of())
                 s.conns[i].received.consume(used)
-                s.take_in(i, request, query)
+                if s.conns[i].is_module { s.module_asks(i, request) } else { s.take_in(i, request, query) }
             },
         }
     }
@@ -1044,6 +1060,9 @@ priv fn Server.retire(mut s: Server, app: temper_sqldb.Address, caller: Caller) 
     let answer = s.engine.retire(app, caller)
     if answer.status != 200 { return answer }
     s.backlog.drop_app(app)
+    // Those that had not begun are not waited for any more.
+    let begun = [s.backlog.has(c.name()) for c in s.callings]
+    for k in 0..begun.len() { let at = begun.len() - 1 - k; if !begun[at] { let _ = s.callings.try_remove(at) } }
     for i in 0..s.conns.len_linear() { if s.conns[i].watcher is .Some(w) && w.app == app { s.conns[i].last = true } }
     // Reads that wait for its records hear of it, and whoever waits for the list of automatons.
     s.peek_ms = 0
@@ -1397,7 +1416,7 @@ priv fn Server.reach_out(mut s: Server, jobs: std.sync.Channel<Order>) needs { O
     }
     for run in move s.engine.take_runs() {
         let ms = MODULE_MS + run.calls_ms()
-        s.backlog.add(.Run { run }, ms)
+        if run.decl.form is .Calling(_) { s.start_module(run, ms) } else { s.backlog.add(.Run { run }, ms) }
     }
     for telling in move s.engine.take_tellings() { s.backlog.add(.Tell { telling }, NOTICE_MS) }
     for order in s.backlog.hand_out(jobs) {
@@ -1409,6 +1428,8 @@ priv fn Server.reach_out(mut s: Server, jobs: std.sync.Channel<Order>) needs { O
             .Tell { telling } => s.finish(.Told { telling: telling.clone(), why: .Some(busy) }),
             .Judge { id, .. } => s.finish(.Judged { id, judged: .Err(Answer.retry(busy)) }),
             .Send { id, .. } => s.finish(.Sent { id, end: .Err(Answer.retry(busy)) }),
+            .Ask { id, to, .. } => s.finish(.Replied { id, reply: Reply { text: "{\"Failed\":0}", trouble: .Some("its call to `$to`: $busy") } }),
+            .Resume { id, reply, .. } => s.finish(.Resumed { id, reply: reply.clone() }),
         }
     }
 }
@@ -1422,8 +1443,12 @@ fn Server.finish(mut s: Server, move done: Finished) needs { Outside } {
     match move done {
         .Ready { ready } => s.dial(ready),
         .Sent { id, end } => s.end_sending(id, end),
+        .Replied { id, reply } => s.replied(id, reply),
+        .Resumed { id, reply } => s.go_on_with(id, reply),
         .Settled { app, effect, outcome, answer, trouble } => {
-            if trouble is .Some(why) { s.engine.report(why) }
+            let said = if effect.kind is .RunModule { s.end_calling(effect_name(app, effect)) } else { [] }
+            if trouble is .Some(why) { said.push(why) }
+            if !said.is_empty() { s.engine.report(std.text.join(said, "; ")) }
             s.engine.settle(app, effect, outcome, answer)
         },
         .Verified { id, check, verdict } => {

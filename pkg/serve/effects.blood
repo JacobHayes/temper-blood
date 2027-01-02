@@ -191,6 +191,8 @@ pub struct ModuleRun {
     /// The egresses it may ask for, which are those its declaration names, each as this node can call it. The keys in them
     /// stay on this side of its calls.
     pub reach: Vec<WayTo> = [],
+    /// Where it can ask for them, once it is to run.
+    pub bridge: Option<temper_modules.EgressBridge> = .None,
 }
 
 /// A destination by its name, and the way there, or why there is none.

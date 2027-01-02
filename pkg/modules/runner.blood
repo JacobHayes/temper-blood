@@ -4,7 +4,8 @@
 /// `tools/wasm_runner.mjs` is the runner that both ways here are made for. It tells a missing module and a
 /// wrong hash apart from other failures by its exit code or its HTTP status.
 ///
-/// Every call waits for its answer, so a caller that also has other work should leave it to a task.
+/// Every `run_` call waits for its answer, so a caller that also has other work should leave it to a task. Whoever has a poller can
+/// post a module's envelope to a runner that stays up, and wait for its answer there: `calling_post` and `calling_answer`.
 namespace temper_modules
 
 @derive(Eq, Show)
@@ -54,12 +55,41 @@ priv fn run_on_inputs(
     config: RunnerConfig, decl: temper_ir.ModuleDecl, inputs_json: str, egress: Option<EgressBridge>,
 ) -> PureOutcome needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { ModuleError } {
     if config is .Disabled { fail .NotConfigured { module: decl.name.clone(), why: "it has no module runner" } }
+    outcome_of(decl, ask(config, decl.name, envelope_on(decl, inputs_json)?, egress)?)?
+}
+
+priv fn envelope_on(decl: temper_ir.ModuleDecl, inputs_json: str) -> RunnerEnvelope fails { ModuleError } {
     let .Some(input) = object_text(inputs_json) else {
         fail .ExecutionFailed { module: decl.name.clone(), why: "its inputs are not a JSON object" }
     }
-    let answer = ask(config, decl.name, envelope(.Pure, decl, input, .None, Map.new(), Map.new()), egress)?
+    envelope(.Pure, decl, input, .None, Map.new(), Map.new())
+}
+
+priv fn outcome_of(decl: temper_ir.ModuleDecl, answer: str) -> PureOutcome fails { ModuleError } {
     let .Some(output_json) = object_text(answer) else { fail bad(decl.name, "it is not a JSON object") }
     PureOutcome { output_json }
+}
+
+/// A request to a runner that stays up. `body` is JSON, and `max_bytes` the longest answer to take.
+pub struct Post { pub url: str, pub to: std.sys.SocketAddr, pub body: str, pub timeout_ms: u64, pub max_bytes: u64 }
+
+/// What to post to have a module run that calls destinations, as `run_calling` does, or `.None` if its runner is not one that
+/// stays up.
+pub fn calling_post(config: RunnerConfig, decl: temper_ir.ModuleDecl, inputs_json: str, egress: EgressBridge) -> Option<Post> fails { ModuleError } {
+    let .Http { host, port, path, timeout_ms, max_output_bytes, .. } = config else { return .None }
+    if !(decl.form is .Calling(_)) { fail wrong_form(decl) }
+    let e = envelope_on(decl, inputs_json)?
+    let c = Call { module: decl.name.clone(), declared: e.source_hash.clone(), timeout_ms, max_bytes: max_output_bytes }
+    let to = c.runner_at(host, port, path)?
+    .Some(Post { url: "http://localhost:$port$path", to, body: sealed_for(decl.name, e, .Some(egress.clone()))?, timeout_ms, max_bytes: max_output_bytes })
+}
+
+/// What the module said, by the runner's answer to that.
+pub fn calling_answer(decl: temper_ir.ModuleDecl, status: u64, body: Vec<u8>) -> PureOutcome fails { ModuleError } {
+    let c = Call { module: decl.name.clone(), declared: decl.source_hash.clone(), timeout_ms: 0, max_bytes: 0 }
+    let got = std.bytes.Bytes.new()
+    got.push_bytes(body)
+    outcome_of(decl, said_in(decl.name, c.by_status(status, got)?)?)?
 }
 
 /// Have a module sign a request. `keys` are those the integration names, in its order. The path that comes
@@ -148,12 +178,7 @@ priv fn Call.too_large(c: Call) -> ModuleError { .OutputTooLarge { module: c.mod
 priv fn ask(
     config: RunnerConfig, name: str, e: RunnerEnvelope, egress: Option<EgressBridge> = .None,
 ) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } fails { ModuleError } {
-    // The name becomes a file's name.
-    let plain = std.bytes.of_str(e.module).all { b =>
-        (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || b == '-'
-    }
-    if e.module.is_empty() || !plain { fail .UnknownModule { module: name.clone() } }
-    let sealed = if egress is .Some(by) { std.json.encode(Bridged { egress: by.clone(), envelope: e.encode() }) } else { e.encode() }
+    let sealed = sealed_for(name, e, egress)?
     let answer = match config {
         .Disabled => fail .NotConfigured { module: name.clone(), why: "it has no module runner" },
         .Process { cmd, wasm_dir, timeout_ms, max_output_bytes, .. } => {
@@ -166,6 +191,20 @@ priv fn ask(
             c.ask_http(host, port, path, sealed)?
         },
     }
+    said_in(name, move answer)?
+}
+
+/// The envelope as a runner gets it.
+priv fn sealed_for(name: str, e: RunnerEnvelope, egress: Option<EgressBridge>) -> str fails { ModuleError } {
+    // The name becomes a file's name.
+    let plain = std.bytes.of_str(e.module).all { b =>
+        (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || b == '-'
+    }
+    if e.module.is_empty() || !plain { fail .UnknownModule { module: name.clone() } }
+    if egress is .Some(by) { std.json.encode(Bridged { egress: by.clone(), envelope: e.encode() }) } else { e.encode() }
+}
+
+priv fn said_in(name: str, move answer: std.bytes.Bytes) -> str fails { ModuleError } {
     let said = answer.to_str() catch { std.Malformed { .. } => fail bad(name, "it is not UTF-8") }
     if said == "null" { fail .ExecutionFailed { module: name.clone(), why: "it gave no answer" } }
     said
@@ -250,9 +289,8 @@ priv fn Call.process_error(c: Call, e: std.sys.IoError) -> ModuleError {
 /// A runner's answer starts with a few short headers, and they are read before anything is known of them.
 priv const HEAD_MAX: u64 = 16_384
 
-priv fn Call.ask_http(
-    c: Call, host: str, port: u16, path: str, sealed: str,
-) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ModuleError } {
+/// Where a runner that stays up is.
+priv fn Call.runner_at(c: Call, host: str, port: u16, path: str) -> std.sys.SocketAddr fails { ModuleError } {
     let .Some(address) = loopback(host, port) else {
         // The envelope goes in the clear, so on a network anyone on the way could read the keys.
         fail c.misset("its module runner has to be on this machine, at a loopback address")
@@ -260,6 +298,13 @@ priv fn Call.ask_http(
     if !path.starts_with("/") || std.bytes.of_str(path).any({ b => b <= ' ' || b >= 127 }) {
         fail c.misset("its module runner's path does not read as one")
     }
+    address
+}
+
+priv fn Call.ask_http(
+    c: Call, host: str, port: u16, path: str, sealed: str,
+) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { ModuleError } {
+    let address = c.runner_at(host, port, path)?
     let out = std.bytes.Bytes.new()
     out.push_str("POST $path HTTP/1.1\r\nHost: localhost:$port\r\nContent-Type: application/json\r\nContent-Length: ${sealed.len()}\r\nConnection: close\r\n\r\n")
     out.push_str(sealed)

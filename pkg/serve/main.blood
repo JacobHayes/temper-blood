@@ -28,7 +28,7 @@ temper-blood: runs automatons written in Blood
                      [--installers <caller>[,<caller>]]
                      [--smt-on-admit] [--pg-timeout-ms <ms>] [--shared]
                      [--outbound-allow <file>] [--all-private]
-                     [--requests-max <n>] [--tenant-requests-max <n>]
+                     [--requests-max <n>] [--tenant-requests-max <n>] [--calling-modules-max <n>]
                      [--public-apps system/<name>/<Record>.<field>[,system/<name>/<Record>/<id>.<field>]]
       Run one node, serving HTTP. Its automatons and their records are in a SQL database, a table for each
       record type. Any number of nodes may share one: each answers any request, and when one dies the others
@@ -105,6 +105,9 @@ temper-blood: runs automatons written in Blood
       egresses, what webhooks are told, and what it sends with a key of theirs. --tenant-requests-max is how many of them
       one tenant may have, or 256, and never more than half of them all. Each takes a connection, so a node that may open
       few files has fewer: a third of those at most, which it says.
+
+      --calling-modules-max says how many modules that call egresses may run at once, or 32, of which one tenant has half at
+      most. One that waits for its call holds no worker of this node, and a thread and some 13 MB of the module runner's.
 
       With --all-private every automaton is private, whatever its source says: for a caller that its policy has no permit
       for there is none of its name, and nobody reads its page without a token. One for the public permits `anonymous`.
@@ -211,6 +214,10 @@ priv fn read_flags(args: Vec<str>) -> Serve fails { BadArgs } {
             "--tenant-requests-max" => {
                 if (number ?? 0) == 0 { fail BadArgs { why: "--tenant-requests-max should be a number from 1" } }
                 s.edges.places.each = number ?? 0
+            },
+            "--calling-modules-max" => {
+                if (number ?? 0) < 2 { fail BadArgs { why: "--calling-modules-max should be a number from 2" } }
+                s.edges.places.modules = number ?? 0
             },
             "--port" => {
                 if (number ?? 65_536) > 65_535 { fail BadArgs { why: "--port should be a number up to 65535" } }

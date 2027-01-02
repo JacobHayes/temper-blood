@@ -174,3 +174,43 @@ test "one tenant's jobs never have every worker of a kind" {
         std.test.assert_eq("places", backlog.room().calls("elm"), 50 - (40 - late))
     }
 }
+
+test "a module that waits for its call lets another work, and goes on when one has ended" {
+    provide { std.sys.Clock.Test } {
+        let .Ok(app) = temper_parse.parse_spec(PARCELS, 1) else { std.test.fail_msg("it does not read"); return }
+        let .Some(decl) = find_module(app, "carrier") else { std.test.fail_msg("no carrier"); return }
+        let runs: Vec<ModuleRun> = [parcel_run(decl, id) for id in 0..ASKERS / 2 + 1]
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let backlog = Backlog.new(Places {})
+        for run in runs { backlog.add(.Run { run: run.clone() }, 1_000) }
+        std.test.assert_eq("at first", handed(mut backlog, jobs), ASKERS / 2)
+        backlog.stands_still(run_name(runs[0]))
+        std.test.assert_eq("while one waits", handed(mut backlog, jobs), 1)
+        backlog.goes_on(.Resume { id: 1, name: run_name(runs[0]), tenant: "t1", reply: Reply { text: "", trouble: .None } })
+        std.test.assert_eq("while the others work", handed(mut backlog, jobs), 0)
+        assert done.send(run_failed(runs[1], "")).is_ok() && backlog.collect(done).len() == 1
+        std.test.assert_eq("once one has ended", handed(mut backlog, jobs), 1)
+        for run in runs { backlog.free(run_name(run)); backlog.stop(run_name(run)) }
+        assert backlog.is_empty()
+    }
+}
+
+priv fn parcel_run(decl: temper_ir.ModuleDecl, id: u64) -> ModuleRun {
+    ModuleRun { app: t1("parcels"), decl: decl.clone(), effect: temper_sqldb.Effect {
+        record: "Parcel", id: "p$id", seq: 1, n: 0, kind: .RunModule, target: "carrier", target_record: "", target_id: "", move_name: "", inputs: "{}",
+        paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
+    } }
+}
+
+priv fn run_name(run: ModuleRun) -> str { effect_name(run.app, run.effect) }
+
+/// How many jobs go to workers now.
+priv fn handed(mut backlog: Backlog, jobs: std.sync.Channel<Order>) -> u64 needs { std.sys.Clock } {
+    let _ = backlog.hand_out(jobs)
+    let orders: Vec<Order> = []
+    let _ = jobs.drain(mut orders)
+    orders.len()
+}

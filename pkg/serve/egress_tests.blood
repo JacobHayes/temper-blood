@@ -182,52 +182,135 @@ test "a module's call leaves through its egress with the egress's secret, and th
     }
 }
 
-/// A runner that is no module at all, and tries what it can with the address and the nonce it is given. It answers
-/// with what each try came to, and whether it was told a key.
-priv const PRYING: str = "let told = ''; process.stdin.on('data', (d) => { told += d }).on('end', async () => {
+/// A runner that is no module at all, and tries what it can with the address and the nonce it is given. It writes down
+/// what each try came to, whether it was told a key, and what the nonce of the run before it is good for.
+priv const PRYING: str = "const { readFileSync, writeFileSync } = require('node:fs'), at = process.argv[1]
+  let told = '', last; try { last = JSON.parse(readFileSync(at)).nonce } catch {}
+  process.stdin.on('data', (d) => { told += d }).on('end', async () => {
   const { egress: { url, nonce }, envelope } = JSON.parse(told), came = {}
   const send = async (name, by, body, method = 'POST') => { const a = await fetch(url, { method, body, headers: by ? { authorization: 'Bearer ' + by } : {} }); came[name] = a.status + ' ' + (await a.text()).trim() }
   const ask = (destination, path, method = 'POST') => JSON.stringify({ destination, method, path, headers: [], body: '' })
   await send('nobody', '', ask('courier', 'a')); await send('guessed', '0'.repeat(64), ask('courier', 'a')); await send('read', nonce, undefined, 'GET')
+  if (last) await send('ended', last, ask('courier', 'a'))
   await send('other', nonce, ask('bank', 'a')); await send('unknown', nonce, ask('moon', 'a')); await send('words', nonce, 'courier'); await send('verb', nonce, ask('courier', 'a', 'TRACE'))
   await send('climbs', nonce, ask('courier', '../../a')); await send('good', nonce, ask('courier', 'a'))
-  came.told_key = told.includes('sk-shop'); came.told_way = envelope.includes(nonce); came.url = url; came.nonce = nonce
-  console.log(JSON.stringify(came)) })"
+  came.told_key = told.includes('sk-shop'); came.told_way = envelope.includes(nonce); came.nonce = nonce
+  writeFileSync(at, JSON.stringify(came)); console.log('{}') })"
 
 test "a run's calls are for its own destinations, and for whoever has its nonce" {
     provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
-        let parsed = temper_parse.parse_spec(PARCELS, 1)
-        assert parsed.is_ok()
-        let .Ok(app) = parsed else { return }
-        let edges = courier_edges(9)
-        let effect = temper_sqldb.Effect {
-            record: "Parcel", id: "p1", seq: 1, n: 0, kind: .RunModule, target: "carrier", target_record: "", target_id: "", move_name: "", inputs: "{\"place\":\"the sea\"}",
-            paths: temper_ir.EffectPaths.none(), again: false, claimed_ms: 0,
+        let dir = std.r#test.TempDir.with_prefix("temper-prying")?
+        defer std.r#test.TempDir.close(move dir)?
+        let notes = dir.join("notes")?
+        let runner: temper_modules.RunnerConfig = .Process { cmd: ["node", "-e", PRYING.clone(), "--", notes.clone()], wasm_dir: "", timeout_ms: 20_000, max_output_bytes: BODY_MAX }
+        let lines: Vec<Line> = [Line { text: sent("POST /tenants/t1/apps", "", PARCELS) }]
+        for id in ["p1", "p2"] {
+            lines.push(Line { text: sent("POST /tenants/t1/apps/parcels/Parcel/$id/send", OWNER, "{\"place\":\"the sea\"}") })
+            lines.push(Line { text: sent("GET /tenants/t1/apps/parcels/Parcel/$id", OWNER, ""), want: "\"pending_effects\":0" })
         }
-        let .Some(decl) = find_module(app, "carrier") else { std.test.fail_msg("no carrier"); return }
-        let reach = reach_of(t1("parcels"), app, edges.overrides, edges.vault, effect, decl)
-        let run = ModuleRun { app: t1("parcels"), effect, decl, reach }
-        let runner: temper_modules.RunnerConfig = .Process { cmd: ["node", "-e", PRYING.clone(), "--"], wasm_dir: "", timeout_ms: 20_000, max_output_bytes: BODY_MAX }
-        let ended = run_with_calls(runner, run, elapsed_ms() + 20_000)
-        let .Ok(out) = ended.made else { std.test.fail_msg("it did not run"); return }
-        let said = out.output_json
-        for name in ["nobody", "guessed", "read"] { assert said.contains("\"$name\":\"403 ") }
-        for name in ["other", "unknown", "words", "verb", "climbs"] { assert said.contains("\"$name\":\"200 \\\"Refused\\\"\"") }
+        let heard = converse(dir.join("one")?, courier_edges(9), runner, lines)?
+        let said = std.sys.Fs.read_text(notes)?
+        for name in ["nobody", "guessed", "read", "ended"] { std.test.assert_eq(name, said.contains("\"$name\":\"403 "), true) }
+        for name in ["other", "unknown", "words", "verb", "climbs"] { std.test.assert_eq(name, said.contains("\"$name\":\"200 \\\"Refused\\\"\""), true) }
         // Its signer runs through this runner too and is no signer, so even the good one was not sent.
         assert has(said, ["\"good\":\"200 \\\"Refused\\\"\"", "\"told_key\":false", "\"told_way\":false"])
         // Whoever runs this node hears of each, but for those that nobody can have made for this run.
-        assert ended.troubles.len() == 6 && has(std.text.join(ended.troubles, "\n"), ["a call to `bank`, which it is not declared for", "a call to `moon`"])
-        for t in ended.troubles { assert !t.contains(SHOP_KEY) }
+        let troubles = heard[heard.len() - 1]
+        assert has(troubles, ["a call to `bank`, which it is not declared for", "a call to `moon`"]) && !troubles.contains(SHOP_KEY)
+        std.test.assert_eq("told of both runs", troubles.split("the module `carrier`: ").len() - 1, 12)
+    }
+}
 
-        // Its address is gone with it.
-        let doc = std.json.Doc.parse(said)?
-        let .Some(url) = doc.root().get("url") else { std.test.fail_msg("no address"); return }
-        let port = std.num.parse_u64((url.as_str() ?? "").replace("http://127.0.0.1:", "").replace("/", ""))?
-        let gone = match move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)) {
-            .Ok(fd) => { std.sys.Net.close_quiet(move fd); false },
-            .Err(_) => true,
+/// A runner that stays up until this process is gone, and its port.
+priv fn standing_runner(dir: str) -> (std.sys.PipeChild, u16) needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_stdin(std.sys.Command { program: "node", args: ["--import", "data:text/javascript,import { isMainThread } from 'node:worker_threads'; if (isMainThread) process.stdin.on('end', () => process.exit()).resume()", RUNNER.clone(), "--serve", "127.0.0.1:0", dir.clone()], cwd: "", env: .None, stdout: .Capture, stderr: .Null, timeout_ns: 60_000_000_000 })?
+    errdefer std.sys.PipeChild.abort(move child)
+    let said = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(said.view_of()).ends_with("\n") { if child.read_some(mut said)? == 0 { break } }
+    let words = std.text.from_utf8_lossy(said.view_of()).trim().split(":")
+    (child, (std.num.parse_u64(words[words.len() - 1]) ?? 0).to_u16())
+}
+
+/// How many modules wait for their calls at once, whether another tenant's went out beside them, and how many came to their end.
+@derive(Show)
+priv struct Waited { at_once: u64 = 0, other: bool = false, ended: u64 = 0, tries: u64 = 0 }
+
+priv const PARCELS_SENT: u64 = 40
+
+priv fn send_parcels(mut s: Server, jobs: std.sync.Channel<Order>, done: std.sync.Channel<Finished>, courier: std.os.Fd) -> Waited needs { Outside } fails { std.sys.IoError } {
+    let said = Waited {}
+    for tenant in ["t1", "t2"] { let _ = dial_once(mut s, jobs, done, sent("POST /tenants/$tenant/apps", OWNER, PARCELS), "}\n")? }
+    let calls = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move calls) { move fd => std.sys.Net.close_quiet(move fd) }
+    for i in 0..PARCELS_SENT { let _ = dial_once(mut s, jobs, done, sent("POST /tenants/t1/apps/parcels/Parcel/p$i/send", OWNER, "{\"place\":\"the sea\"}"), "}\n")? }
+    // The courier answers nobody until no more of them come.
+    let quiet = elapsed_ms() + 2_000
+    while elapsed_ms() < quiet {
+        s.turn(jobs, done, 5)?
+        calls.push_linear(std.sys.Net.accept_nonblocking(courier) catch { e => { if would_block(e) { continue } else { fail e } } })
+        quiet = elapsed_ms() + 2_000
+    }
+    said.at_once = calls.len_linear()
+    let _ = dial_once(mut s, jobs, done, sent("POST /tenants/t2/apps/parcels/Parcel/q/send", OWNER, "{\"place\":\"the hills\"}"), "}\n")?
+    let until = elapsed_ms() + 30_000
+    while elapsed_ms() < until && s.callings.len() > 0 || said.ended == 0 && elapsed_ms() < until {
+        s.turn(jobs, done, 5)?
+        if move (try std.sys.Net.accept_nonblocking(courier)) is .Ok(fd) { calls.push_linear(fd); said.other = true }
+        // Once the other tenant's call is there too, all are answered.
+        if !said.other { continue }
+        while calls.try_remove(0) is .Some(fd) {
+            defer std.sys.Net.close_quiet(move fd)
+            send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?
+            said.ended += 1
         }
-        assert gone
+    }
+    for i in 0..PARCELS_SENT {
+        for _ in 0..200 {
+            if dial_once(mut s, jobs, done, sent("GET /tenants/t1/apps/parcels/Parcel/p$i", OWNER, ""), "}\n")?.contains("\"stage\":\"Sent\"") { said.tries += 1; break }
+            if move (try std.sys.Net.accept_nonblocking(courier)) is .Ok(fd) {
+                defer std.sys.Net.close_quiet(move fd)
+                send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?
+            }
+        }
+    }
+    said
+}
+
+test "more modules wait for their calls than may work at once, and no tenant has every place" {
+    provide { std.sys.Host, temper_sealing.MlKem, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("temper-waits")?
+        defer std.r#test.TempDir.close(move dir)?
+        std.sys.Fs.write(dir.join("carrier.wasm")?, calling_guest(asking("courier", "parcels", "to the sea")))?
+        std.sys.Fs.write(dir.join("bearer.wasm")?, bearer_guest())?
+        let (child, at) = standing_runner(dir.path())?
+        defer std.sys.PipeChild.abort(move child)
+        let courier = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move courier)
+        std.sys.Net.set_nonblocking(courier, true)?
+        let edges = courier_edges(std.sys.Net.local_port(courier)?)
+        edges.places.modules = 48
+        let server = Server.open(Engine.open("a", .Files { dir: dir.join("sql")? }, move edges)?, 0)?
+        defer Server.close(move server)
+        let bell = server.bell()?
+        defer std.sys.Waker.release(move bell)
+        let jobs = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move jobs)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let runner: temper_modules.RunnerConfig = .Http { host: "127.0.0.1", port: at, path: "/run", timeout_ms: MODULE_MS, max_output_bytes: BODY_MAX }
+        let came = scope {
+            let crew = fork { do_jobs(jobs, done, bell, runner) }
+            let came = try send_parcels(mut server, jobs, done, courier)
+            jobs.close()
+            std.tasks.Task.join_ok(move crew)
+            came
+        }
+        let said = came?
+        std.test.assert_eq("waiting at once", said.at_once, 24)
+        assert said.at_once > ASKERS && said.other
+        std.test.assert_eq("sent", said.tries, PARCELS_SENT)
+        std.test.assert_eq("troubles", std.text.join(server.take_troubles(), "\n"), "")
+        assert server.backlog.is_empty() && server.callings.is_empty() && server.lines.is_empty_linear()
     }
 }
 

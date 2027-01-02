@@ -10,8 +10,10 @@
 namespace temper_serve
 
 /// How many jobs of a kind there are workers for. Each kind has its own, so that what is slow in one never keeps a request
-/// from being checked. A module that calls egresses waits for them as a caller does, and has workers apart from other modules.
+/// from being checked.
 priv const RUNNERS: u64 = 4
+/// How many modules that call egresses work at once, which are others than those above. One that waits for its call is none of them
+/// (`egress.blood`).
 priv const ASKERS: u64 = 16
 /// Judging an automaton can take seconds of a whole processor. One tenant has two at most, so that its large one does not hold up
 /// its small one, nor both of them another tenant's.
@@ -31,6 +33,10 @@ pub enum Job {
     Judge { id: u64, proposal: Proposal, prover: Option<temper_admit.Prover> },
     /// The same of a request whose answer goes to the connection waiting on `id` as it comes. It counts as one of `tenant`.
     Send { id: u64, tenant: str, request: temper_remote.HttpRequest },
+    /// The same of a module's call `id`, which is to `to`.
+    Ask { id: u64, to: str, call: Outbound },
+    /// Nothing but to be counted as a module that works: the run `name` goes on with what came of its call `id`.
+    Resume { id: u64, name: str, tenant: str, reply: Reply },
 }
 
 /// A job, and when its time is up by the clock that only goes forward.
@@ -47,6 +53,9 @@ pub enum Finished {
     Ready { ready: Ready },
     /// The answer for the connection waiting on `id` has ended, or it broke off once some of it had come (false), or there was none and why.
     Sent { id: u64, end: Result<bool, Answer> },
+    /// What came of a module's call `id`, and that the module may go on with it.
+    Replied { id: u64, reply: Reply },
+    Resumed { id: u64, reply: Reply },
     /// What other nodes did, that they are heard from now on, and that they are not any more. These come from `hear_peers`.
     Heard { words: Vec<temper_sqldb.Word> },
     Listening,
@@ -82,13 +91,8 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
         .Run { run } => {
             let took = built(runner, run.decl) catch { e => return run_failed(run, e.message()) }
             let until_ms = order.until_ms + took
-            if run.decl.form is .Calling(_) {
-                let CallingRun { made, troubles } = run_with_calls(runner, run, until_ms)
-                if made is .Err(e) { troubles.push(run_said(run, e.message())) }
-                return run_ended(run, made, troubles)
-            }
-            let made = try temper_modules.run_pure(within(runner, left_ms(until_ms)), run.decl, run.effect.inputs)
-            run_ended(run, made, if made is .Err(e) { [run_said(run, e.message())] } else { [] })
+            if run.decl.form is .Calling(_) { return start_calling(runner, run, until_ms) }
+            run_came_to(run, try temper_modules.run_pure(within(runner, left_ms(until_ms)), run.decl, run.effect.inputs))
         },
         .Verify { id, check } => {
             let verdict = try {
@@ -100,6 +104,8 @@ priv fn carry_out(runner: temper_modules.RunnerConfig, order: Order) -> Finished
         .Judge { id, proposal, prover } => .Judged { id, judged: judge(runner, proposal, prover) },
         .Tell { telling } => made_ready(.Tell { telling: telling.clone() }, telling.request(), order.until_ms),
         .Send { id, request, .. } => made_ready(.Send { id }, request, order.until_ms),
+        .Ask { id, to, call } => ready_ask(runner, id, to, call, order.until_ms),
+        .Resume { id, reply, .. } => .Resumed { id, reply: reply.clone() },
     }
 }
 
@@ -153,10 +159,11 @@ priv fn run_failed(run: ModuleRun, why: str) -> Finished {
     .Settled { app: run.app.clone(), effect: run.effect.clone(), outcome: .Failed, answer: "{}", trouble: .Some(run_said(run, why)) }
 }
 
-priv fn run_ended(run: ModuleRun, made: Result<temper_modules.PureOutcome, temper_modules.ModuleError>, troubles: Vec<str>) -> Finished {
-    let (outcome, answer): (Outcome, str) = match made { .Ok(out) => (.Applied, out.output_json.clone()), .Err(_) => (.Failed, "{}") }
-    let trouble: Option<str> = if troubles.is_empty() { .None } else { .Some(std.text.join(troubles, "; ")) }
-    .Settled { app: run.app.clone(), effect: run.effect.clone(), outcome, answer, trouble }
+priv fn run_came_to(run: ModuleRun, made: Result<temper_modules.PureOutcome, temper_modules.ModuleError>) -> Finished {
+    match made {
+        .Ok(out) => .Settled { app: run.app.clone(), effect: run.effect.clone(), outcome: .Applied, answer: out.output_json.clone(), trouble: .None },
+        .Err(e) => run_failed(run, e.message()),
+    }
 }
 
 /// The runner with no more time than `ms`, nor than it is set to and `more_ms` that a module may wait for egresses.
@@ -182,13 +189,6 @@ priv fn signed_request(runner: temper_modules.RunnerConfig, call: Outbound, end_
     // The path is the module's now, and a module may not lead a secret out of its egress.
     if !stays_under(signed.path, call.prefix) { fail Unsigned { outcome: .Refused, why: "the module `${signer.decl.name}` gave a path the egress does not allow" } }
     (temper_modules.WireRequest { method: signed.method, path: signed.path, headers: signed.headers, body: signed.body, body_base64: signed.body_base64 }, until_ms)
-}
-
-/// Send the request of a call that is signed already, and wait for its answer.
-priv fn send_through(call: Outbound, request: temper_modules.WireRequest, until_ms: u64) -> temper_remote.HttpResponse needs { Abroad } fails { temper_remote.HttpError } {
-    let wire = on_the_wire(call, request)?
-    wire.timeout_ms = left_ms(until_ms)
-    temper_remote.send_http(wire)?
 }
 
 /// The request of a call that is signed already, as it is sent. Whoever sends it says how long it may take.
@@ -436,14 +436,17 @@ priv fn eval_json_steps(node: std.json.DocNode, steps: Vec<JsonPathStep>, at: u6
 
 /// How many requests this node may have under way to others, and how many of those one tenant may: what its automatons ask
 /// of egresses, what their webhooks are told, and what is sent for them. Each takes a connection and some memory, and no worker.
+///
+/// `modules` is how many modules that call destinations may be between their start and their end, at work or not, and one tenant may
+/// have half of them. Each takes a thread of the module runner's, and some 13 MB there.
 @derive(Copy, Eq, Show)
-pub struct Places { pub all: u64 = 1_024, pub each: u64 = 256 }
+pub struct Places { pub all: u64 = 1_024, pub each: u64 = 256, pub modules: u64 = 32 }
 
 /// What a node that may open `files` can have of them. The other files are for who asks it, and for its records.
 pub fn Places.within(p: Places, files: u64) -> Places {
     let all = std.num.max(std.num.min(p.all, files / 3), 2)
     // One tenant alone never takes them all.
-    Places { all, each: std.num.min(p.each, all / 2) }
+    Places { all, each: std.num.min(p.each, all / 2), modules: p.modules }
 }
 
 /// The jobs of one loop: those that wait for a worker, those that a worker has, and the requests that are under way.
@@ -455,6 +458,8 @@ pub struct Backlog {
     priv away: Map<str, str>,
     /// How many of those each tenant has.
     priv held: Map<str, u64>,
+    /// The modules that call destinations and have not come to their end, by the name of their run, and whose each is.
+    priv calling: Vec<(str, str)> = [],
 }
 
 /// The one name of a job, the workers that do it, and the tenant that it is for.
@@ -469,6 +474,7 @@ priv enum Share { Runners, Askers, Builders, Openers }
 priv fn knock_name(id: u64) -> str { "knock $id" }
 priv fn deploy_name(id: u64) -> str { "deploy $id" }
 priv fn send_name(id: u64) -> str { "send $id" }
+priv fn ask_name(id: u64) -> str { "ask $id" }
 priv fn notice_name(t: Telling) -> str { "notice ${t.name()}" }
 
 priv fn Job.tag(j: Job) -> Tag {
@@ -479,6 +485,8 @@ priv fn Job.tag(j: Job) -> Tag {
         .Tell { telling } => Tag { name: notice_name(telling), share: .Openers, tenant: telling.app.tenant.clone() },
         .Judge { id, proposal, .. } => Tag { name: deploy_name(id), share: .Builders, tenant: proposal.tenant.clone() },
         .Send { id, tenant, .. } => Tag { name: send_name(id), share: .Openers, tenant: tenant.clone() },
+        .Ask { id, call, .. } => Tag { name: ask_name(id), share: .Openers, tenant: call.app.tenant.clone() },
+        .Resume { name, tenant, .. } => Tag { name: name.clone(), share: .Askers, tenant: tenant.clone() },
     }
 }
 
@@ -490,6 +498,7 @@ priv fn Finished.ends(f: Finished) -> Option<str> {
         .Told { telling, .. } => .Some(notice_name(telling)),
         .Judged { id, .. } => .Some(deploy_name(id)),
         .Sent { id, .. } => .Some(send_name(id)),
+        .Replied { id, .. } => .Some(ask_name(id)),
         _ => .None,
     }
 }
@@ -509,7 +518,7 @@ priv fn Share.free(s: Share, taken: Vec<(Share, str)>, tenant: str) -> u64 {
 
 pub fn Backlog.new(places: Places) -> Backlog { Backlog { waiting: [], busy: [], places, away: Map.new<str, str>(), held: Map.new<str, u64>() } }
 
-pub fn Backlog.is_empty(b: Backlog) -> bool { b.waiting.is_empty() && b.busy.is_empty() && b.away.len() == 0 && b.held.len() == 0 }
+pub fn Backlog.is_empty(b: Backlog) -> bool { b.waiting.is_empty() && b.busy.is_empty() && b.away.len() == 0 && b.held.len() == 0 && b.calling.is_empty() }
 
 /// Add a job that may take `ms` from now, its wait for a worker included. An effect that is sent again
 /// while it is still under way is not done twice.
@@ -520,11 +529,31 @@ pub fn Backlog.add(mut b: Backlog, move job: Job, ms: u64) needs { std.sys.Clock
         b.held.insert(tag.tenant.clone(), (b.held.get_cloned(tag.tenant) ?? 0) + 1)
         b.away.insert(tag.name.clone(), tag.tenant.clone())
     }
+    if job is .Run { .. } && tag.share == .Askers { b.calling.push((tag.name.clone(), tag.tenant.clone())) }
     b.waiting.push(Order { job, until_ms: std.u64.saturating_add(elapsed_ms(), ms) })
 }
 
+/// The module of this run waits for its call, so another may work meanwhile.
+fn Backlog.stands_still(mut b: Backlog, name: str) { b.busy.retain { t => t.name != name } }
+
+/// Whether this run of a module that calls destinations has not come to its end.
+fn Backlog.has(b: Backlog, name: str) -> bool { b.calling.any({ c => c.0 == name }) }
+
+/// Whether the module of this run counts as one that works.
+fn Backlog.works(b: Backlog, name: str) -> bool { b.busy.any({ t => t.name == name }) }
+
+/// Have a module that stood still work again once there is room for it. Its run has a time limit of its own.
+fn Backlog.goes_on(mut b: Backlog, move job: Job) { b.waiting.push(Order { job, until_ms: std.u64.MAX }) }
+
+/// The module of this run has come to its end, and neither goes on nor makes the call it was at.
+fn Backlog.stop(mut b: Backlog, name: str) {
+    b.busy.retain { t => t.name != name }
+    b.drop_if { job => job is .Resume { name: its, .. } && its == name }
+    b.calling.retain { c => c.0 != name }
+}
+
 /// How much more work there is room for.
-pub struct Room { priv places: Places, priv away: u64, priv held: Map<str, u64>, priv taken: Vec<(Share, str)> }
+pub struct Room { priv places: Places, priv away: u64, priv held: Map<str, u64>, priv taken: Vec<(Share, str)>, priv calling: Vec<str> }
 
 /// The room there is where nothing is under way.
 pub fn Room.all() -> Room { Backlog.new(Places {}).room() }
@@ -532,7 +561,7 @@ pub fn Room.all() -> Room { Backlog.new(Places {}).room() }
 pub fn Backlog.room(b: Backlog) -> Room {
     let taken: Vec<(Share, str)> = [(t.share, t.tenant.clone()) for t in b.busy]
     for o in b.waiting { let tag = o.job.tag(); taken.push((tag.share, tag.tenant)) }
-    Room { places: b.places, away: b.away.len(), held: b.held.clone(), taken }
+    Room { places: b.places, away: b.away.len(), held: b.held.clone(), taken, calling: [c.1.clone() for c in b.calling] }
 }
 
 /// How many more requests may go out for this tenant.
@@ -541,7 +570,10 @@ fn Room.calls(r: Room, tenant: str) -> u64 {
 }
 
 /// How many more modules may run for it. Which kind an effect wants is not known before it is claimed, and then there has to be a worker for it.
-fn Room.runs(r: Room, tenant: str) -> u64 { std.num.min(Share.Runners.free(r.taken, tenant), Share.Askers.free(r.taken, tenant)) }
+fn Room.runs(r: Room, tenant: str) -> u64 {
+    let calls = std.num.min(std.u64.saturating_sub(r.places.modules, r.calling.len()), std.u64.saturating_sub(std.num.max(r.places.modules / 2, 1), r.calling.filter({ t => t == tenant }).len()))
+    std.num.min(calls, std.num.min(Share.Runners.free(r.taken, tenant), Share.Askers.free(r.taken, tenant)))
+}
 
 fn Room.take_call(mut r: Room, tenant: str) {
     r.away += 1
@@ -551,6 +583,7 @@ fn Room.take_call(mut r: Room, tenant: str) {
 fn Room.take_run(mut r: Room, tenant: str) {
     r.taken.push((.Runners, tenant.clone()))
     r.taken.push((.Askers, tenant.clone()))
+    r.calling.push(tenant.clone())
 }
 
 /// Drop the jobs of an automaton that is retired. Those that a worker has go on, and so do requests under way. Nobody hears their end.
@@ -561,6 +594,8 @@ pub fn Backlog.drop_app(mut b: Backlog, app: temper_sqldb.Address) {
         .Tell { telling } => telling.app == app,
         // Its connection still waits to hear that the automaton is gone.
         .Verify { .. } | .Judge { .. } | .Send { .. } => false,
+        // Its module runs on.
+        .Ask { .. } | .Resume { .. } => false,
     } }
 }
 
@@ -573,6 +608,7 @@ priv fn Backlog.drop_if(mut b: Backlog, is_it: |Job| -> bool from { is_it }) {
 
 /// The request of this name has ended, and its place is free.
 fn Backlog.free(mut b: Backlog, name: str) {
+    b.calling.retain { c => c.0 != name }
     let .Some(tenant) = b.away.remove(name) else { return }
     let left = (b.held.get_cloned(tenant) ?? 1) - 1
     if left == 0 { let _ = b.held.remove(tenant) } else { b.held.insert(tenant, left) }
@@ -602,8 +638,9 @@ pub fn Backlog.collect(mut b: Backlog, finished: std.sync.Channel<Finished>) -> 
     let all: Vec<Finished> = []
     let _ = finished.drain(mut all)
     for one in all {
-        // A request that is ready keeps its place.
+        // A request that is ready keeps its place, and a module that is posted to its runner works from then on.
         if one is .Ready { ready } {
+            if ready.errand is .Run { .. } { continue }
             let its = ready.errand.name()
             b.busy.retain { t => t.name != its }
         } else if one.ends() is .Some(its) {

@@ -1,153 +1,179 @@
 /// The calls that a module makes while it runs, for one that is declared to call destinations.
 ///
-/// The module runs in another process, which has no key and no way out of its own. This side listens for it at an
-/// address of this machine that is there for as long as that one run, under a nonce that no other run has. What the
-/// module asks for is made here, through the egress of the destination it names: the egress's own secrets are taken,
-/// its signer signs with them in a run of its own, and only what the egress answered goes back, without any secret it
-/// repeats. A destination that the module is not declared for has no way here, so it is refused.
+/// The module runs in another process, which has no key and no way out of its own. This node listens for its calls at an
+/// address of this machine, where each run has a nonce that no other has. What the module asks for is made here, through the
+/// egress of the destination it names: the egress's own secrets are taken, its signer signs with them in a run of its own, and
+/// only what the egress answered goes back, without any secret it repeats. A destination that the module is not declared for
+/// has no way here, so it is refused.
+///
+/// The module stands still until its call is answered, and all that it takes here meanwhile is two connections: the one it asks
+/// on, and the one that its runner will give its answer on. Both wait in the loop, like the call itself (`lines.blood`). Only
+/// while the module works is it one of those that `ASKERS` counts, and it goes on with an answer when there is room for it there.
 namespace temper_serve
 
-priv const RUN_ENDED: u64 = 1
-priv const ASKED: u64 = 2
-
-/// How long the module's runner has for sending one request. It is on this machine, and sends it at once.
-priv const HEARING_ASK_MS: u64 = 5_000
-
-/// What a module's own run came to, and what whoever runs this node should hear of its calls.
-priv struct CallingRun { made: Result<temper_modules.PureOutcome, temper_modules.ModuleError>, troubles: Vec<str> }
-
-/// Run a module that calls destinations, and make its calls until it ends.
-priv fn run_with_calls(runner: temper_modules.RunnerConfig, run: ModuleRun, until_ms: u64) -> CallingRun needs { Abroad, std.tasks.Tasks } {
-    let nonce = std.enc.hex_str(std.sys.Random.bytes(32) catch { e => return no_bridge(run, "it has no random bytes: $e") })
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{}) catch { std.sys.IoError { .. } => return no_bridge(run) }
-    defer std.sys.Net.close_quiet(move listener)
-    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return no_bridge(run) }
-    defer close_poller(mut poller)
-    let port = try {
-        std.sys.Net.set_nonblocking(listener, true)?
-        std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: ASKED }, std.sys.Interest.of(.Readable))?
-        std.sys.Net.local_port(listener)?
-    } catch { std.sys.IoError { .. } => return no_bridge(run) }
-    let ended = poller.waker(std.sys.Token { raw: RUN_ENDED }) catch { std.sys.IoError { .. } => return no_bridge(run) }
-    defer std.sys.Waker.release(move ended)
-
-    let bridge = temper_modules.EgressBridge { url: "http://127.0.0.1:$port/", nonce: nonce.clone() }
-    scope {
-        let module = fork {
-            let made = try temper_modules.run_calling(within(runner, left_ms(until_ms), run.calls_ms()), run.decl, run.effect.inputs, bridge)
-            ended.wake()
-            made
-        }
-        let troubles = make_calls(runner, run, nonce, listener, mut poller, until_ms)
-        CallingRun { made: std.tasks.Task.join_ok(move module), troubles }
-    }
+/// A module that calls destinations, from when it waits for its turn until its end.
+struct Calling {
+    run: ModuleRun,
+    /// How many calls it has asked for, and the one that it waits for now.
+    asked: u64 = 0,
+    call: Option<u64> = .None,
+    /// What whoever runs this node should hear of its calls.
+    troubles: Vec<str> = [],
+    /// Whether its runner answers in the loop. Else a worker waits for the runner's process, all the while.
+    is_posted: bool = false,
 }
 
-priv fn no_bridge(run: ModuleRun, why: str = "nothing here is free to listen at") -> CallingRun {
-    CallingRun { made: .Err(.ExecutionFailed { module: run.decl.name.clone(), why: "this node can't listen for its calls: $why" }), troubles: [] }
-}
+/// What came of one call, for the module that made it: in JSON, and for whoever runs this node in words that name no key's value.
+pub struct Reply { priv text: str, priv trouble: Option<str> }
 
-/// Make each call that comes with the nonce, one after another, until the run ends. A module waits for each.
-priv fn make_calls(
-    runner: temper_modules.RunnerConfig, run: ModuleRun, nonce: str, listener: std.os.Fd, mut poller: std.sys.Poller, until_ms: u64,
-) -> Vec<str> needs { Abroad } {
-    let troubles: Vec<str> = []
-    let made: u64 = 0
-    loop {
-        let events: Vec<std.sys.PollEvent> = []
-        // With nobody to make its calls, the module's time runs out.
-        let _ = std.sys.Poll.wait(mut poller, mut events, .None) catch { std.sys.IoError { .. } => return troubles }
-        if events.any({ e => e.token.raw == RUN_ENDED }) { return troubles }
-        loop {
-            let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => break }
-            defer std.sys.Net.close_quiet(move fd)
-            let answer = match hear_ask(fd, nonce) {
-                .Ok(body) => {
-                    made += 1
-                    let (reply, trouble) = call_for(runner, run, body, made, until_ms)
-                    if trouble is .Some(why) { troubles.push(why) }
-                    Answer { status: 200, body: reply }
-                },
-                .Err(turned) => turned,
-            }
-            send_answer(fd, answer)
-        }
-    }
-}
+priv const REFUSED: str = "\"Refused\""
 
-/// The body of the one request on this connection, if it is this run's module that sends it.
-priv fn hear_ask(fd: std.os.Fd, nonce: str) -> Result<Vec<u8>, Answer> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
-    let ends_ms = elapsed_ms() + HEARING_ASK_MS
-    let late = Answer.refuse(408, "the request did not come")
-    let heard = std.bytes.Bytes.new()
-    if (try std.sys.Net.set_nonblocking(fd, true)).is_err() { return .Err(late) }
-    loop {
-        match parse_request(heard.view_of(), .Some(FILE_MAX)) {
-            .Partial => {},
-            .Bad { answer } => return .Err(answer),
-            .Whole { request, .. } => {
-                let known = request.header("Authorization") is .Some(said) && std.crypto.ct_eq(std.bytes.of_str(said), std.bytes.of_str("Bearer $nonce"))
-                if !known || request.method != "POST" { return .Err(Answer.refuse(403, "this is for the module of one run")) }
-                return .Ok(request.body)
+fn Calling.name(c: Calling) -> str { effect_name(c.run.app, c.run.effect) }
+
+// ---- The worker's side
+
+/// Have a module that calls destinations run: a runner that stays up is only posted to, and a process for it is waited for.
+priv fn start_calling(runner: temper_modules.RunnerConfig, run: ModuleRun, until_ms: u64) -> Finished needs { Abroad } {
+    let .Some(bridge) = run.bridge else { return run_failed(run, "it has no way to be heard") }
+    let its = within(runner, left_ms(until_ms), run.calls_ms())
+    match (try temper_modules.calling_post(its, run.decl, run.effect.inputs, bridge)) {
+        .Ok(.Some(post)) => .Ready { ready: Ready {
+            errand: .Run { run: run.clone(), limit_ms: post.timeout_ms },
+            request: temper_remote.HttpRequest {
+                method: "POST", url: post.url, headers: [temper_remote.Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str(post.body),
+                timeout_ms: 0, max_response_bytes: post.max_bytes, bounds: .Anywhere,
             },
-        }
-        let n = std.sys.Net.recv_upto(fd, mut heard, 65_536) catch { e => {
-            if !would_block(e) || !is_ready(fd, .Readable, ends_ms) { return .Err(late) }
-            continue
-        } }
-        if n == 0 { return .Err(late) }
+            roots: tls.TrustStore.new(),
+            at: .Known { to: [post.to] },
+            until_ms: elapsed_ms() + post.timeout_ms,
+        } },
+        .Ok(.None) => run_came_to(run, try temper_modules.run_calling(its, run.decl, run.effect.inputs, bridge)),
+        .Err(e) => run_came_to(run, .Err(e.clone())),
     }
 }
 
-priv fn send_answer(fd: std.os.Fd, answer: Answer) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
-    let ends_ms = elapsed_ms() + HEARING_ASK_MS
-    let out = std.bytes.Bytes.new()
-    write_response(mut out, answer, false)
-    let sent: u64 = 0
-    while sent < out.len() {
-        sent += std.sys.Net.send_from(fd, out, sent) catch { e => {
-            if !would_block(e) || !is_ready(fd, .Writable, ends_ms) { return }
-            continue
-        } }
+/// Have a call of a module signed, if its egress wants that.
+priv fn ready_ask(runner: temper_modules.RunnerConfig, id: u64, to: str, call: Outbound, end_ms: u64) -> Finished needs { Abroad } {
+    let (request, until_ms) = signed_request(runner, call, end_ms) catch { Unsigned { why, .. } => return .Replied { id, reply: Reply { text: REFUSED.clone(), trouble: .Some("its call to `$to`: $why") } } }
+    let errand: Errand = .Ask { id, to: to.clone(), call: call.clone(), request: request.clone() }
+    let wire = on_the_wire(call, request) catch { e => return errand.came_to(.Err(e), false) }
+    made_ready(errand, wire, until_ms)
+}
+
+// ---- The loop's side
+
+/// Listen for the calls of modules, which this node does from the first of them on.
+priv fn Server.listen_for_modules(mut s: Server) -> u16 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if s.modules_at is .Some(listener) { return std.sys.Net.local_port(listener)? }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut s.poller, listener.borrow(), std.sys.Token { raw: MODULES }, std.sys.Interest.of(.Readable))?
+    let port = std.sys.Net.local_port(listener)?
+    if std.mem.replace(mut s.modules_at, .Some(listener)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+    port
+}
+
+/// Have a module run that calls destinations, as soon as there is a worker for it.
+fn Server.start_module(mut s: Server, run: ModuleRun, ms: u64) needs { Outside } {
+    if s.backlog.has(effect_name(run.app, run.effect)) { return }
+    let nonce = std.enc.hex_str(std.sys.Random.bytes(32) catch { e => return s.finish(run_failed(run, "this node has no random bytes: $e")) })
+    let port = s.listen_for_modules() catch { std.sys.IoError { .. } => return s.finish(run_failed(run, "this node can't listen for its calls")) }
+    let its = ModuleRun { bridge: .Some(temper_modules.EgressBridge { url: "http://127.0.0.1:$port/", nonce }), ..run.clone() }
+    s.callings.push(Calling { run: its.clone() })
+    s.backlog.add(.Run { run: its }, ms)
+}
+
+/// Make the call that came on connection `i`, if it has the nonce of a run that goes on.
+fn Server.module_asks(mut s: Server, i: u64, r: Request) needs { Outside } {
+    let said = std.bytes.of_str(r.header("Authorization") ?? "")
+    let .Some(k) = s.callings.find_index({ c => c.run.bridge is .Some(b) && std.crypto.ct_eq(said, std.bytes.of_str("Bearer ${b.nonce}")) }) else { return s.reply(i, Answer.refuse(403, "this is for the module of one run"), false) }
+    if r.method != "POST" { return s.reply(i, Answer.refuse(403, "this is for the module of one run"), false) }
+    // A module waits for its answer, so it has no other call to make.
+    if s.callings[k].call.is_some() { return s.reply(i, Answer.refuse(409, "this run waits for another call"), false) }
+    s.callings[k].asked += 1
+    s.last_id += 1
+    let id = s.last_id
+    s.callings[k].call = .Some(id)
+    s.conns[i].waiting = .Some(.Called { id })
+    match s.callings[k].run.call_for(r.body, s.callings[k].asked) {
+        .Err(why) => s.replied(id, Reply { text: REFUSED.clone(), trouble: .Some(why.clone()) }),
+        .Ok((to, call)) => {
+            if s.callings[k].is_posted {
+                s.backlog.stands_still(s.callings[k].name())
+                s.engine.look_soon(s.callings[k].run.app)
+            }
+            let ms = call.deadline_ms
+            s.backlog.add(.Ask { id, to: to.clone(), call: call.clone() }, ms)
+        },
     }
 }
 
-/// Wait until `fd` is ready, and say whether it was in time.
-priv fn is_ready(fd: std.os.Fd, want: std.sys.InterestFlag, ends_ms: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
-    let left = left_ms(ends_ms)
-    if left == 0 { return false }
-    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return false }
-    defer close_poller(mut poller)
-    let events: Vec<std.sys.PollEvent> = []
-    let woke = try {
-        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: ASKED }, std.sys.Interest.of(want))?
-        std.sys.Poll.wait(mut poller, mut events, .Some(left * 1_000_000))?
+/// What a module's `nth` call is for and how it is made, or why it is refused.
+priv fn ModuleRun.call_for(run: ModuleRun, body: Vec<u8>, nth: u64) -> Result<(str, Outbound), str> {
+    let .Some((name, ask)) = module_ask(body) else { return .Err("it asked for a call that does not read as one") }
+    let .Some(found) = run.reach.find({ r => r.name == name }) else { return .Err("it asked for a call to `$name`, which it is not declared for") }
+    let way = match found.way { .Ok(way) => way.clone(), .Err(CannotCall { why }) => return .Err("its call to `$name`: $why") }
+    let call = way.request(ask, "${effect_name(run.app, run.effect)}/$nth") catch { CannotCall { why } => return .Err("its call to `$name`: $why") }
+    .Ok((name, call))
+}
+
+/// What a module is told of its call to `to`.
+priv fn reply_of(to: str, call: Outbound, request: temper_modules.WireRequest, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>) -> Reply {
+    let (text, why): (str, Option<str>) = match came {
+        .Ok(answer) => match without_keys(answer, call, request) {
+            .Some(clean) => (clean, .None),
+            .None => ("\"Unknown\"", .Some("its answer repeats a key, so the module was not given it")),
+        },
+        .Err(.TooLarge { status, bytes, .. }) => ("{\"TooLarge\":{\"status\":$status,\"bytes\":$bytes}}", .None),
+        .Err(.NotAllowed { reason, .. }) => (REFUSED.clone(), .Some(reason.clone())),
+        .Err(e) => (if e.may_have_happened() { "\"Unknown\"" } else { "{\"Failed\":0}" }, .Some("$e")),
     }
-    woke is .Ok(n) && n > 0
+    Reply { text, trouble: if why is .Some(said) { .Some("its call to `$to`: $said") } else { .None } }
+}
+
+/// Have the module that waits for the call `id` go on with what came of it, once there is room for one more to work.
+fn Server.replied(mut s: Server, id: u64, reply: Reply) needs { Outside } {
+    let .Some(k) = s.callings.find_index({ c => c.call == .Some(id) }) else { return }
+    if reply.trouble is .Some(why) { s.callings[k].troubles.push(s.callings[k].run.said(why)) }
+    let name = s.callings[k].name()
+    if s.backlog.works(name) { s.go_on_with(id, reply); return }
+    s.backlog.goes_on(.Resume { id, name, tenant: s.callings[k].run.app.tenant.clone(), reply: reply.clone() })
+}
+
+/// Give the module its answer.
+fn Server.go_on_with(mut s: Server, id: u64, reply: Reply) {
+    if s.callings.find_index({ c => c.call == .Some(id) }) is .Some(k) { s.callings[k].call = .None }
+    let .Some(i) = s.conns.find_index({ c => c.waiting is .Some(.Called { id: its }) && its == id }) else { return }
+    s.conns[i].waiting = .None
+    s.reply(i, Answer { status: 200, body: reply.text.clone() }, false)
+}
+
+/// The run of this name has ended, and what it still waited for with it. Gives back what its calls came to that somebody should hear of.
+fn Server.end_calling(mut s: Server, name: str) -> Vec<str> needs { std.sys.Net } {
+    let .Some(k) = s.callings.find_index({ c => c.name() == name }) else { return [] }
+    let .Some(c) = s.callings.try_remove(k) else { return [] }
+    s.backlog.stop(name)
+    if c.call is .Some(id) {
+        s.give_up({ errand => errand is .Ask { id: its, .. } && its == id })
+        if s.conns.find_index({ c => c.waiting is .Some(.Called { id: its }) && its == id }) is .Some(i) { s.conns[i].waiting = .None; s.conns[i].last = true }
+    }
+    c.troubles
+}
+
+/// What a module came to by what its runner answered.
+priv fn posted_came_to(run: ModuleRun, limit_ms: u64, came: Result<temper_remote.HttpResponse, temper_remote.HttpError>) -> Finished {
+    let module: str = run.decl.name.clone()
+    run_came_to(run, match came {
+        .Ok(answer) => try temper_modules.calling_answer(run.decl, answer.status, answer.body),
+        .Err(.Timeout { .. }) => .Err(.Timeout { module, after_ms: limit_ms }),
+        .Err(.TooLarge { limit, .. }) => .Err(.OutputTooLarge { module, max_bytes: limit }),
+        .Err(.Connect { .. }) => .Err(.ExecutionFailed { module, why: "its runner can't be reached" }),
+        .Err(_) => .Err(.ExecutionFailed { module, why: "its runner hung up" }),
+    })
 }
 
 // ---- One call
-
-/// Make one call of a module, the `nth` of its run, and say in JSON what came of it. The second is for whoever runs this
-/// node: it names no key's value.
-priv fn call_for(runner: temper_modules.RunnerConfig, run: ModuleRun, body: Vec<u8>, nth: u64, until_ms: u64) -> (str, Option<str>) needs { Abroad } {
-    let .Some((name, ask)) = module_ask(body) else { return ("\"Refused\"", .Some(run.said("it asked for a call that does not read as one"))) }
-    let through = "its call to `$name`"
-    let .Some(found) = run.reach.find({ r => r.name == name }) else { return ("\"Refused\"", .Some(run.said("it asked for a call to `$name`, which it is not declared for"))) }
-    let way = match found.way { .Ok(way) => way.clone(), .Err(CannotCall { why }) => return ("\"Refused\"", .Some(run.said("$through: $why"))) }
-    let call = way.request(ask, "${effect_name(run.app, run.effect)}/$nth") catch { CannotCall { why } => return ("\"Refused\"", .Some(run.said("$through: $why"))) }
-    let ends_ms = std.num.min(until_ms, elapsed_ms() + call.deadline_ms)
-    let (request, end_ms) = signed_request(runner, call, ends_ms) catch { Unsigned { why, .. } => return ("\"Refused\"", .Some(run.said("$through: $why"))) }
-    match move (try send_through(call, request, end_ms)) {
-        .Ok(answer) => match without_keys(answer, call, request) {
-            .Some(clean) => (clean, .None),
-            .None => ("\"Unknown\"", .Some(run.said("$through: its answer repeats a key, so the module was not given it"))),
-        },
-        .Err(.TooLarge { status, bytes, .. }) => ("{\"TooLarge\":{\"status\":$status,\"bytes\":$bytes}}", .None),
-        .Err(.NotAllowed { reason, .. }) => ("\"Refused\"", .Some(run.said("$through: $reason"))),
-        .Err(e) => (if e.may_have_happened() { "\"Unknown\"" } else { "{\"Failed\":0}" }, .Some(run.said("$through: $e"))),
-    }
-}
 
 priv fn ModuleRun.said(r: ModuleRun, what: str) -> str { "${effect_name(r.app, r.effect)}: the module `${r.decl.name}`: $what" }
 
