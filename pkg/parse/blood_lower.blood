@@ -1378,6 +1378,9 @@ priv fn bl_lower_entity(
                 scope: .Predicate,
             }
             let expr = bl_lower_block_expr(mut l, m.body, env, m.pos)?
+            if l.edition >= 5 && (pred_names.contains(m.name) || global_policies.any({ np => np.name == m.name })) {
+                fail wrong(m.pos, "`${m.name}` is the name of another `@temper.predicate` of `${s.name}` or of a `@temper.policy`, and a rule that says it would mean that one. Give one of them another name")
+            }
             if pred_names.insert(m.name.clone()) {
                 predicates.push(temper_ir.PredicateIr { name: m.name.clone(), expr })
             }

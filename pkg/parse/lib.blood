@@ -18,7 +18,8 @@ pub struct ParseError { pub line: u64, pub col: u64, pub message: str }
 /// 4. A `use`, `import` or `namespace` line is refused. It was passed over, as if the code it names were there.
 /// 5. A move that makes a record is for whoever `@temper.cedar` permits it, where that is how the automaton permits. It
 ///    was for every person as well. A Cedar rule about everything is also about the record types that have no move.
-///    A statement about what no node asks about, such as `automaton hold`, or about no move or field is refused.
+///    A statement about what no node asks about, such as `automaton hold`, or about no move or field is refused,
+///    and so is a predicate that has the name of another or of a `@temper.policy`, which was the one that counted.
 pub const EDITION: u64 = 5
 
 /// Reads one Temper Blood (`.blood`) automaton spec as version `version` of an automaton. `edition` is the way to

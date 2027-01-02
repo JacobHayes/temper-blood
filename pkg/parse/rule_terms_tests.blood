@@ -139,3 +139,11 @@ test "a statement that nothing would ask about is refused, and an app that was d
         assert parse_spec(source, 1, 4) is .Ok(_)
     }
 }
+
+test "a predicate with the name of another or of a policy is refused, and an app that was deployed with one goes on" {
+    let twice = notes_ruled("").replace("pub fn is_open(", "pub fn is_mine(")
+    for source in [notes_ruled("@temper.policy(name: \"is_mine\", when: \"resource.state == NoteState.Open\")"), notes_ruled("@temper.policy(name: \"is_mine\", when: \"person\")"), twice] {
+        assert parse_spec(source, 1) is .Err(why) && why.line > 2
+        assert parse_spec(source, 1, 4) is .Ok(_)
+    }
+}
