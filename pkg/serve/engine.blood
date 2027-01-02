@@ -128,9 +128,9 @@ pub fn StatusAsk.parse(query: str, tenant: Option<str>) -> Result<StatusAsk, Ans
 pub struct StatusNow { pub answer: Answer, pub waits: bool = false }
 
 /// `for_anonymous` says that its policy permits `anonymous` something, whether or not the node lets anyone there who is not
-/// signed in.
+/// signed in, and `for_roles` which roles it permits something, by their names.
 @derive(Eq, Show, std.Json)
-pub struct Deployment { tenant: str, name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt>, for_anonymous: bool }
+pub struct Deployment { tenant: str, name: str, version: u64, bundle_hash: str, admitted_at: i64, surface_version: u64, pages: Vec<temper_sqldb.PageAt>, for_anonymous: bool, for_roles: Vec<str> }
 
 /// Run a node called `name` over the databases of `backend`.
 pub fn Engine.open(name: str, move backend: Backend, move edges: Edges) -> Engine needs { Outside } fails { temper_sqldb.StoreError } {
@@ -299,19 +299,26 @@ pub fn Engine.status_for(mut e: Engine, caller: Caller, ask: StatusAsk) -> Statu
     let all = e.stores.all() catch { why => return StatusNow { answer: e.answer_about("the registry", why) } }
     if ask.tenant is .Some(tenant) { all.retain { a => a.tenant == tenant } }
     let shown = e.shown_to(all, caller)
-    let automatons = [Deployment { tenant: a.tenant.clone(), name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone(), for_anonymous: e.is_for_anonymous(a) } for a in shown]
+    let automatons: Vec<Deployment> = []
+    for a in shown {
+        let permitted = e.permitted_in(a)
+        let for_roles = [role.clone() for who in permitted if who is .HasRole(role)]
+        for_roles.sort()
+        for_roles.dedup()
+        automatons.push(Deployment { tenant: a.tenant.clone(), name: a.name.clone(), version: a.version, bundle_hash: a.bundle_hash.clone(), admitted_at: a.admitted_at, surface_version: a.surface_version, pages: a.pages.clone(), for_anonymous: permitted.contains(.CallerAnonymous), for_roles })
+    }
     let at = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(automatons)))[0..16])
     let waits = ask.after == .Some(at.clone())
     StatusNow { answer: Answer { status: 200, body: std.json.encode(Status { node: e.name.clone(), backend: e.stores.backend.word(), at, automatons }) }, waits }
 }
 
-/// Whether the version that is served permits `anonymous` something. One that can't be read permits nobody anything.
-priv fn Engine.is_for_anonymous(mut e: Engine, row: temper_sqldb.Automaton) -> bool needs { Outside } {
+/// Whom the version that is served permits something. One that can't be read permits nobody anything.
+priv fn Engine.permitted_in(mut e: Engine, row: temper_sqldb.Automaton) -> Vec<temper_ir.Who> needs { Outside } {
     let i = match e.place_of(row.at()) {
         .Some(i) if e.loaded[i].admitted.bundle_hash == row.bundle_hash && e.loaded[i].admitted.app.version == row.version => i,
-        _ => e.load(row.at()) catch { Turned { .. } => return false },
+        _ => e.load(row.at()) catch { Turned { .. } => return [] },
     }
-    e.loaded[i].admitted.app.statements.any { s => s.decide is .Permit && s.who is .CallerAnonymous }
+    [s.who.clone() for s in e.loaded[i].admitted.app.statements if s.decide is .Permit]
 }
 
 /// What was proved of an automaton, for people to read: as text, or with `lines` as JSON.

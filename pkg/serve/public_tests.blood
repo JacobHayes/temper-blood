@@ -118,7 +118,7 @@ test "somebody who is not signed in reaches the automatons that their tenant's r
         // Another tenant's word opens none of this one's, and neither does the switch by itself.
         for who in ["", gil.clone()] { std.test.assert_eq("not named, `$who`", status_of(mut e, gate, write, who, text).0, 404) }
         // Whoever looks after the tenant is told which of its automatons ask for strangers, public or not.
-        assert web(mut e, gate, sent("GET /tenants/t1/status", token_for("t1", "", "lee"), "")).body.contains("\"for_anonymous\":true")
+        assert web(mut e, gate, sent("GET /tenants/t1/status", token_for("t1", "", "lee"), "")).body.contains("\"for_anonymous\":true,\"for_roles\":[\"owner\"]")
         std.test.assert_eq("signed in, it is there", status_of(mut e, gate, sheet, token_for("t1", "", "lee")).0, 200)
         let _ = e.take_relisted()
 
