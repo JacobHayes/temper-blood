@@ -36,6 +36,9 @@ pub struct Sessions {
     /// The role this gateway asks Temper with, for what these rules read and move.
     pub own_role: Option<str> = .None,
     pub roles: Option<RolesRule> = .None,
+    /// Where the roles are of people who are in no tenant and are let into one automaton of it. Its record is named
+    /// `<tenant>.<automaton>`.
+    pub app_roles: Option<RolesRule> = .None,
     pub device: Option<DeviceRule> = .None,
     /// Who may ask for an agent's tokens, and how long one lasts.
     pub runner: Option<str> = .None,
@@ -229,7 +232,7 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
             let ask: TokenAsk = std.json.decode_bytes(r.body) catch { std.json.Bad { .. } => TokenAsk {} }
             if !is_id(ask.tenant) || !(is_id(ask.app) || ask.app.is_empty() && ask.read_only) { g.reply_to(conn, Answer.refuse(400, "the body should name an automaton in `app`, and its tenant in `tenant`. One that names none should be `read_only`"), r.keep_alive); return }
             g.conns[i].waiting = true
-            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, epoch: epoch_in(r), ask: ask.clone() })
+            g.ask_members(rule, ask.tenant, .RoleTenant { conn, keep_alive: r.keep_alive, subject, epoch: epoch_in(r), ask: ask.clone(), of_app: false })
         },
         "agent" => {
             let .Some(rule) = g.config.sessions.roles.clone() else { g.reply_to(conn, Answer.refuse(404, "this gateway knows nobody's role"), r.keep_alive); return }
@@ -296,18 +299,26 @@ fn Gateway.serve_auth(mut g: Gateway, i: u64, what: str, r: Request) needs { Loo
     }
 }
 
-/// Ask Temper who is in a tenant, for `why`.
-priv fn Gateway.ask_members(mut g: Gateway, rule: RolesRule, tenant: str, move why: Why) needs { std.sys.Clock } {
-    let key = g.at_temper(Key { app: rule.kind.app.clone(), record: rule.kind.record.clone(), id: tenant.clone() })
+/// Ask Temper for the record `id` that says who has which role, for `why`. A tenant's has the tenant's name.
+priv fn Gateway.ask_members(mut g: Gateway, rule: RolesRule, id: str, move why: Why) needs { std.sys.Clock } {
+    let key = g.at_temper(Key { app: rule.kind.app.clone(), record: rule.kind.record.clone(), id: id.clone() })
     g.ask(.Read { key, token: g.own_token(wall_ms() / 1_000), beyond: .None, patience_ms: 0 }, why)
 }
 
-/// Temper has said who is in the tenant. Give the person a token with their role, for that automaton
-/// alone, or for all of them if it makes no moves.
-fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk, reply: Reply) needs { std.sys.Clock } {
-    let .Some(rule) = g.config.sessions.roles.clone() else { return }
+/// Temper has said who is in the tenant, or with `of_app` who is let into the automaton alone. Give the person a token with their
+/// role, for that automaton alone, or for all of them if it makes no moves.
+fn Gateway.role_tenant(mut g: Gateway, conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk, of_app: bool, reply: Reply) needs { std.sys.Clock } {
+    let .Some(rule) = (if of_app { g.config.sessions.app_roles.clone() } else { g.config.sessions.roles.clone() }) else { return }
     let .Seen { snapshot } = reply else { g.reply_to(conn, Answer.refuse(502, "Temper does not say who is in this tenant"), keep_alive); return }
-    let .Some(role) = role_in(rule, snapshot, subject) else { g.reply_to(conn, Answer.refuse(403, "you have no role in this tenant"), keep_alive); return }
+    let .Some(role) = role_in(rule, snapshot, subject) else {
+        // Whoever is in no tenant may be let into one automaton of it.
+        if !of_app && !ask.app.is_empty() && g.config.sessions.app_roles is .Some(apps) {
+            g.ask_members(apps, "${ask.tenant}.${ask.app}", .RoleTenant { conn, keep_alive, subject: subject.clone(), epoch, ask: ask.clone(), of_app: true })
+            return
+        }
+        g.reply_to(conn, Answer.refuse(403, "you have no role in this tenant"), keep_alive)
+        return
+    }
     let now = wall_ms() / 1_000
     let secs = g.config.sessions.token_secs
     let says: Vec<(str, str)> = [("tenant", std.json.encode(ask.tenant)), ("role", std.json.encode(role))]

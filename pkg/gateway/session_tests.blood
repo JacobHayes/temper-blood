@@ -60,21 +60,22 @@ test "the rules of sessions are read, and need sessions" {
     assert c.sessions.roles == .Some(RolesRule { kind: Kind { app: "system/quicksilver", record: "Forge" }, members: "members" })
     assert c.sessions.device == .Some(DeviceRule { kind: Kind { app: "system/quicksilver", record: "DeviceLink" }, name: "redeem", who: "who" })
     assert !parsed_flags("")?.sessions.on
-    for flags in [" --roles-from system/quicksilver/Forge=members", " --device-link system/quicksilver/DeviceLink=redeem,who", " --sessions --roles-from home/quicksilver/Forge=members", " --sessions --device-link quicksilver=redeem,who"] { assert parsed_flags(flags).is_err() }
+    for flags in [" --roles-from system/quicksilver/Forge=members", " --device-link system/quicksilver/DeviceLink=redeem,who", " --sessions --roles-from home/quicksilver/Forge=members", " --sessions --device-link quicksilver=redeem,who", " --sessions --app-roles-from system/quicksilver/Share=people"] { assert parsed_flags(flags).is_err() }
 }
 
 // ---- Against a Temper that these tests play
 
 /// A Temper with the people of the tenant `home`, whose `members` these tests change. `key_who` is whose the key `k1` is, as
-/// JSON, and `key_more` what else its record says. `epochs` are those of people's sessions, each with where it is in the list
+/// JSON, and `key_more` what else its record says. `let_in` is who is let into its automaton `chores` alone. `epochs` are those of people's sessions, each with where it is in the list
 /// of changes, and `.None` is that Temper does not say.
-struct RoledTemper { members: str, key_who: str = "null", key_more: str = "", epochs: Option<Vec<(str, u64, u64)>> = .Some([]) }
+struct RoledTemper { members: str, key_who: str = "null", key_more: str = "", let_in: str = "[]", epochs: Option<Vec<(str, u64, u64)>> = .Some([]) }
 
 priv fn RoledTemper.answer(t: RoledTemper, errand: Errand) -> Reply {
     match errand {
         .Read { key, .. } => .Seen { snapshot: match "${key.app}/${key.record}/${key.id}" {
             "system/quicksilver/Forge/home" => Snapshot { position: 1, body: "{\"fields\":{\"members\":${t.members}}}" },
             "system/quicksilver/AgentKey/k1" => Snapshot { position: 1, body: "{\"fields\":{\"who\":${t.key_who}${t.key_more}}}" },
+            "system/quicksilver/Share/home.chores" => Snapshot { position: 1, body: "{\"fields\":{\"people\":${t.let_in}}}" },
             _ => Snapshot { position: 0, body: "null" },
         } },
         .Pass { path, .. } if path.contains("set=Person&") => {
@@ -282,6 +283,31 @@ test "a person is given a token for an automaton of a tenant that they have a ro
         assert roled_role(mut g, t, orders, done, "p-2", "home", "chores")?.starts_with("HTTP/1.1 403")
         assert roled_role(mut g, t, orders, done, "p-1", "work", "chores")?.starts_with("HTTP/1.1 403")
         assert roled_role(mut g, t, orders, done, "p-1", "", "chores")?.starts_with("HTTP/1.1 400")
+    }
+}
+
+test "somebody who is in no tenant is given a token for the automaton that they are let into, and nothing else there" {
+    provide { std.sys.Host, std.os.Libc } {
+        let g = roled_gateway(" --app-roles-from system/quicksilver/Share=people --agent-key system/quicksilver/AgentKey=who --runner rex")?
+        defer Gateway.close(move g)
+        let t = RoledTemper { members: "[[\"p-1\",\"editor\"]]", key_who: "\"p-2\"", let_in: "[[\"p-1\",\"guest\"],[\"p-2\",\"guest\"]]" }
+        let orders = std.sync.Channel.unbounded<Order>()
+        defer std.sync.Channel.release(move orders)
+        let done = std.sync.Channel.unbounded<Finished>()
+        defer std.sync.Channel.release(move done)
+        let given = roled_token_in(roled_role(mut g, t, orders, done, "p-2", "home", "chores")?)
+        assert says_as(given, "only_automatons") == "[\"chores\"]" && says_as(given, "role") == "\"guest\"" && says_as(given, "roles") == ""
+        // One of the tenant is what the tenant says, and not what the automaton's own list does.
+        assert says_as(roled_token_in(roled_role(mut g, t, orders, done, "p-1", "home", "chores")?), "role") == "\"editor\""
+        for (who, tenant, app, more) in [("p-2", "home", "diary", ""), ("p-2", "work", "chores", ""), ("p-2", "home", "", ",\"read_only\":true"), ("p-3", "home", "chores", "")] {
+            assert roled_role(mut g, t, orders, done, who, tenant, app, more)?.starts_with("HTTP/1.1 403")
+        }
+        // Neither an agent of theirs nor the runner for them.
+        assert roled_key(mut g, t, orders, done, "p-2", "[\"chores\"]")?.starts_with("HTTP/1.1 403")
+        let runner = issuer()?.sign_for("rex", "records/runner", [], wall_ms() / 1_000, 600)
+        assert roled_agent(mut g, t, orders, done, runner, "{\"person\":\"p-2\",\"tenant\":\"home\",\"apps\":[\"chores\"],\"agent\":\"a\"}")?.starts_with("HTTP/1.1 403")
+        t.let_in = "[]"
+        assert roled_role(mut g, t, orders, done, "p-2", "home", "chores")?.starts_with("HTTP/1.1 403")
     }
 }
 

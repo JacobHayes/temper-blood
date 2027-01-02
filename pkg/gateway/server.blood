@@ -101,8 +101,9 @@ priv enum Why {
     Look,
     /// To answer a request with what Temper says. After one that `changes` something, look again.
     Pass { conn: u64, keep_alive: bool, changes: bool },
-    /// To know who is in a tenant, for a token of a person's or of their agent's.
-    RoleTenant { conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk },
+    /// To know who is in a tenant, for a token of a person's or of their agent's, or with `of_app` who is let into the
+    /// automaton that they ask for alone.
+    RoleTenant { conn: u64, keep_alive: bool, subject: str, epoch: u64, ask: TokenAsk, of_app: bool },
     AgentTenant { conn: u64, keep_alive: bool, ask: AgentAsk },
     /// To know whose the record behind an agent's key is.
     KeyGive { conn: u64, keep_alive: bool, ask: AgentAsk },
@@ -909,7 +910,7 @@ priv fn Gateway.finish(mut g: Gateway, n: u64, reply: Reply) needs { Loop } {
         .KeyGive { conn, keep_alive, ask } => g.key_give(conn, keep_alive, ask, found),
         .KeyRenew { conn, keep_alive, key } => g.key_renew(conn, keep_alive, key, found),
         .KeyTenant { conn, keep_alive, key, tenant } => g.key_tenant(conn, keep_alive, key, tenant, found),
-        .RoleTenant { conn, keep_alive, subject, epoch, ask } => g.role_tenant(conn, keep_alive, subject, epoch, ask, found),
+        .RoleTenant { conn, keep_alive, subject, epoch, ask, of_app } => g.role_tenant(conn, keep_alive, subject, epoch, ask, of_app, found),
         .Guest { conn, keep_alive, pass } => g.guest_done(conn, keep_alive, pass, reply),
         .Device { conn, keep_alive, over_tls } => g.device_done(conn, keep_alive, over_tls, reply),
         .Way { conn, keep_alive, over_tls, once } => g.way_done(conn, keep_alive, over_tls, once, reply),
