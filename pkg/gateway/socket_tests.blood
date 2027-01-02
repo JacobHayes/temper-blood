@@ -11,6 +11,8 @@ struct PlayedTemper {
     kept_from: Vec<str> = [],
     /// Who Temper has no such record for, which a read says as the record being none.
     none_for: Vec<str> = [],
+    /// The id of a record that whoever follows its type may read no more.
+    gone: str = "",
     /// Whom Temper tells no to everything, and what it says then.
     out: Vec<str> = [],
     out_status: u64 = 401,
@@ -42,8 +44,9 @@ fn PlayedTemper.events(t: PlayedTemper, who: str, path: str) -> str {
     let events: Vec<str> = []
     for ask in path.split("set=").slice(1, path.split("set=").len()) {
         let set: str = ask.split("&")[0].clone()
-        let rows = if ask.contains("after=${t.position}") { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
-        let (status, body): (u64, str) = if t.kept_from.contains(who) || set != "Task" { (403, "{\"code\":\"not_allowed\"}") } else { (200, "{\"rows\":[$rows],\"after\":${t.position}}") }
+        let gone = if t.gone.is_empty() { "" } else { ",\"gone\":[\"${t.gone}\"]" }
+        let rows = if ask.contains("after=${t.position}") || !t.gone.is_empty() { "" } else { "{\"id\":\"t1\",\"position\":${t.position},\"fields\":{\"shown_to\":\"$who\"}}" }
+        let (status, body): (u64, str) = if t.kept_from.contains(who) || set != "Task" { (403, "{\"code\":\"not_allowed\"}") } else { (200, "{\"rows\":[$rows],\"after\":${t.position}$gone}") }
         events.push("event: answer\ndata: {\"status\":$status,\"body\":$body,\"set\":\"$set\"}\n\n")
     }
     std.text.join(events, "")
@@ -355,14 +358,20 @@ test "a socket follows the records of a type, as Temper lists them for its own c
         t.position = 2
         assert played_turns(mut g, t, orders, done, viewer, "\"after\":2", 5_000)?.text.contains("\"position\":2,\"fields\":{\"shown_to\":\"vera\"}")
 
+        // What is gone for them is said, though nothing came.
+        t.gone = "t1"
+        t.position = 3
+        assert played_turns(mut g, t, orders, done, viewer, "\"after\":3", 5_000)?.text.contains("\"gone\":[\"t1\"]")
+        t.gone = ""
+
         // A type that Temper does not list for them is refused by name, and one they no longer follow says no more.
         played_send(viewer, text_frame(0x81, "{\"type\":\"SUBSCRIBE\",\"set\":\"Secret\"}"))?
         let refused = played_turns(mut g, t, orders, done, viewer, "\"ERROR\"", 5_000)?
         assert refused.text.contains("\"status\":403") && refused.text.contains("\"set\":\"Secret\"")
         played_send(viewer, text_frame(0x81, "{\"type\":\"UNSUBSCRIBE\",\"set\":\"Task\"}"))?
         let _ = played_turns(mut g, t, orders, done, viewer, "", 300)?
-        t.position = 3
-        assert !played_turns(mut g, t, orders, done, viewer, "\"after\":3", 600)?.text.contains("\"CHANGES\"")
+        t.position = 4
+        assert !played_turns(mut g, t, orders, done, viewer, "\"after\":4", 600)?.text.contains("\"CHANGES\"")
     }
 }
 

@@ -133,9 +133,10 @@ pub fn snapshot_text(target: Target, s: Snapshot, reason: str, now_ms: u64) -> s
 }
 
 /// The records of a type that have changed, as Temper's `$$events` lists them: `rows` is its list, each with an `id`, a
-/// `position` and the `fields` as Temper writes them, and `after` is where the next one goes on from.
-pub fn changes_text(set: str, after: u64, rows: str) -> str {
-    object([("type", "\"CHANGES\""), ("set", std.json.encode(set)), ("after", "$after"), ("rows", rows.clone())])
+/// `position` and the `fields` as Temper writes them, `gone` the ids of those that
+/// the socket's caller may read no more, and `after` is where the next one goes on from.
+pub fn changes_text(set: str, after: u64, rows: str, gone: str) -> str {
+    object([("type", "\"CHANGES\""), ("set", std.json.encode(set)), ("after", "$after"), ("rows", rows.clone()), ("gone", gone.clone())])
 }
 
 /// A move that was made, and the player it showed its maker to be.

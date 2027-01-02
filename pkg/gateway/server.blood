@@ -1342,9 +1342,10 @@ priv fn Gateway.tell_changes(mut g: Gateway, socket: u64, serial: u64, said: str
     if status == 200 {
         let (.Some(after), .Some(rows)) = (count_in(body, "after"), body.get("rows")) else { return }
         // A stream that stands in for one that was cut begins with what there is, which may be nothing new.
-        if rows.encode() == "[]" && g.sockets[k].sets[j].after == .Some(after) { return }
+        let gone: str = if body.get("gone") is .Some(ids) { ids.encode() } else { "[]" }
+        if rows.encode() == "[]" && gone == "[]" && g.sockets[k].sets[j].after == .Some(after) { return }
         g.sockets[k].sets[j].after = .Some(after)
-        g.say(socket, changes_text(set, after, rows.encode()))
+        g.say(socket, changes_text(set, after, rows.encode(), gone))
         return
     }
     // Temper lists them nothing of this type, or no longer.
