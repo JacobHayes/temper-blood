@@ -112,6 +112,7 @@ test "a rule that isn't one is refused, with what is wrong with it" {
         for (body, status, want) in [
             ("{\"statement\":\"permit agent on Refund move [pay] when temporal once(ask)\"}", 400u64, "GuardrailPermits")
             ("{\"statement\":\"forbid agent on Refund move [pay]\"}", 400, "GuardrailTimeless")
+            ("{\"statement\":\"forbid agent on automaton hold when temporal once(ask)\"}", 400, "GuardrailUnasked")
             ("{\"statement\":\"forbid agent on Refund read * when temporal once(ask)\"}", 400, "TemporalRead")
             ("{\"statement\":\"forbid agent on Refund move [pay] when temporal once(fly)\"}", 400, "UnknownMove")
             ("{\"statement\":\"forbid agent on Refund move [pay] when temporal count(pay, within 0) >= 0\"}", 400, "TemporalLimit")

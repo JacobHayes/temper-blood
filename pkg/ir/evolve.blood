@@ -780,6 +780,16 @@ priv fn change_word(k: AppChangeKind) -> str {
     }
 }
 
+/// The word for what such a statement is about, if a node never asks the policy about it: there is nothing that a
+/// caller could do or read by it, or it goes by another word.
+pub fn unasked_word(what: What) -> Option<str> {
+    match what {
+        .ChangesOfApp(k) => if k is .AppReadProposals | .AppSetApprover | .AppSetEnvelope | .AppHold | .AppRename { .Some(change_word(k)) } else { .None },
+        .ReadsOfApp(part) => if part is .AppPendingWork | .AppStatus | .AppCommits { .Some("read ${part_word(part)}") } else { .None },
+        .MovesOf { .. } | .ReadsOf { .. } => .None,
+    }
+}
+
 // ---- Evolution
 
 /// Why a proposed version can't replace the current one.

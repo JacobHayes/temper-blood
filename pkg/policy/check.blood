@@ -115,6 +115,7 @@ pub fn check_guardrail(app: temper_ir.AppIr, s: temper_ir.PolicyStmt) -> Vec<Pol
     if !(s.decide is .Forbid) { report(mut out, "GuardrailPermits", "A live rule can only forbid. A permit belongs in the automaton itself.") }
     if !s.looks_back() { report(mut out, "GuardrailTimeless", "A live rule says when it counts, by what was done before.") }
     if s.when is .WhenHolds(name) { report(mut out, "GuardrailPredicate", "A live rule can't wait on `$name`, which another version of the automaton may not have.") }
+    if temper_ir.unasked_word(s.what) is .Some(word) { report(mut out, "GuardrailUnasked", "Nothing asks about `automaton $word`, so the rule would stop nobody.") }
     check_statement(mut out, app, s)
     out
 }

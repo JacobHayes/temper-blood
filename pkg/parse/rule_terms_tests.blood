@@ -131,3 +131,11 @@ test "a line that would take in other code is refused where it stands, and an ap
         assert parse_spec(source, 1, 3) is .Ok(_)
     }
 }
+
+test "a statement that nothing would ask about is refused, and an app that was deployed with one goes on" {
+    for what in ["automaton read_proposals", "automaton set_approver", "automaton set_envelope", "automaton hold", "automaton rename", "automaton read pending_work", "automaton read status", "automaton read commits", "Note moves []", "Note read []"] {
+        let source = notes_ruled("@temper.policy_stmt(\"forbid role(guest) on $what\")")
+        assert parse_spec(source, 1) is .Err(why) && why.line == 2
+        assert parse_spec(source, 1, 4) is .Ok(_)
+    }
+}

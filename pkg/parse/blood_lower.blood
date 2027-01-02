@@ -448,6 +448,13 @@ priv fn blood_lower_app(ast: BFileAst, version: u64, edition: u64) -> temper_ir.
         let .Some(v) = battr_first_pos(a) else { fail wrong(a.pos, "`@temper.policy_stmt` expects a statement string") }
         let .Some(raw) = bval_as_str(v) else { fail wrong(a.pos, "`@temper.policy_stmt` expects a string literal") }
         let stmt = parse_statement(raw, app_name) catch { e => fail ParseError { line: a.pos.line, col: a.pos.col, message: e.message } }
+        if edition >= 5 {
+            if temper_ir.unasked_word(stmt.what) is .Some(word) {
+                fail wrong(a.pos, "nothing asks about `automaton $word`, so this statement would not count. What is asked about is `propose`, `deploy`, `delete`, `set_standing_policy`, `give_grant`, `take_grant`, `write_vault_key`, `use_vault_key`, `erase_records`, `read grants`, `read vault_keys` and `read event_stream`")
+            }
+            let names_none = match stmt.what { .MovesOf { moves, .. } => moves.is_empty(), .ReadsOf { all_fields, fields, .. } => !all_fields && fields.is_empty(), _ => false }
+            if names_none { fail wrong(a.pos, "this statement is about no move and no field. Name some, or say `read *` for every field") }
+        }
         match stmt.who {
             .HasRole(r) => if !l.explicit_roles { l.ensure_role(r) },
             .InGroup(g) => l.ensure_group(g),

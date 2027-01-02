@@ -50,11 +50,11 @@ Permit InGroup { 0: staff } MovesOf { record: Ticket, moves: [open] } Always
 Permit CallerPerson MovesOf { record: Ticket, moves: [close] } WhenHolds { 0: is_mine }
 Permit CallerAgentOfKind { 0: judge } ReadsOf { record: Ticket, all_fields: false, fields: [phase, tries] } Always
 Permit CallerApp MovesOf { record: Ticket, moves: [close] } Always
-Permit CallerPlatform ChangesOfApp { 0: AppReadProposals } Always
-Permit CallerHook ChangesOfApp { 0: AppSetApprover } Always
-Permit CallerAgent ChangesOfApp { 0: AppSetEnvelope } Always
+Permit CallerPlatform ChangesOfApp { 0: AppPropose } Always
+Permit CallerHook ChangesOfApp { 0: AppDeploy } Always
+Permit CallerAgent ChangesOfApp { 0: AppGiveGrant } Always
 Permit HasRole { 0: owner } ChangesOfApp { 0: AppSetStandingPolicy } Always
-Forbid CallerAnonymous ChangesOfApp { 0: AppHold } Always
-Forbid CallerAnonymous ChangesOfApp { 0: AppRename } Always
+Forbid CallerAnonymous ChangesOfApp { 0: AppTakeGrant } Always
+Forbid CallerAnonymous ChangesOfApp { 0: AppUseVaultKey } Always
 Forbid CallerAnonymous ChangesOfApp { 0: AppDelete } Always
 Forbid CallerAnonymous ChangesOfApp { 0: AppWriteVaultKey } Always
